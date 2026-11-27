@@ -14,6 +14,7 @@ source lives outside the repo; when it changes, the files below are exported fro
 | `crates/ardia-app/resources/AppIcon.appiconset/*` | `ictool` renders of `AppIcon.icon` at each size, for an older Xcode |
 | `crates/ardia-app/resources/app-icons/<id>.png` | The Settings › App Icon choices (midnight, daylight, plum, ocean, mono, noir): finished 512 px `ictool` renders that `crates/ardia-app/src/app_icon_choice.rs` shows as they are |
 | `crates/ardia-app/resources/app-icons/<id>-flat.png` | The flat row of the same choices (default, midnight, daylight, plum, ocean, mono, noir): the `Final/flat/light` hills, sun and plate in each choice's colours, rendered by `ictool` from SVG layers at 1024 px and set on 512 px like the painted ones (412 px tile, a 30% black shadow blurred 7 px and dropped 3 px) |
+| `crates/ardia-app/resources/app-icons/classic.png` | The Classic choice: the painted icon from before #3654 (wider hills, less padding, as on the Discord server icon), its 1024 px `AppIcon.appiconset` render from `3814dcd36^` set on 512 px, the same 412 px tile as the other choices |
 | `apps/browser/assets/app-icon.png` | A 512 px `ictool` render, for onboarding and the check-in banner |
 
 `python3 docs/brand/ardia/build.py` (numpy, Pillow, SciPy) builds every size into `output/brand/ardia/final/`. Where they go:

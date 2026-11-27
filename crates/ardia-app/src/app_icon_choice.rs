@@ -23,7 +23,7 @@ macro_rules! art {
     };
 }
 
-pub const VARIANTS: [Variant; 14] = [
+pub const VARIANTS: [Variant; 15] = [
     Variant {
         id: "default",
         name: "Default",
@@ -107,6 +107,12 @@ pub const VARIANTS: [Variant; 14] = [
         name: "Noir",
         flat: true,
         artwork: art!("noir-flat"),
+    },
+    Variant {
+        id: "classic",
+        name: "Classic",
+        flat: false,
+        artwork: art!("classic"),
     },
 ];
 
@@ -646,8 +652,9 @@ mod tests {
     #[test]
     fn variants_match_the_old_list_and_unknown_ids_fall_back() {
         let ids: Vec<&str> = VARIANTS.iter().map(|variant| variant.id).collect();
-        assert_eq!(ids.len(), 14);
+        assert_eq!(ids.len(), 15);
         assert_eq!(ids[0], "default");
+        assert_eq!(ids[14], "classic");
         assert_eq!(VARIANTS.iter().filter(|variant| variant.flat).count(), 7);
         assert!(VARIANTS.iter().skip(1).all(|variant| {
             variant
@@ -655,6 +662,7 @@ mod tests {
                 .is_some_and(|art| art.starts_with(b"\x89PNG"))
         }));
         assert_eq!(checked(Some("plum")), "plum");
+        assert_eq!(checked(Some("classic")), "classic");
         assert_eq!(checked(Some("nope")), "default");
         assert_eq!(checked(None), "default");
     }
