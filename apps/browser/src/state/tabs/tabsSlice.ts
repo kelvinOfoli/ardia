@@ -162,7 +162,7 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
   },
 
   cycle(windowId, delta) {
-    const next = steppedTabId(get(), windowId, delta);
+    const next = steppedTabId(get(), windowId, delta, "every");
     if (next) get().activate(next);
   },
 

@@ -131,7 +131,7 @@ test("both orders skip closed pinned tabs and tabs Memory Saver put to sleep", (
   switcherStep(w, false);
   assert.equal(shown(w), "a");
   S().cycle(w, 1);
-  assert.equal(shown(w), "a", "Next Tab skips them too");
+  assert.equal(shown(w), "b", "Next Tab still goes to the next row, loaded or not");
 });
 
 test("in order, ⌃Tab walks A, a collapsed group of B and C, then D, and around again without sticking or repeating a row", () => {
