@@ -933,7 +933,7 @@ impl MacWindowState {
     /// weakly to deliver frames.
     fn start_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
         self.stop_display_link();
-        if !self.is_occlusion_visible() {
+        if self.closed.load(Ordering::Acquire) || !self.is_occlusion_visible() {
             return;
         }
         match &mut self.frame_source {
@@ -4174,6 +4174,9 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
     let requested = std::mem::take(&mut lock.draws_with_next_commit);
     if let Some(mut callback) = lock.request_frame_callback.take() {
         lock.renderer.set_presents_with_transaction(true);
@@ -4278,6 +4281,9 @@ extern "C" fn step(view: *mut c_void) {
     let view = view as *mut AnyObject;
     let window_state = unsafe { get_window_state(&*view) };
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
         let signal = match &lock.frame_source {
@@ -4322,6 +4328,9 @@ fn metal_frame(
 ) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
     let FrameSource::Metal(metal_frames) = &lock.frame_source else {
         return;
     };

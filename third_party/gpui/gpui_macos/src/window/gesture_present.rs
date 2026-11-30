@@ -17,7 +17,7 @@ use gpui::{
 use objc2::{Message, msg_send, runtime::AnyObject};
 use objc2_app_kit::{NSEventPhase, NSEventType};
 use parking_lot::{Mutex, MutexGuard};
-use std::rc::Rc;
+use std::{rc::Rc, sync::atomic::Ordering};
 
 fn gesture_phase(native_event: *mut AnyObject) -> Option<GesturePhase> {
     let event_type: NSEventType = unsafe { msg_send![native_event, type] };
@@ -70,6 +70,9 @@ pub(super) fn dispatch_event(
 }
 
 fn after_dispatch(window_state: &Rc<Mutex<MacWindowState>>, phase: GesturePhase) {
+    if window_state.lock().closed.load(Ordering::Acquire) {
+        return;
+    }
     let Some(metal_frames) = metal_frames(&window_state.lock()) else {
         return;
     };
@@ -166,6 +169,9 @@ fn schedule_tick(window_state: &Rc<Mutex<MacWindowState>>, metal_frames: &MetalF
 }
 
 fn tick(window_state: &Rc<Mutex<MacWindowState>>) {
+    if window_state.lock().closed.load(Ordering::Acquire) {
+        return;
+    }
     let Some(metal_frames) = metal_frames(&window_state.lock()) else {
         return;
     };
