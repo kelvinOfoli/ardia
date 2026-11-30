@@ -308,3 +308,15 @@ mod tests {
         assert_eq!(picked(&["a".to_owned()], 0).as_deref(), Some("a"));
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod file_icon_tests {
+    #[test]
+    fn a_file_icon_is_drawn_as_png_bytes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("report.pdf");
+        std::fs::write(&file, b"%PDF-1.4").expect("file");
+        let png = super::file_icon_png(&file.to_string_lossy(), 16.0).expect("an icon");
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "PNG bytes");
+    }
+}

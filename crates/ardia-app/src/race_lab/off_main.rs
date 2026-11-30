@@ -1,25 +1,5 @@
 use super::{Lab, LabOptions};
 
-#[cfg(target_os = "macos")]
-#[test]
-fn a_download_icon_is_drawn_off_the_calling_thread_and_cached_when_ready() {
-    let lab = Lab::new(LabOptions::default());
-    let dir = std::env::temp_dir().join(format!("ardia-file-icon-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("dir");
-    let file = dir.join("report.pdf");
-    std::fs::write(&file, b"%PDF-1.4").expect("file");
-    let path = file.to_string_lossy().into_owned();
-    assert!(
-        lab.app.cached_file_icon(&path, 16.0).is_none(),
-        "the first ask returns at once and draws the icon elsewhere"
-    );
-    lab.settle_until("the icon is drawn", |lab| {
-        lab.app.cached_file_icon(&path, 16.0).is_some()
-    });
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 mod trash {
     use std::sync::Mutex;
 
@@ -302,6 +282,37 @@ mod icons {
     use crate::library_actions::{FILE_ICON_RETRY, MAX_FILE_ICONS, MAX_WAITING_FILE_ICONS};
 
     const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+    static DRAWN_ON: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+
+    fn draw_and_note_the_thread(_: &str, _: f64) -> Option<Vec<u8>> {
+        *DRAWN_ON.lock().expect("drawn on") = Some(std::thread::current().id());
+        Some(PNG.to_vec())
+    }
+
+    #[test]
+    fn a_download_icon_is_drawn_off_the_calling_thread_and_cached_when_ready() {
+        let lab = Lab::new(LabOptions::default());
+        let path = "/off-main/report.pdf";
+        let ask = |lab: &Lab| {
+            lab.app
+                .file_icon_drawn_by(path, 16.0, draw_and_note_the_thread, Instant::now())
+        };
+        assert!(
+            ask(&lab).is_none(),
+            "the first ask returns at once and draws the icon elsewhere"
+        );
+        lab.settle_until("the icon is drawn", |lab| ask(lab).is_some());
+        let drawn_on = DRAWN_ON
+            .lock()
+            .expect("drawn on")
+            .expect("the icon was drawn");
+        assert_ne!(
+            drawn_on,
+            std::thread::current().id(),
+            "the icon is drawn off the calling thread"
+        );
+    }
 
     fn hold(open: &AtomicBool) {
         let deadline = Instant::now() + Duration::from_secs(5);
