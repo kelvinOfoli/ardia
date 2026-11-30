@@ -324,7 +324,7 @@ mod bar {
             .map(|g| g.name.clone())
             .expect("the group");
         let expected = format!("{name} (2 Tabs)");
-        h.app.dispatch_action(Action::CloseGroup { group }).unwrap();
+        h.app.store().dispatch(Action::CloseGroup { group }).unwrap();
         h.pump();
         let state = h.state();
         let context = native::menu_context(&state, &h.app.recently_closed());
