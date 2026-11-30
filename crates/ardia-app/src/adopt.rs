@@ -2156,7 +2156,12 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(ENGINE_DIR)).unwrap();
         let fake = tempfile::tempdir().unwrap();
         let executable = fake.path().join("Ardia");
-        std::fs::copy("/bin/sleep", &executable).unwrap();
+        let copied = std::process::Command::new("cp")
+            .arg("/bin/sleep")
+            .arg(&executable)
+            .status()
+            .unwrap();
+        assert!(copied.success(), "copying sleep as Ardia: {copied}");
         let mut other = std::process::Command::new(&executable)
             .arg("30")
             .spawn()
