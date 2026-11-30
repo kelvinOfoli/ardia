@@ -9,6 +9,7 @@ use crate::look::Palette;
 use crate::primitives::sheets::{SheetFocus, panel_surface};
 use crate::scale::px;
 
+#[allow(clippy::too_many_arguments)]
 pub fn dialog_frame(
     id: &'static str,
     width: f32,

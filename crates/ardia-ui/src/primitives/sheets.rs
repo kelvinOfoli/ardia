@@ -238,7 +238,6 @@ impl RenderOnce for Dialog {
         let key_dismiss = self.on_dismiss;
         let submit = self.on_submit;
         let key_focus = focus.clone();
-        let sheet = focus.clone();
         let surface = panel_surface(&p, radius::sheet(), shadow::DIALOG)
             .id(ElementId::NamedChild(
                 std::sync::Arc::new(self.id.clone()),
@@ -254,7 +253,7 @@ impl RenderOnce for Dialog {
             .text_size(px(type_size::body()))
             .opacity(appear)
             .when(appear < 1.0, |this| this.scale(dialog_scale(appear)))
-            .track_focus(&sheet)
+            .track_focus(&focus)
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default()
             })
