@@ -244,6 +244,7 @@
   "usage_counts.update_button_clicks": "Clicks on the Update button, which install and relaunch, or open the updater when the update isn't downloaded yet",
   "usage_counts.update_checks_after_update": "Update checks run at once on the first launch of a newly installed version, whatever the last check's time",
   "usage_counts.update_checks_overdue_at_launch": "Update checks run at launch because the last one was longer ago than the channel's interval (the Mac was asleep or Ardia was quit)",
-  "usage_counts.update_stale_downloads_replaced": "Downloaded updates dropped before install because the feed already had a newer build for this channel, so the newer one was downloaded instead"
+  "usage_counts.update_stale_downloads_replaced": "Downloaded updates dropped before install because the feed already had a newer build for this channel, so the newer one was downloaded instead",
+  "usage_counts.profile_wheel_line_pages": "Times a horizontal notch of a line-based mouse wheel (a thumb or tilt wheel) over the sidebar turned to the next or previous profile"
  }
 }

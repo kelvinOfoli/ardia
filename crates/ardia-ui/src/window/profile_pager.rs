@@ -10,22 +10,12 @@ use crate::window::motion::{Curve, Motion};
 
 pub const PAGER_SETTLE: Duration = Duration::from_millis(250);
 pub const PAGER_COMMIT: f32 = 0.5;
-pub const WHEEL_THRESHOLD: f32 = 1.0;
-pub const WHEEL_BURST: Duration = Duration::from_millis(49);
-pub const WHEEL_COOLDOWN: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PagerOutcome {
     None,
     Moved,
     SwitchTo(ProfileId),
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct WheelBurst {
-    sum: f32,
-    last: Option<Instant>,
-    trigger: Option<Instant>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -38,7 +28,7 @@ pub struct ProfilePager {
     previous: Option<ProfileId>,
     next: Option<ProfileId>,
     page_looks: Vec<(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)>,
-    wheel: WheelBurst,
+    wheel: crate::swipe_pager::WheelBurst,
 }
 
 pub fn neighbours(
@@ -215,27 +205,13 @@ impl ProfilePager {
         dx: f32,
         now: Instant,
     ) -> PagerOutcome {
-        let burst = &mut self.wheel;
-        if burst
-            .trigger
-            .is_some_and(|at| now.saturating_duration_since(at) <= WHEEL_COOLDOWN)
-        {
+        let Some(step) = self
+            .wheel
+            .read(dx, crate::swipe_pager::WHEEL_LINE_THRESHOLD, now)
+        else {
             return PagerOutcome::None;
-        }
-        if burst
-            .last
-            .is_none_or(|at| now.saturating_duration_since(at) > WHEEL_BURST)
-        {
-            burst.sum = 0.0;
-        }
-        burst.last = Some(now);
-        burst.sum -= dx;
-        if burst.sum.abs() <= WHEEL_THRESHOLD {
-            return PagerOutcome::None;
-        }
-        let forward = burst.sum > 0.0;
-        burst.sum = 0.0;
-        burst.trigger = Some(now);
+        };
+        let forward = step > 0;
         let (previous, next) = neighbours(state, current);
         match if forward { next } else { previous } {
             Some(profile) => PagerOutcome::SwitchTo(profile),

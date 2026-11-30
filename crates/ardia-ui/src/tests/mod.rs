@@ -60,6 +60,7 @@ mod pinned_folder_open;
 mod plugin_settings;
 mod popover_motion;
 mod profile_swipe;
+mod profile_wheel;
 mod reduced_motion;
 mod selected_glow;
 mod settings_engines;

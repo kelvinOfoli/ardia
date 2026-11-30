@@ -1193,6 +1193,7 @@ pub(crate) fn swipe_handler(
             },
         };
         let wheel = gesture.is_none();
+        let lines = matches!(event.delta, ScrollDelta::Lines(_));
         let target = match gesture {
             Some(phase) => {
                 let (outcome, moving) = with_pager(window_id.as_str(), |pager| {
@@ -1212,10 +1213,12 @@ pub(crate) fn swipe_handler(
                 if dx.abs() <= dy.abs() {
                     return;
                 }
-                with_pager(window_id.as_str(), |pager| pager.wheel(dx, now)).and_then(|step| {
-                    let next = index as i64 + i64::from(step);
-                    usize::try_from(next).ok().filter(|n| *n < order.len())
-                })
+                with_pager(window_id.as_str(), |pager| pager.wheel(dx, lines, now)).and_then(
+                    |step| {
+                        let next = index as i64 + i64::from(step);
+                        usize::try_from(next).ok().filter(|n| *n < order.len())
+                    },
+                )
             }
         };
         let Some(target) = target.filter(|target| *target != index) else {
@@ -1224,6 +1227,9 @@ pub(crate) fn swipe_handler(
         let Some(profile) = order.get(target) else {
             return;
         };
+        if wheel && lines {
+            ardia_telemetry::counts::count("profile_wheel_line_pages");
+        }
         with_pager(window_id.as_str(), |pager| {
             if wheel {
                 pager.page_to(profile, target, now, true);

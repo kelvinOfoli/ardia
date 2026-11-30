@@ -7,6 +7,7 @@ pub const RELEASE_VELOCITY: f32 = 5.0;
 pub const SETTLE_RESPONSE: f32 = 0.25;
 pub const WHEEL_BURST: Duration = Duration::from_millis(49);
 pub const WHEEL_COOLDOWN: Duration = Duration::from_millis(250);
+pub const WHEEL_LINE_THRESHOLD: f32 = 0.0;
 const SAMPLE_WINDOW: Duration = Duration::from_millis(100);
 pub const START_DISTANCE: f32 = 4.0;
 pub const START_DOMINANCE: f32 = 1.5;
