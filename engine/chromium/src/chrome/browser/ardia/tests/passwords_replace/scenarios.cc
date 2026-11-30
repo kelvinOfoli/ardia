@@ -572,6 +572,22 @@ void UndoLeavesAnEditMadeAfterTheWriteAlone() {
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
 }
 
+void AnEditedFormDoesNotBlockTheUndoOfTheOthers() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"},
+                             {"https://a.test/", u"me", u"old", false, false, u"email", "https://a.test/in"}});
+  FakeStore* account = world.account_store.get();
+  world.profile_store->before_write = [account](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
+    account->rows.front().password_value = PasswordString(std::u16string(u"also edited"));
+  };
+  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"also edited");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me", u"email") == u"old");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
+}
+
 void LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd() {
   World world;
   FakeStore* account = world.account_store.get();
@@ -699,6 +715,7 @@ int main(int argc, char** argv) {
       {"AccountEditDuringTheWriteStopsBeforeTheProfileStore", &AccountEditDuringTheWriteStopsBeforeTheProfileStore},
       {"ProfileRefusalUndoesTheAccountWrite", &ProfileRefusalUndoesTheAccountWrite},
       {"UndoLeavesAnEditMadeAfterTheWriteAlone", &UndoLeavesAnEditMadeAfterTheWriteAlone},
+      {"AnEditedFormDoesNotBlockTheUndoOfTheOthers", &AnEditedFormDoesNotBlockTheUndoOfTheOthers},
       {"LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd", &LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd},
       {"StoreWithoutItsBackendFails", &StoreWithoutItsBackendFails},
       {"ConcurrentChangeIsKept", &ConcurrentChangeIsKept},

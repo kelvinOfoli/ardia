@@ -381,8 +381,14 @@ class Replace : public password_manager::PasswordStoreConsumer {
       backend->RemoveLoginIfPasswordIsAsync(std::move(step.written.front()), StoredPassword(password_),
                                             std::move(undone));
     } else {
-      backend->UpdateLoginsIfPasswordIsAsync(std::move(step.originals), StoredPassword(password_),
-                                             std::move(undone));
+      Credentials one;
+      one.push_back(std::move(step.originals.back()));
+      step.originals.pop_back();
+      if (!step.originals.empty()) {
+        steps_.push_back(std::move(step));
+      }
+      backend->UpdateLoginsIfPasswordIsAsync(std::move(one), StoredPassword(password_), std::move(undone));
+      return;
     }
     Forget(step.written);
     Forget(step.originals);
