@@ -799,6 +799,35 @@ impl Command {
         &COMMANDS[self as usize]
     }
 
+    pub fn acts_on_peek(self) -> bool {
+        matches!(
+            self,
+            Command::Reload
+                | Command::ForceReload
+                | Command::Stop
+                | Command::Back
+                | Command::Forward
+                | Command::ZoomIn
+                | Command::ZoomOut
+                | Command::ZoomReset
+                | Command::DevTools
+                | Command::ToggleDevTools
+                | Command::JavaScriptConsole
+                | Command::InspectElements
+                | Command::ViewSource
+                | Command::HideElement
+                | Command::ToggleMute
+                | Command::CopyUrl
+                | Command::CopyUrlAsMarkdown
+                | Command::Cast
+                | Command::Share
+                | Command::Print
+                | Command::SavePage
+                | Command::PrintWithSystemDialog
+                | Command::ToggleReader
+        )
+    }
+
     pub fn id(self) -> &'static str {
         self.key()
     }

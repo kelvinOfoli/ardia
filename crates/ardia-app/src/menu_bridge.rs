@@ -268,7 +268,17 @@ impl AppCoordinator {
             })
             .cloned();
         let untargeted = target_tab.is_none();
-        let tab = target_tab.or_else(|| {
+        let peek_page = window
+            .as_ref()
+            .filter(|_| {
+                arg.is_none() && Command::from_key(command).is_some_and(|c| c.acts_on_peek())
+            })
+            .and_then(|w| state.shown_peek(w.as_str()))
+            .map(|card| card.tab_id.clone());
+        if untargeted && peek_page.is_some() {
+            ardia_telemetry::counts::count("peek_page_commands");
+        }
+        let tab = target_tab.or(peek_page).or_else(|| {
             window
                 .as_ref()
                 .and_then(|w| state.active_tab(w.as_str()))

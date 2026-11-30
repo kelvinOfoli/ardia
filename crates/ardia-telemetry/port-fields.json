@@ -201,6 +201,7 @@
   "usage_counts.launch_history_restored": "Tabs whose saved Back history the engine took back when the app started and their page first loaded (also when a sleeping profile wakes)",
   "usage_counts.launch_history_missing": "Tabs with a web page that found no usable saved Back history under their own id when the app started and their page first loaded (also when a sleeping profile wakes)",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
+  "usage_counts.peek_page_commands": "Page commands (Reload, Back, Forward, Stop, Zoom, Copy URL, Mute, Print and the like) run while a Peek is open, which act on the Peek's page",
   "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar",
   "usage_counts.config_settings_kept_your_choice": "Config folder changes that left a setting chosen in Settings alone because config.json's settings hadn't changed since they were last applied",
   "usage_counts.ctrl_tab_keys_restored": "Clicks on Use ⌃Tab in Settings › Appearance that gave ⌃Tab back to the tab switcher after Shortcuts had set it to something else",

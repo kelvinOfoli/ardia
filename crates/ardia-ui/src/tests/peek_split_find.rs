@@ -1142,3 +1142,57 @@ fn both_split_shortcuts_say_when_the_split_is_full(cx: &mut TestAppContext) {
             .all(|toast| toast.message.starts_with("Cannot Add New Pane"))
     );
 }
+
+#[gpui::test]
+fn page_commands_with_a_peek_open_act_on_the_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-page-commands.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked-page-commands.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peek = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+    let run = |command: &str, cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::SetPopover {
+                window: browser.window.clone(),
+                popover: Some(ardia_state::windows::Popover::Custom(format!(
+                    "command:{command}"
+                ))),
+            },
+        );
+        cx.run_until_parked();
+    };
+
+    run("toggleMute", cx);
+    let state = browser.state();
+    assert!(
+        state.tab(peek.as_str()).expect("the peek").muted,
+        "Mute mutes the Peek"
+    );
+    assert!(
+        !state.tab(under.as_str()).expect("the tab under").muted,
+        "the tab under the Peek keeps its sound"
+    );
+
+    run("copyUrl", cx);
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("https://peeked-page-commands.example/"),
+        "Copy URL copies the Peek's address"
+    );
+}

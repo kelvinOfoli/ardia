@@ -198,3 +198,38 @@ fn a_close_aimed_at_a_tab_closes_it_even_while_the_command_bar_is_open() {
             .open
     );
 }
+
+#[test]
+fn page_commands_with_a_peek_open_run_on_the_peek() {
+    let h = Harness::new();
+    let window = h.window();
+    let under = h.open(&window, "https://under.example/");
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: under.clone() })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::OpenPeek {
+            window: window.clone(),
+            url: "https://peeked.example/".into(),
+            source: None,
+        })
+        .unwrap();
+    h.pump();
+    let peek = h
+        .app
+        .store()
+        .snapshot()
+        .shown_peek(window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+
+    h.app.run_command("toggleMute", None).unwrap();
+    h.pump();
+    let state = h.app.store().snapshot();
+    assert!(state.tab(peek.as_str()).expect("the peek").muted);
+    assert!(
+        !state.tab(under.as_str()).expect("the tab under").muted,
+        "Mute with a Peek open mutes the Peek, as in 0.2.49"
+    );
+}
