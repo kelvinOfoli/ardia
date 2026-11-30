@@ -255,8 +255,14 @@ fn with_a_peek_open_close_tab_closes_the_peek_and_page_marks_follow_the_tab_unde
     h.app.run_command("closeTab", None).unwrap();
     h.pump();
     let state = h.state();
-    assert!(state.shown_peek(h.window().as_str()).is_none(), "the Peek closes");
-    assert!(state.tab(under.as_str()).is_some(), "the tab under it stays");
+    assert!(
+        state.shown_peek(h.window().as_str()).is_none(),
+        "the Peek closes"
+    );
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "the tab under it stays"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -362,7 +368,10 @@ mod bar {
             .map(|g| g.name.clone())
             .expect("the group");
         let expected = format!("{name} (2 Tabs)");
-        h.app.store().dispatch(Action::CloseGroup { group }).unwrap();
+        h.app
+            .store()
+            .dispatch(Action::CloseGroup { group })
+            .unwrap();
         h.pump();
         let state = h.state();
         let context = native::menu_context(&state, &h.app.recently_closed());
@@ -439,7 +448,7 @@ mod bar {
         }
         h.app
             .dispatch_action(Action::AddBookmark {
-                profile: profile.clone(),
+                profile,
                 parent: Some(parent),
                 title: "Deep".into(),
                 url: "https://deep.example/".into(),
@@ -453,7 +462,10 @@ mod bar {
                 .iter()
                 .find(|row| row.title == format!("Level {level}"))
                 .unwrap_or_else(|| panic!("folder {level} is listed"));
-            rows = folder.children.as_ref().expect("a folder lists its children");
+            rows = folder
+                .children
+                .as_ref()
+                .expect("a folder lists its children");
         }
         assert!(
             rows.iter()

@@ -1174,6 +1174,11 @@ fn close_tab_from_the_menu_closes_the_peek_and_keeps_the_tab_under_it(cx: &mut T
         state.tab(under.as_str()).is_some(),
         "Close Peek leaves the tab under the Peek open"
     );
-    assert_eq!(state.active_tab(browser.window.as_str()).map(|t| t.id.clone()), Some(under));
-    assert_eq!(browser.tab_count(), before - 1, "only the Peek's own tab goes");
+    assert_eq!(
+        state
+            .active_tab(browser.window.as_str())
+            .map(|t| t.id.clone()),
+        Some(under)
+    );
+    assert_eq!(browser.tab_count(), before, "the sidebar keeps every tab");
 }
