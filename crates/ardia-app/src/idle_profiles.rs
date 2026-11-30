@@ -403,6 +403,7 @@ impl AppCoordinator {
             self.bridge.lock().lifecycle.history_bound.remove(tab);
             unloaded_tabs.push(tab.clone());
         }
+        crate::control_ops::offscreen::release_profile_window(self, engine_profile);
         let status = engine
             .unload_idle_profile(engine_profile)
             .unwrap_or_else(|_| "busy".into());
@@ -661,6 +662,49 @@ mod tests {
         assert_eq!(kept(), 1, "a new hold counts again");
         crate::control_tabs::release_all_holds();
         drop(started);
+    }
+
+    #[test]
+    fn unloading_a_profile_closes_its_empty_off_screen_window() {
+        use ardia_engine::BrowserEngine;
+        use ardia_state::actions::Action;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let work = app
+            .dispatch_quietly(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .and_then(|outcome| outcome.profile)
+            .expect("a profile");
+        app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("memorySaver", true)
+                .set("unloadProfilesAfter", "5m"),
+            from_sync: false,
+        });
+        world.pump();
+        assert!(app.resolve_profile(&work).is_some(), "work is loaded");
+        let engine_profile = app.engine_profile(&work).expect("an engine profile");
+        let hidden = world
+            .engine
+            .create_window(ardia_engine::Rect::new(0.0, 0.0, 640.0, 400.0))
+            .expect("a window");
+        crate::control_ops::offscreen::remember_window(app, engine_profile, hidden);
+        let state = app.store().snapshot();
+        let folder = state.engine_profile(&work);
+        let delay = 5 * 60_000;
+        app.check_idle_profiles(&state, 1_000_000);
+        let outcome = app.unload_idle_profile(&folder, 1_000_000 + delay, true);
+        let closed = world.engine.calls().into_iter().any(|call| {
+            matches!(call, ardia_engine::mock::MockCall::Window(w, ardia_engine::WindowCommand::Close) if w == hidden)
+        });
+        assert!(
+            closed,
+            "the profile's empty hidden window closes as it unloads ({outcome:?})"
+        );
     }
 
     #[test]

@@ -1168,7 +1168,8 @@ fn a_tab_that_cannot_be_adopted_leaves_no_empty_hidden_window() {
     let hidden = open_background(&r, &window, "https://hidden.example");
     let page = r.app.engine_tab(&hidden).expect("a page");
     owns_from_shown_slots(&r);
-    r.engine.set_adoption_refused(page, true);
+    r.engine
+        .force_adoption(page, Some(ardia_engine::Adoption::Refused));
     let hidden_id = hidden.to_string();
     let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
     assert_eq!(
@@ -1185,6 +1186,71 @@ fn a_tab_that_cannot_be_adopted_leaves_no_empty_hidden_window() {
         "the hidden window made for a tab it couldn't take is closed again"
     );
     assert!(page_open(&r, page), "the tab itself stays where it was");
+}
+
+#[test]
+fn a_refused_request_never_closes_the_hidden_window_another_request_is_moving_into() {
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let waiting = open_background(&r, &window, "https://waiting.example");
+    let refused = open_background(&r, &window, "https://refused.example");
+    let waiting_page = r.app.engine_tab(&waiting).expect("a page");
+    let refused_page = r.app.engine_tab(&refused).expect("a page");
+    owns_from_shown_slots(&r);
+    r.engine
+        .force_adoption(waiting_page, Some(ardia_engine::Adoption::Busy));
+    r.engine
+        .force_adoption(refused_page, Some(ardia_engine::Adoption::Refused));
+    let path = r.path.clone();
+    let engine = r.engine.clone();
+    let (waiting_id, refused_id) = (waiting.to_string(), refused.to_string());
+    let (moved, turned_down) = r.talk(move |c| {
+        let line = json!({ "id": 900, "method": "offscreen", "params": { "tab": waiting_id } });
+        writeln!(c.writer, "{line}").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !engine.calls().iter().any(|call| {
+            matches!(
+                call,
+                MockCall::Window(_, ardia_engine::WindowCommand::SetInternal { on: true })
+            )
+        }) {
+            assert!(
+                Instant::now() < deadline,
+                "the first request never made its window"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let stream = UnixStream::connect(&path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let mut other = Client {
+            writer: stream.try_clone().unwrap(),
+            reader: BufReader::new(stream),
+            id: 0,
+            events: Vec::new(),
+        };
+        let turned_down = other.call("offscreen", json!({ "tab": refused_id }));
+        engine.force_adoption(waiting_page, None);
+        let mut reply = String::new();
+        c.reader.read_line(&mut reply).unwrap();
+        (serde_json::from_str::<Value>(&reply).unwrap(), turned_down)
+    });
+    assert_eq!(
+        error(&turned_down),
+        (
+            "refused".into(),
+            "Ardia couldn't take that tab off-screen.".into()
+        ),
+        "{turned_down}"
+    );
+    assert_eq!(moved["result"]["ok"], true, "{moved}");
+    let offscreen = offscreen_window_of(&r).expect("the hidden window");
+    assert!(
+        !window_closed(&r, offscreen),
+        "the window the first request moved its tab into stays open"
+    );
 }
 
 #[test]

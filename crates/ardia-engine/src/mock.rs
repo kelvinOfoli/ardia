@@ -94,7 +94,7 @@ struct MockState {
     calls: Vec<MockCall>,
     scroll_observer: bool,
     auto_pip: bool,
-    adoption_refused: HashSet<EngineTabId>,
+    forced_adoptions: HashMap<EngineTabId, Adoption>,
     held_closes: HashSet<EngineTabId>,
     video_upscaling: bool,
     pages_pick_display_media: bool,
@@ -558,13 +558,12 @@ impl MockBrowserEngine {
         Ok(())
     }
 
-    pub fn set_adoption_refused(&self, tab: EngineTabId, refused: bool) {
+    pub fn force_adoption(&self, tab: EngineTabId, adoption: Option<Adoption>) {
         let mut state = self.state.lock();
-        if refused {
-            state.adoption_refused.insert(tab);
-        } else {
-            state.adoption_refused.remove(&tab);
-        }
+        match adoption {
+            Some(adoption) => state.forced_adoptions.insert(tab, adoption),
+            None => state.forced_adoptions.remove(&tab),
+        };
     }
 
     pub fn hold_closes(&self, tab: EngineTabId, held: bool) {
@@ -1497,8 +1496,8 @@ impl BrowserEngine for MockBrowserEngine {
     fn can_adopt_tab(&self, window: EngineWindowId, tab: EngineTabId) -> EngineResult<Adoption> {
         let mut state = self.state.lock();
         state.window(window)?;
-        if state.adoption_refused.contains(&tab) {
-            return Ok(Adoption::Refused);
+        if let Some(forced) = state.forced_adoptions.get(&tab) {
+            return Ok(*forced);
         }
         let entry = state.tab(tab)?;
         Ok(if entry.info.discarded || entry.pip {
