@@ -217,7 +217,8 @@ impl BrowserWindowView {
             .filter_map(|id| self.state.tab(id.as_str()).cloned())
             .filter(|t| !t.url.is_empty())
             .collect();
-        if selected.len() > 1 {
+        let peek_shown = self.state.shown_peek(self.window_id.as_str()).is_some();
+        if selected.len() > 1 && !peek_shown {
             let refs: Vec<&Tab> = selected.iter().map(|t| t.as_ref()).collect();
             if let Some(text) = link_text(&refs, markdown) {
                 ardia_telemetry::counts::count("url_copies");

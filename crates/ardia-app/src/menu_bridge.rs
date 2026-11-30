@@ -249,6 +249,22 @@ impl AppCoordinator {
         target_window: Option<WindowId>,
         target_tab: Option<TabId>,
     ) -> Result<CommandOutcome, String> {
+        let mut on_peek = false;
+        let outcome = self.run_command_here(command, arg, target_window, target_tab, &mut on_peek);
+        if on_peek && matches!(outcome, Ok(CommandOutcome::Ran)) {
+            ardia_telemetry::counts::count("peek_page_commands");
+        }
+        outcome
+    }
+
+    fn run_command_here(
+        &self,
+        command: &str,
+        arg: Option<&str>,
+        target_window: Option<WindowId>,
+        target_tab: Option<TabId>,
+        on_peek: &mut bool,
+    ) -> Result<CommandOutcome, String> {
         let (command, arg) = match (command.split_once(':'), arg) {
             (Some((name, inline)), None) if !command.starts_with("std:") && !inline.is_empty() => {
                 (name, Some(inline))
@@ -275,9 +291,7 @@ impl AppCoordinator {
             })
             .and_then(|w| state.shown_peek(w.as_str()))
             .map(|card| card.tab_id.clone());
-        if untargeted && peek_page.is_some() {
-            ardia_telemetry::counts::count("peek_page_commands");
-        }
+        *on_peek = untargeted && peek_page.is_some();
         let tab = target_tab.or(peek_page).or_else(|| {
             window
                 .as_ref()

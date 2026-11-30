@@ -1147,6 +1147,7 @@ fn both_split_shortcuts_say_when_the_split_is_full(cx: &mut TestAppContext) {
 fn page_commands_with_a_peek_open_act_on_the_peek(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let under = browser.new_tab(cx, "https://under-page-commands.example/");
+    let other = browser.new_tab(cx, "https://selected-too.example/");
     browser.act(cx, Action::ActivateTab { tab: under.clone() });
     browser.act(
         cx,
@@ -1187,12 +1188,19 @@ fn page_commands_with_a_peek_open_act_on_the_peek(cx: &mut TestAppContext) {
         "the tab under the Peek keeps its sound"
     );
 
+    browser.act(
+        cx,
+        Action::SelectTabs {
+            window: browser.window.clone(),
+            tabs: vec![under.clone(), other],
+        },
+    );
     run("copyUrl", cx);
     assert_eq!(
         cx.read_from_clipboard()
             .and_then(|item| item.text())
             .as_deref(),
         Some("https://peeked-page-commands.example/"),
-        "Copy URL copies the Peek's address"
+        "Copy URL copies the Peek's address, even with tabs selected under it"
     );
 }
