@@ -50,11 +50,21 @@ mod harness {
         pub buttons: Vec<Bounds<Pixels>>,
     }
 
+    fn run_mark() -> &'static str {
+        static MARK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        MARK.get_or_init(|| {
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            format!("{}-{}", std::process::id(), since.as_nanos())
+        })
+    }
+
     fn refusal() -> Refusal {
         Refusal {
             data_dir: PathBuf::from("ardia-refusal-harness"),
             reason: Reason::NotSaved {
-                problem: "the disk is full".to_owned(),
+                problem: format!("the disk is full (harness run {})", run_mark()),
             },
             cleanup: None,
         }
@@ -156,6 +166,10 @@ mod harness {
         host.pump_until(
             || dialogs_open(app) == 0,
             "the dialog to close once answered",
+        );
+        assert!(
+            !host.quit_requested(),
+            "closing the dialog never quits the app by itself ({what})"
         );
     }
 
@@ -350,6 +364,7 @@ mod os {
     pub struct Host {
         host: Rc<PollLoop>,
         input: RustConnection,
+        screen: usize,
     }
 
     const RETURN: u32 = 0xff0d;
@@ -366,10 +381,11 @@ mod os {
                 eprintln!("refusal_dialog_attached: skipped, DISPLAY is not set");
                 return None;
             }
-            let (input, _) = RustConnection::connect(None).expect("an X connection for input");
+            let (input, screen) = RustConnection::connect(None).expect("an X connection for input");
             Some(Host {
                 host: Rc::new(PollLoop::default()),
                 input,
+                screen,
             })
         }
 
@@ -404,7 +420,7 @@ mod os {
         }
 
         fn root(&self) -> xproto::Window {
-            self.input.setup().roots[0].root
+            self.input.setup().roots[self.screen].root
         }
 
         fn point_at(&self, window: xproto::Window, x: i16, y: i16) {

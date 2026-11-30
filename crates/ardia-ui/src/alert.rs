@@ -1,10 +1,10 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, div, prelude::*, size,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, size,
 };
 
 use crate::look::{Look, Palette};
@@ -21,6 +21,11 @@ pub const BUTTON_GAP: f32 = space::M;
 pub const BUTTON_HEIGHT: f32 = 28.0;
 pub const FOCUS_RING: f32 = 2.0;
 pub const FIRST_HEIGHT: f32 = 360.0;
+pub const TOP_FRACTION: f32 = 0.18;
+pub const DISPLAY_EDGE: f32 = 48.0;
+pub const LEAST_HEIGHT: f32 = 280.0;
+pub const LEAST_DETAIL: f32 = 48.0;
+pub const NO_DISPLAY_MOST_HEIGHT: f32 = 560.0;
 pub const WINDOW_TITLE: &str = "Ardia";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +71,10 @@ pub struct AlertView {
     on_choice: Option<ChoiceHandler>,
     button_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     content_height: Rc<RefCell<Option<Pixels>>>,
+    most_height: Option<Pixels>,
+    detail_cap: Rc<Cell<Option<Pixels>>>,
     p: Palette,
+    _released: Subscription,
 }
 
 impl AlertView {
@@ -80,6 +88,7 @@ impl AlertView {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let focused = spec.default.min(spec.buttons.len().saturating_sub(1));
+        let released = cx.on_release(|view, cx| view.cancel(cx));
         AlertView {
             spec,
             focus,
@@ -89,8 +98,20 @@ impl AlertView {
             on_choice: Some(on_choice),
             button_bounds: Rc::default(),
             content_height: Rc::default(),
+            most_height: None,
+            detail_cap: Rc::default(),
             p,
+            _released: released,
         }
+    }
+
+    pub fn most_height(mut self, height: Pixels) -> Self {
+        self.most_height = Some(height);
+        self
+    }
+
+    pub fn detail_cap(&self) -> Option<Pixels> {
+        self.detail_cap.get()
     }
 
     pub fn spec(&self) -> &AlertSpec {
@@ -129,7 +150,7 @@ impl AlertView {
         }
     }
 
-    pub fn cancel_on_close(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel(&mut self, cx: &mut App) {
         if self.answered {
             return;
         }
@@ -213,6 +234,10 @@ impl Render for AlertView {
             .collect::<Vec<_>>();
         let button_bounds = self.button_bounds.clone();
         let content_height = self.content_height.clone();
+        let most_height = self.most_height;
+        let detail_cap = self.detail_cap.clone();
+        let capping = self.detail_cap.clone();
+        let view_id = cx.entity_id();
         let column = div()
             .w_full()
             .flex()
@@ -229,9 +254,26 @@ impl Render for AlertView {
                     .text_color(p.text)
                     .child(self.spec.title.clone()),
             )
+            .on_children_prepainted(move |bounds, _, cx| {
+                let (Some(most), [title, detail, buttons]) = (most_height, bounds.as_slice())
+                else {
+                    return;
+                };
+                let column = buttons.bottom() - title.top() + px(INSET) * 2.0;
+                let around = column - detail.size.height;
+                let cap = (most - around).max(px(LEAST_DETAIL));
+                if detail.size.height > cap + gpui::px(0.5) && capping.get() != Some(cap) {
+                    capping.set(Some(cap));
+                    cx.defer(move |cx| cx.notify(view_id));
+                }
+            })
             .child(
                 div()
+                    .id("alert-detail")
                     .w_full()
+                    .overflow_y_scroll()
+                    .min_h_0()
+                    .when_some(detail_cap.get(), |detail, cap| detail.max_h(cap))
                     .mt(px(TITLE_GAP))
                     .flex()
                     .flex_col()
@@ -266,7 +308,8 @@ impl Render for AlertView {
             .bg(p.panel)
             .on_children_prepainted(move |bounds, window, _| {
                 let Some(column) = bounds.first() else { return };
-                let height = column.size.height;
+                let height =
+                    most_height.map_or(column.size.height, |most| column.size.height.min(most));
                 if content_height.replace(Some(height)) == Some(height) {
                     return;
                 }
@@ -285,8 +328,21 @@ pub fn default_palette(appearance: gpui::WindowAppearance) -> Palette {
     Look::new(&ardia_state::BrowserState::default(), "", appearance).p
 }
 
-pub fn window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(FIRST_HEIGHT)), cx);
+pub fn placement(cx: &App) -> (Bounds<Pixels>, Pixels) {
+    let width = px(WIDTH);
+    let Some(display) = cx.primary_display() else {
+        let bounds = Bounds::centered(None, size(width, px(FIRST_HEIGHT)), cx);
+        return (bounds, gpui::px(NO_DISPLAY_MOST_HEIGHT));
+    };
+    let area = display.visible_bounds();
+    let top = area.origin.y + area.size.height * TOP_FRACTION;
+    let left = area.origin.x + (area.size.width - width) / 2.0;
+    let most = (area.bottom() - top - gpui::px(DISPLAY_EDGE)).max(gpui::px(LEAST_HEIGHT));
+    let first = px(FIRST_HEIGHT).min(most);
+    (Bounds::new(point(left, top), size(width, first)), most)
+}
+
+pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -312,15 +368,15 @@ pub fn open_alert(
         spec.default < spec.buttons.len() && spec.cancel < spec.buttons.len(),
         "an alert's default and cancel buttons must be among its buttons"
     );
-    let options = window_options(cx);
+    let (bounds, most) = placement(cx);
     let on_choice: ChoiceHandler = Box::new(on_choice);
-    let handle = cx.open_window(options, move |window, cx| {
+    let handle = cx.open_window(window_options(bounds), move |window, cx| {
         let p = default_palette(window.appearance());
-        let view = cx.new(|cx| AlertView::new(spec, p, on_choice, window, cx));
+        let view = cx.new(|cx| AlertView::new(spec, p, on_choice, window, cx).most_height(most));
         let closing = view.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(view) = closing.upgrade() {
-                view.update(cx, |view, cx| view.cancel_on_close(cx));
+                view.update(cx, |view, cx| view.cancel(cx));
             }
             true
         });
@@ -365,11 +421,19 @@ mod tests {
     type Picks = Rc<RefCell<Vec<usize>>>;
 
     fn open(cx: &mut TestAppContext) -> (gpui::Entity<AlertView>, VisualTestContext, Picks) {
+        open_with(cx, spec(), None)
+    }
+
+    fn open_with(
+        cx: &mut TestAppContext,
+        spec: AlertSpec,
+        most: Option<Pixels>,
+    ) -> (gpui::Entity<AlertView>, VisualTestContext, Picks) {
         let picks: Picks = Rc::default();
         let recorded = picks.clone();
         let (view, cx) = cx.add_window_view(move |window, cx| {
-            AlertView::new(
-                spec(),
+            let view = AlertView::new(
+                spec,
                 default_palette(gpui::WindowAppearance::Light),
                 Box::new(move |index, _| {
                     recorded.borrow_mut().push(index);
@@ -381,11 +445,81 @@ mod tests {
                 }),
                 window,
                 cx,
-            )
+            );
+            match most {
+                Some(most) => view.most_height(most),
+                None => view,
+            }
         });
         cx.run_until_parked();
         let visual = cx.clone();
         (view, visual, picks)
+    }
+
+    #[gpui::test]
+    fn a_long_detail_scrolls_and_keeps_the_buttons_inside_the_window(cx: &mut TestAppContext) {
+        let long = SharedString::from(
+            std::iter::repeat_n("a folder name that wraps across many lines", 400)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        let most = gpui::px(LEAST_HEIGHT + 40.0);
+        let (view, mut cx, picks) = open_with(
+            cx,
+            AlertSpec {
+                detail: long,
+                ..spec()
+            },
+            Some(most),
+        );
+        cx.run_until_parked();
+        let (cap, height, buttons) = view.read_with(&cx, |view, _| {
+            (
+                view.detail_cap(),
+                view.content_height(),
+                view.button_bounds(),
+            )
+        });
+        assert!(cap.is_some(), "the detail is capped");
+        let height = height.expect("measured");
+        assert!(height <= most, "{height:?} fits in {most:?}");
+        assert_eq!(buttons.len(), 3);
+        assert!(
+            buttons.iter().all(|button| button.bottom() <= height),
+            "every button stays inside the window: {buttons:?} in {height:?}"
+        );
+        cx.simulate_click(buttons[1].center(), Modifiers::none());
+        assert_eq!(*picks.borrow(), vec![1]);
+    }
+
+    #[gpui::test]
+    fn a_short_detail_is_not_capped(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_with(cx, spec(), Some(gpui::px(600.0)));
+        assert_eq!(view.read_with(&cx, |view, _| view.detail_cap()), None);
+    }
+
+    #[gpui::test]
+    fn removing_the_window_answers_cancel(cx: &mut TestAppContext) {
+        let picks: Picks = Rc::default();
+        let recorded = picks.clone();
+        let window = cx.add_window(move |window, cx| {
+            AlertView::new(
+                spec(),
+                default_palette(gpui::WindowAppearance::Light),
+                Box::new(move |index, _| {
+                    recorded.borrow_mut().push(index);
+                    AfterChoice::Close
+                }),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("open");
+        cx.run_until_parked();
+        assert_eq!(*picks.borrow(), vec![0]);
     }
 
     #[test]
@@ -447,8 +581,8 @@ mod tests {
     #[gpui::test]
     fn closing_the_window_answers_cancel_once(cx: &mut TestAppContext) {
         let (view, mut cx, picks) = open(cx);
-        view.update(&mut cx, |view, cx| view.cancel_on_close(cx));
-        view.update(&mut cx, |view, cx| view.cancel_on_close(cx));
+        view.update(&mut cx, |view, cx| view.cancel(cx));
+        view.update(&mut cx, |view, cx| view.cancel(cx));
         assert_eq!(*picks.borrow(), vec![0]);
     }
 }

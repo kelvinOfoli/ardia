@@ -1474,6 +1474,7 @@ pub fn ask_in_window(
     pending: Option<PendingCounts>,
     answered: impl FnOnce(Answer, Refusal, &mut gpui::App) + 'static,
 ) {
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
     note_refusal(&refusal, pending.as_ref());
     let dialog = refusal_dialog(&refusal);
     let spec = refusal_alert(&dialog);
@@ -1485,8 +1486,9 @@ pub fn ask_in_window(
     let finish = {
         let shared = shared.clone();
         move |answer: Answer, cx: &mut gpui::App| {
-            if let Some((refusal, answered)) = shared.borrow_mut().take() {
-                answered(answer, refusal, cx);
+            let taken = shared.borrow_mut().take();
+            if let Some((refusal, answered)) = taken {
+                cx.defer(move |cx| answered(answer, refusal, cx));
             }
         }
     };
@@ -3245,6 +3247,61 @@ mod tests {
         }
         found.sort();
         found
+    }
+
+    type Heard = std::rc::Rc<std::cell::RefCell<Vec<(Answer, bool)>>>;
+
+    fn ask_drawn(cx: &mut gpui::TestAppContext) -> (Heard, gpui::VisualTestContext) {
+        let (_dir, refusal) = refused_folder();
+        let heard: Heard = Default::default();
+        let recorded = heard.clone();
+        cx.update(|cx| {
+            ask_in_window(cx, refusal, None, move |answer, _, cx| {
+                let dialog_readable = cx
+                    .windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<ardia_ui::alert::AlertView>())
+                    .all(|window| window.read_with(cx, |view, _| view.answered()).is_ok());
+                recorded.borrow_mut().push((answer, dialog_readable));
+            })
+        });
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.windows().into_iter().next())
+            .expect("the dialog opened");
+        let visual = gpui::VisualTestContext::from_window(window, cx);
+        (heard, visual)
+    }
+
+    #[gpui::test]
+    fn the_drawn_dialog_quits_after_as_many_copies_as_the_mac_asks(cx: &mut gpui::TestAppContext) {
+        let (heard, mut visual) = ask_drawn(cx);
+        visual.simulate_keystrokes("tab tab");
+        for _ in 0..MAX_ASKS - 1 {
+            visual.simulate_keystrokes("space");
+        }
+        visual.run_until_parked();
+        assert!(heard.borrow().is_empty(), "Copy Details keeps asking");
+        visual.simulate_keystrokes("space");
+        visual.run_until_parked();
+        assert_eq!(*heard.borrow(), vec![(Answer::Quit, true)]);
+    }
+
+    #[gpui::test]
+    fn the_drawn_dialog_continues_and_closes(cx: &mut gpui::TestAppContext) {
+        let (heard, mut visual) = ask_drawn(cx);
+        visual.simulate_keystrokes("tab space");
+        visual.run_until_parked();
+        assert_eq!(*heard.borrow(), vec![(Answer::ContinueWithoutBackup, true)]);
+        assert!(cx.update(|cx| cx.windows().is_empty()), "the dialog closed");
+    }
+
+    #[gpui::test]
+    fn a_dialog_removed_without_an_answer_quits(cx: &mut gpui::TestAppContext) {
+        let (heard, mut visual) = ask_drawn(cx);
+        visual.update(|window, _| window.remove_window());
+        visual.run_until_parked();
+        assert_eq!(*heard.borrow(), vec![(Answer::Quit, true)]);
     }
 
     #[test]
