@@ -9,6 +9,7 @@ skip chromium-session-ending-hook.patch
 skip chromium-mac-async-root-frame-sink-teardown.patch
 skip chromium-mac-soft-navigation-time-origin.patch
 skip chromium-extension-renderer-relaunch.patch
+skip chromium-mac-passkey-configured-cached.patch
 take chromium-linux-action-popup-hook.patch
 take chromium-linux-settings-overrides.patch
 take chromium-linux-extension-keybindings.patch
