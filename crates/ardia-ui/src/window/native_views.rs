@@ -200,6 +200,7 @@ impl NativeViews {
             Ok(view) => view,
             Err(error) => {
                 log::debug!("tab {tab} has no native view here: {error}");
+                ardia_telemetry::counts::count("page_views_refused_by_window");
                 return None;
             }
         };

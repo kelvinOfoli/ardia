@@ -883,7 +883,7 @@ impl AppCoordinator {
                 },
             );
         }
-        if self.backend() == ardia_engine::EngineBackend::Mac
+        if self.hands_out_page_views()
             && let (Some(side), Ok(view)) = (self.side(), engine.native_view_handle(opened))
         {
             side.borrow_mut().views.insert(opened, view);
@@ -1225,7 +1225,7 @@ impl AppCoordinator {
                 ExtensionViewKind::SidePanel,
             ) {
                 Ok(Some(opened)) => {
-                    if self.backend() == ardia_engine::EngineBackend::Mac
+                    if self.hands_out_page_views()
                         && let (Some(side), Ok(view)) =
                             (self.side(), engine.native_view_handle(opened))
                     {

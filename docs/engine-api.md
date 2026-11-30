@@ -713,6 +713,50 @@ the yes/no questions, and the schemas below for the rest.
 | `contextMenuItems` (asked with `tab`, `on`: `"selection"` or `"page"`, and `value`: the selected text or the page URL) | an array of `{"id": string, "title": string}` items the engine adds to its menu; an item missing either string is skipped, and `[]` or anything that isn't an array adds nothing | `context_menu_items` |
 | `runContextMenu` (asked with `tab` and the engine's `menu`, `{items, ...}`) | an object to run in place of the engine's menu, or `null` to let the engine run its own (what the app answers today) | `run_context_menu` |
 
+## Page views, focus and keys
+
+On all three platforms a tab's page is a native view GPUI shows inside its own window (`gpui::NativeView`, painted
+by `ardia-ui`'s `web_slot`). The coordinator asks for it with `native_view_handle`/`devtools_view_handle`
+(`AppCoordinator::tab_views`) on the Mac, Windows and Linux backends; the mock backend's fake handles never reach
+GPUI.
+
+| | Windows | X11 |
+|---|---|---|
+| Handle in `{handle}` of `tab.op nativeView` | the tab's page `HWND` (a top-level `WS_POPUP`, as `tab.create` makes it) | the XID of the page's X window, on the engine's own connection |
+| What GPUI does with it | makes it `WS_CHILD` of a host window inside its toplevel, then sizes, shows and hides it from layout each frame | reparents it into a host window inside its toplevel, then sizes, maps and unmaps it from layout |
+| Clicks | `ArdiaAppPreTranslateMessage` sees the page's mouse messages first: where GPUI paints over the page (a popover, a menu), GPUI takes the click; elsewhere the page gets it and GPUI's focus moves to the page | the X server sends a click on the page to the page; the engine focuses it as it does today, and GPUI hears `FocusIn` |
+| Keyboard focus | GPUI calls `SetFocus` on the page when the page's slot is focused, and on its own window when chrome takes focus | `XSetInputFocus`, the same way |
+| Reserved chords | the pre-translate hook offers each `WM_KEYDOWN`/`WM_SYSKEYDOWN` for the page (or any window under it) to GPUI before the page; GPUI keeps the reserved ones | needs the engine hook below |
+
+Once the app has a page's handle, it owns that window's placement: the engine stops placing it with `tab.show`
+frames. A `tab.show {key, visible}` without a frame still tells the engine whether the page is on screen.
+
+Until `DesktopEngine` serves the `nativeView` op (#5494), `native_view_handle` answers `Unsupported` on Linux and
+Windows and the tab shows its placeholder.
+
+The reserved chords are `ardia_ui::keybindings::is_reserved`: the shortcuts no page may take on any platform, and on
+Windows and Linux also the ones the Mac keeps from a page through its menu bar (`MENU_RESERVED`, which the Mac's
+`policy::reserved_chords` reads), since those platforms have no menu bar to catch them.
+
+### Requested engine addition: the X11 key hook
+
+On X11 the X server delivers a key press straight to the focused page window, so the app can't look first the way
+the pre-translate hook does on Windows. The Linux engine needs to ask before the page handles a key:
+
+- For every key press and repeat aimed at a hosted page (its `RenderWidgetHostView`'s window, or any window under
+  it), from the browser's pre-handle path (`BrowserView::PreHandleKeyboardEvent` or the X11 event source's
+  dispatcher), before the renderer sees it.
+- It sends the existing `preHandleKey` question: `{"question":"preHandleKey","window":<windowHandle>,"tab":<key>,
+  "event":<KeyEvent>}`, where `KeyEvent` is `ardia_engine::KeyEvent` in camelCase (`kind`, `keyCode`,
+  `characters`, `charactersIgnoringModifiers`, `modifiers`, `isRepeat`) with `keyCode` the X keycode and
+  `modifiers` in the Mac's bit layout (`Modifiers::CONTROL`, `SHIFT`, `OPTION` for Alt, `COMMAND` for Super).
+- The app answers before `ask` returns. `true` means GPUI used the key: the engine drops it, along with its
+  character and its release, and the page never sees them. `false` or no answer gives the page the key as today.
+
+App side, `AppPolicy::pre_handle_key` hands the event to the hosting window's GPUI key-before-native-view dispatch
+(the same `dispatch_key_down_before_native_view` Windows uses), through a `gpui_linux` entry that turns the
+`KeyEvent` into a `KeyDownEvent`. That entry lands with the engine hook.
+
 ## What changed in Rust with this doc
 
 - `engine_api.rs`: the v2 `ArdiaEngineApi`, `ArdiaEngineDisplay`, `ArdiaEngineWindowSurface`, the callback and app

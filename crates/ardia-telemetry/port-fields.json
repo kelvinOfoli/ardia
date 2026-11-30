@@ -201,6 +201,7 @@
   "usage_counts.hover_card_aim_holds": "Times a tab hover card or calendar preview stayed open while the pointer crossed another row on its way to the card",
   "usage_counts.hover_card_aim_holds_ended": "Aim holds that ended without the pointer reaching the card",
   "usage_counts.native_views_released_after_page_closed": "Page views a window let go of because their WebKit page closed while the tab stayed open",
+  "usage_counts.page_views_refused_by_window": "Page views from the engine that a window couldn't show inside itself (a page window it can't adopt on macOS, Windows or Linux), so the tab showed its placeholder instead",
   "usage_counts.tab_hold_group_previews": "Holds of a dragged tab over another tab that reached the group preview, timed from the moment the hover began",
   "usage_counts.tab_hold_split_previews": "Holds of a dragged tab over another tab that went on to the split preview, timed from the moment the hover began, movement or not",
   "usage_counts.page_focus_kept_on_chrome_press": "Presses on the sidebar, toolbar or other window chrome that left keyboard focus with the page, as the old app's chrome never took it",

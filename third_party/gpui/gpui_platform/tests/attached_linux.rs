@@ -13,10 +13,11 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux_host {
     use gpui::{
-        Bounds, ContentMask, Context, DispatchEventResult, HitboxId, Hsla, IntoElement,
-        NativeViewId, PaintNativeView, Platform, PlatformInput, PlatformWindow, Render,
-        ScaledPixels, Scene, Window, WindowHandle, WindowId, WindowKind, WindowParams, div, point,
-        px, size,
+        AppContext as _, Bounds, ContentMask, Context, DispatchEventResult, FocusHandle,
+        Focusable as _, HitboxId, Hsla, InteractiveElement as _, IntoElement, NativeView,
+        NativeViewId, PaintNativeView, ParentElement as _, Platform, PlatformInput, PlatformWindow,
+        Render, ScaledPixels, Scene, Styled as _, Window, WindowBounds, WindowHandle, WindowId,
+        WindowKind, WindowOptions, WindowParams, div, point, px, size,
     };
     use gpui_platform::{ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch};
     use raw_window_handle::RawWindowHandle;
@@ -164,6 +165,182 @@ mod linux_host {
     }
 
     const PAGE: [f32; 4] = [100., 80., 400., 300.];
+    const SLOT_INSET: f32 = 12.;
+
+    struct PageSlot {
+        sidebar: f32,
+        page: NativeView,
+        chrome: FocusHandle,
+    }
+
+    impl Render for PageSlot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .child(
+                    div()
+                        .track_focus(&self.chrome)
+                        .flex_none()
+                        .w(px(self.sidebar))
+                        .h_full(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .p(px(SLOT_INSET))
+                        .child(self.page.clone()),
+                )
+        }
+    }
+
+    fn slot_rect(sidebar: f32, viewport: [f32; 2]) -> [f32; 4] {
+        [
+            sidebar + SLOT_INSET,
+            SLOT_INSET,
+            viewport[0] - sidebar - 2. * SLOT_INSET,
+            viewport[1] - 2. * SLOT_INSET,
+        ]
+    }
+
+    fn near(actual: [i32; 4], expected: [i32; 4]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| (actual - expected).abs() <= 1)
+    }
+
+    fn a_page_slot_follows_layout_and_takes_focus() {
+        let host = Rc::new(PollLoop::default());
+        let application =
+            gpui_platform::attached_linux_application(host.clone()).expect("an attached X11 app");
+        let handle = application.run_embedded(|_| {});
+        let (engine, _) = x11rb::connect(None).expect("a second X connection, as the engine");
+        let page = create_page(&engine);
+        let window = handle.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(800.), px(600.)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |window, cx| {
+                    let raw = NonNull::new(page as usize as *mut c_void).expect("a page window");
+                    let page = unsafe { NativeView::new(raw, window, cx) }
+                        .expect("X11 shows a child window as a native view");
+                    let chrome = cx.focus_handle();
+                    cx.new(|_| PageSlot {
+                        sidebar: 200.,
+                        page,
+                        chrome,
+                    })
+                },
+            )
+            .expect("an attached app opens windows")
+        });
+        host.pump_until(|| is_viewable(&engine, page), "the slot to show its page");
+        let container = parent_of(&engine, page);
+        let xid = parent_of(&engine, container);
+        let (scale, viewport) = handle.update(|cx| {
+            window
+                .update(cx, |_, window, _| {
+                    let viewport = window.viewport_size();
+                    (
+                        window.scale_factor(),
+                        [f32::from(viewport.width), f32::from(viewport.height)],
+                    )
+                })
+                .expect("the window is open")
+        });
+        let placed = |sidebar: f32| {
+            near(
+                rect_in(&engine, page, xid),
+                device(slot_rect(sidebar, viewport), scale),
+            )
+        };
+        host.pump_until(|| placed(200.), "the page to sit in its slot");
+
+        handle.update(|cx| {
+            window
+                .update(cx, |slot, _, cx| {
+                    slot.sidebar = 280.;
+                    cx.notify();
+                })
+                .expect("the window is open")
+        });
+        host.pump_until(|| placed(280.), "the page to follow its slot's new layout");
+
+        let focused = |handle: &gpui::ApplicationHandle, page: bool| {
+            handle.update(|cx| {
+                window
+                    .update(cx, |slot, window, cx| {
+                        if page {
+                            slot.page.focus_handle(cx).is_focused(window)
+                        } else {
+                            slot.chrome.is_focused(window)
+                        }
+                    })
+                    .expect("the window is open")
+            })
+        };
+        let rect = slot_rect(280., viewport);
+        let inside = device([rect[0] + 40., rect[1] + 40., 0., 0.], scale);
+        engine_events(&engine);
+        click_at(&engine, xid, inside[0] as i16, inside[1] as i16);
+        let mut page_pressed = false;
+        host.pump_until(
+            || {
+                page_pressed |= engine_events(&engine)
+                    .iter()
+                    .any(|event| matches!(event, Event::ButtonPress(press) if press.event == page));
+                page_pressed
+            },
+            "the page to hear a click on it",
+        );
+        engine
+            .set_input_focus(xproto::InputFocus::PARENT, page, x11rb::CURRENT_TIME)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_until(
+            || focused(&handle, true),
+            "the page the engine focused on its click to be GPUI's focus",
+        );
+
+        let beside = device([40., 40., 0., 0.], scale);
+        click_at(&engine, xid, beside[0] as i16, beside[1] as i16);
+        host.pump_until(
+            || focused(&handle, false),
+            "a click on GPUI's chrome to focus it",
+        );
+        assert!(
+            !focused(&handle, true),
+            "the page loses focus to the chrome"
+        );
+        host.pump_for(Duration::from_millis(20));
+        let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
+        assert_eq!(focus, xid, "and keys go back to GPUI");
+
+        handle.update(|cx| {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .expect("the window is open")
+        });
+        host.pump_for(Duration::from_millis(50));
+        engine.sync().unwrap();
+        assert!(
+            engine.get_geometry(page).unwrap().reply().is_ok(),
+            "closing the window keeps the page"
+        );
+        engine.destroy_window(page).unwrap();
+        engine.sync().unwrap();
+        drop(handle);
+        host.pump_for(Duration::from_millis(20));
+    }
 
     pub fn run() {
         let required = std::env::var_os("GPUI_ATTACHED_REQUIRE_DISPLAY").is_some();
@@ -180,6 +357,7 @@ mod linux_host {
         wayland_only_sessions_are_refused(&display);
         an_unreachable_x_server_is_refused();
         an_attached_application_runs_embedded();
+        a_page_slot_follows_layout_and_takes_focus();
 
         let host = Rc::new(PollLoop::default());
         let platform: Rc<dyn Platform> =

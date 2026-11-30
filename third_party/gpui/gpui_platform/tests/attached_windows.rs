@@ -10,10 +10,11 @@ fn main() {
 #[cfg(target_os = "windows")]
 mod windows_host {
     use gpui::{
-        Bounds, ContentMask, Context, DispatchEventResult, HitboxId, Hsla, IntoElement,
-        NativeViewId, PaintNativeView, Platform, PlatformInput, PlatformWindow, Render,
-        ScaledPixels, Scene, Window, WindowHandle, WindowId, WindowKind, WindowParams, div, point,
-        px, size,
+        AppContext as _, Bounds, ContentMask, Context, DispatchEventResult, FocusHandle,
+        Focusable as _, HitboxId, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+        NativeView, NativeViewId, PaintNativeView, ParentElement as _, Platform, PlatformInput,
+        PlatformWindow, Render, ScaledPixels, Scene, Styled as _, Window, WindowBounds,
+        WindowHandle, WindowId, WindowKind, WindowOptions, WindowParams, div, point, px, size,
     };
     use gpui_platform::windows_pre_translate_message;
     use gpui_windows::WindowsPlatform;
@@ -47,6 +48,44 @@ mod windows_host {
         static PAGE_MESSAGES: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     }
 
+    gpui::actions!(attached_windows_test, [ReservedChord]);
+
+    const SLOT_INSET: f32 = 12.;
+
+    struct PageSlot {
+        sidebar: f32,
+        page: NativeView,
+        chrome: FocusHandle,
+        reserved: Rc<Cell<usize>>,
+    }
+
+    impl Render for PageSlot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let reserved = self.reserved.clone();
+            div()
+                .key_context("PageSlot")
+                .on_action(move |_: &ReservedChord, _, _| reserved.set(reserved.get() + 1))
+                .size_full()
+                .flex()
+                .flex_row()
+                .child(
+                    div()
+                        .track_focus(&self.chrome)
+                        .flex_none()
+                        .w(px(self.sidebar))
+                        .h_full(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .p(px(SLOT_INSET))
+                        .child(self.page.clone()),
+                )
+        }
+    }
+
     const PAGE: [f32; 4] = [100., 80., 400., 300.];
     const LEFT_BUTTON_HELD: usize = 1;
     const OVERLAY: [f32; 4] = [100., 80., 100., 40.];
@@ -58,6 +97,9 @@ mod windows_host {
         std::thread::spawn(dropping_an_attached_platform_cancels_dialogs_and_destroys_no_window)
             .join()
             .expect("the attached teardown check");
+        std::thread::spawn(a_page_slot_follows_layout_takes_focus_and_leaves_reserved_keys)
+            .join()
+            .expect("the page slot check");
 
         let quit_requested = Rc::new(Cell::new(false));
         let platform: Rc<dyn Platform> = Rc::new(
@@ -170,6 +212,209 @@ mod windows_host {
             unsafe { IsWindow(Some(hwnd)) }.as_bool(),
             "nothing destroys a window after its platform is gone"
         );
+    }
+
+    fn slot_rect(sidebar: f32, viewport: [f32; 2]) -> [f32; 4] {
+        [
+            sidebar + SLOT_INSET,
+            SLOT_INSET,
+            viewport[0] - sidebar - 2. * SLOT_INSET,
+            viewport[1] - 2. * SLOT_INSET,
+        ]
+    }
+
+    fn near(actual: [i32; 4], expected: [i32; 4]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| (actual - expected).abs() <= 1)
+    }
+
+    fn set_control_held(held: bool) {
+        let mut keys = [0u8; 256];
+        unsafe { GetKeyboardState(&mut keys).ok() };
+        let state = if held { 0x80 } else { 0 };
+        keys[VK_CONTROL.0 as usize] = state;
+        keys[VK_LCONTROL.0 as usize] = state;
+        unsafe { SetKeyboardState(&keys).expect("the thread's keyboard state") };
+    }
+
+    fn a_page_slot_follows_layout_takes_focus_and_leaves_reserved_keys() {
+        let application =
+            gpui_platform::attached_windows_application(|| {}).expect("an attached app");
+        let handle = application.run_embedded(|_| {});
+        let page = create_page();
+        let reserved = Rc::new(Cell::new(0));
+        let window = handle.update(|cx| {
+            cx.bind_keys([KeyBinding::new("ctrl-t", ReservedChord, Some("PageSlot"))]);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(40.), px(40.)),
+                        size(px(800.), px(600.)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |window, cx| {
+                    let raw = NonNull::new(page.0).expect("a page window");
+                    let page = unsafe { NativeView::new(raw, window, cx) }
+                        .expect("Windows shows a child HWND as a native view");
+                    page.reserve_action::<ReservedChord>();
+                    let chrome = cx.focus_handle();
+                    let reserved = reserved.clone();
+                    cx.new(|_| PageSlot {
+                        sidebar: 200.,
+                        page,
+                        chrome,
+                        reserved,
+                    })
+                },
+            )
+            .expect("an attached app opens windows")
+        });
+        pump_until(
+            || unsafe { IsWindowVisible(page) }.as_bool(),
+            "the slot to show its page",
+        );
+        let container = unsafe { GetParent(page) }.expect("the page has a host");
+        let hwnd = unsafe { GetParent(container) }.expect("the host sits in the GPUI window");
+        let (scale, viewport) = handle.update(|cx| {
+            window
+                .update(cx, |_, window, _| {
+                    let viewport = window.viewport_size();
+                    (
+                        window.scale_factor(),
+                        [f32::from(viewport.width), f32::from(viewport.height)],
+                    )
+                })
+                .expect("the window is open")
+        });
+        let placed = |sidebar: f32| {
+            near(
+                client_rect_of(page, hwnd),
+                device(slot_rect(sidebar, viewport), scale),
+            )
+        };
+        pump_until(|| placed(200.), "the page to sit in its slot");
+
+        handle.update(|cx| {
+            window
+                .update(cx, |slot, _, cx| {
+                    slot.sidebar = 280.;
+                    cx.notify();
+                })
+                .expect("the window is open")
+        });
+        pump_until(|| placed(280.), "the page to follow its slot's new layout");
+
+        let focused_page = |handle: &gpui::ApplicationHandle| {
+            handle.update(|cx| {
+                window
+                    .update(cx, |slot, window, cx| {
+                        slot.page.focus_handle(cx).is_focused(window)
+                    })
+                    .expect("the window is open")
+            })
+        };
+        unsafe { SetForegroundWindow(hwnd).ok().ok() };
+        let rect = slot_rect(280., viewport);
+        let inside = device([rect[0] + 40., rect[1] + 40., 0., 0.], scale);
+        page_messages();
+        let click = page_message(
+            page,
+            WM_LBUTTONDOWN,
+            LEFT_BUTTON_HELD,
+            inside[..2].try_into().unwrap(),
+            hwnd,
+        );
+        assert!(!deliver(&click), "a click on the page reaches the page");
+        deliver(&page_message(
+            page,
+            WM_LBUTTONUP,
+            0,
+            inside[..2].try_into().unwrap(),
+            hwnd,
+        ));
+        pump_until(
+            || focused_page(&handle),
+            "a click on the page to focus it in GPUI",
+        );
+        assert_eq!(unsafe { GetFocus() }, page, "and give it keyboard input");
+
+        page_messages();
+        set_control_held(true);
+        let chord = MSG {
+            hwnd: page,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_T.0 as usize),
+            lParam: LPARAM(1 | (0x14 << 16)),
+            ..Default::default()
+        };
+        let taken = deliver(&chord);
+        set_control_held(false);
+        assert!(
+            taken,
+            "GPUI takes a reserved chord while the page has focus"
+        );
+        assert_eq!(reserved.get(), 1, "the reserved chord runs its action once");
+        assert!(
+            !page_messages().contains(&WM_KEYDOWN),
+            "the page never sees the reserved chord"
+        );
+        let free = MSG {
+            hwnd: page,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_T.0 as usize),
+            lParam: LPARAM(1 | (0x14 << 16)),
+            ..Default::default()
+        };
+        assert!(!deliver(&free), "the page keeps a key nothing reserved");
+        assert!(page_messages().contains(&WM_KEYDOWN));
+        assert_eq!(reserved.get(), 1);
+        assert!(focused_page(&handle), "the page keeps focus");
+
+        let beside = device([40., 40., 0., 0.], scale);
+        let chrome_click = MSG {
+            hwnd,
+            message: WM_LBUTTONDOWN,
+            wParam: WPARAM(LEFT_BUTTON_HELD),
+            lParam: LPARAM(((beside[1] as u16 as isize) << 16) | (beside[0] as u16 as isize)),
+            ..Default::default()
+        };
+        deliver(&chrome_click);
+        deliver(&MSG {
+            message: WM_LBUTTONUP,
+            wParam: WPARAM(0),
+            ..chrome_click
+        });
+        pump_until(
+            || {
+                handle.update(|cx| {
+                    window
+                        .update(cx, |slot, window, _| slot.chrome.is_focused(window))
+                        .expect("the window is open")
+                })
+            },
+            "a click on GPUI's chrome to focus it",
+        );
+        assert!(!focused_page(&handle), "the page loses focus to the chrome");
+        assert_eq!(unsafe { GetFocus() }, hwnd, "and keys go back to GPUI");
+
+        handle.update(|cx| {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .expect("the window is open")
+        });
+        pump_until(
+            || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "the slot's window to close",
+        );
+        assert!(
+            unsafe { IsWindow(Some(page)) }.as_bool(),
+            "closing the window keeps the page"
+        );
+        unsafe { DestroyWindow(page).ok() };
+        drop(handle);
     }
 
     fn an_attached_application_runs_embedded() {

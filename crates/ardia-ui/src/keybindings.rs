@@ -53,6 +53,30 @@ const RESERVED: &[&str] = &[
     "std:closeWindow:",
 ];
 
+pub const MENU_RESERVED: &[&str] = &[
+    "newTab",
+    "newWindow",
+    "newIncognitoWindow",
+    "newLittleArdia",
+    "closeTab",
+    "closeWindow",
+    "reopenClosedTab",
+    "quit",
+    "focusCommandBar",
+    "nextTab",
+    "previousTab",
+    "selectTab",
+    "selectLastTab",
+    "toggleSidebar",
+    "tabSwitcher",
+    "nextProfile",
+    "previousProfile",
+    "searchTabs",
+    "copyUrl",
+    "devTools",
+    "toggleDevTools",
+];
+
 const LEFT_TO_THE_PLATFORM: &[&str] = &[
     "std:undo:",
     "std:redo:",
@@ -199,8 +223,19 @@ pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
 }
 
 pub fn is_reserved(id: &str) -> bool {
+    is_reserved_on(Platform::current(), id)
+}
+
+pub fn is_reserved_on(platform: Platform, id: &str) -> bool {
     let base = id.split_once(':').map_or(id, |(base, _)| base);
-    RESERVED.contains(&id) || RESERVED.contains(&base)
+    if RESERVED.contains(&id) || RESERVED.contains(&base) {
+        return true;
+    }
+    let menu_name = id
+        .strip_prefix("std:")
+        .and_then(|rest| rest.strip_suffix(':'))
+        .unwrap_or(base);
+    !platform.is_mac() && MENU_RESERVED.contains(&menu_name)
 }
 
 pub fn handled_by_platform(id: &str) -> bool {
@@ -566,9 +601,40 @@ mod tests {
         assert!(is_reserved("selectTab:3"));
         assert!(is_reserved("switchProfile:p-1"));
         assert!(!is_reserved("back"));
-        assert!(!is_reserved("toggleSidebar"));
+        assert!(!is_reserved_on(Platform::Mac, "toggleSidebar"));
         assert!(handled_by_platform("std:copy:"));
         assert!(!handled_by_platform("std:closeWindow:"));
+    }
+
+    #[test]
+    fn without_a_menu_bar_a_page_never_takes_the_macs_menu_reserved_shortcuts() {
+        for platform in [Platform::Windows, Platform::Linux] {
+            for id in [
+                "toggleSidebar",
+                "tabSwitcher:forward",
+                "tabSwitcher:backward",
+                "searchTabs",
+                "copyUrl",
+                "devTools",
+                "toggleDevTools",
+                "std:closeWindow:",
+                "selectTab:3",
+                "newTab",
+            ] {
+                assert!(is_reserved_on(platform, id), "{id} on {platform:?}");
+            }
+            for id in ["back", "reload", "findInPage", "zoomIn", "std:copy:"] {
+                assert!(!is_reserved_on(platform, id), "{id} on {platform:?}");
+            }
+        }
+        for id in [
+            "toggleSidebar",
+            "copyUrl",
+            "devTools",
+            "tabSwitcher:forward",
+        ] {
+            assert!(!is_reserved_on(Platform::Mac, id), "{id} on the Mac");
+        }
     }
 
     #[test]

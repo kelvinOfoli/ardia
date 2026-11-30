@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ardia_app::{AppCoordinator, CoordinatorConfig, ShellEffect};
 use ardia_engine::mock::MockCall;
 use ardia_engine::{
-    BrowserEngine, DownloadEvent, DownloadItem, EngineEvent, EngineTabId, MockBrowserEngine,
-    PermissionRequest, PermissionResult, TabCommand, WindowCommand,
+    BrowserEngine, DownloadEvent, DownloadItem, EngineBackend, EngineEvent, EngineTabId,
+    MockBrowserEngine, PermissionRequest, PermissionResult, TabCommand, WindowCommand,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::ids::IdGen;
@@ -138,6 +138,47 @@ fn data_url(bytes: &[u8]) -> String {
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     )
+}
+
+#[test]
+fn windows_and_linux_pages_reach_gpui_as_the_engines_child_windows() {
+    for backend in [EngineBackend::Windows, EngineBackend::Linux] {
+        let engine = Arc::new(MockBrowserEngine::started().reporting(backend));
+        let shared: Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(fresh_store(), shared, CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        for _ in 0..12 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        assert!(app.hands_out_page_views(), "{backend:?}");
+        let state = app.store().snapshot();
+        let window = state.window_order[0].clone();
+        let tab = state
+            .active_tab(window.as_str())
+            .map(|tab| tab.id.clone())
+            .expect("an active tab");
+        let engine_tab = app.engine_tab(&tab).expect("a live tab");
+        let expected = engine
+            .native_view_handle(engine_tab)
+            .expect("the engine's page view")
+            .handle();
+        let views = app.tab_native_views(tab.clone()).expect("the tab's views");
+        assert_eq!(
+            views.page_view,
+            Some(expected),
+            "{backend:?} hands GPUI the page window the engine made"
+        );
+        assert_eq!(
+            app.tab_native_views(tab)
+                .expect("the tab's views")
+                .page_view,
+            Some(expected),
+            "{backend:?} keeps handing out the same page window"
+        );
+    }
 }
 
 #[test]
