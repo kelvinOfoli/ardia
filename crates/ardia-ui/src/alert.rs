@@ -1,0 +1,454 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, div, prelude::*, size,
+};
+
+use crate::look::{Look, Palette};
+use crate::primitives::controls::{ButtonKind, PushButton};
+use crate::primitives::tokens::{line_height, radius, space, type_size};
+use crate::scale::px;
+
+pub const WIDTH: f32 = 260.0;
+pub const INSET: f32 = space::XXL;
+pub const TITLE_GAP: f32 = space::S;
+pub const PARAGRAPH_GAP: f32 = space::M;
+pub const BUTTONS_TOP: f32 = space::XL;
+pub const BUTTON_GAP: f32 = space::M;
+pub const BUTTON_HEIGHT: f32 = 28.0;
+pub const FOCUS_RING: f32 = 2.0;
+pub const FIRST_HEIGHT: f32 = 360.0;
+pub const WINDOW_TITLE: &str = "Ardia";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertButton {
+    pub label: SharedString,
+    pub kind: ButtonKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertSpec {
+    pub title: SharedString,
+    pub detail: SharedString,
+    pub buttons: Vec<AlertButton>,
+    pub default: usize,
+    pub cancel: usize,
+}
+
+impl AlertSpec {
+    pub fn paragraphs(&self) -> Vec<SharedString> {
+        self.detail
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|paragraph| !paragraph.is_empty())
+            .map(|paragraph| SharedString::from(paragraph.to_owned()))
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterChoice {
+    Close,
+    StayOpen,
+}
+
+pub type ChoiceHandler = Box<dyn FnMut(usize, &mut App) -> AfterChoice>;
+
+pub struct AlertView {
+    spec: AlertSpec,
+    focus: FocusHandle,
+    focused: usize,
+    keyboard_moved: bool,
+    answered: bool,
+    on_choice: Option<ChoiceHandler>,
+    button_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    content_height: Rc<RefCell<Option<Pixels>>>,
+    p: Palette,
+}
+
+impl AlertView {
+    pub fn new(
+        spec: AlertSpec,
+        p: Palette,
+        on_choice: ChoiceHandler,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let focused = spec.default.min(spec.buttons.len().saturating_sub(1));
+        AlertView {
+            spec,
+            focus,
+            focused,
+            keyboard_moved: false,
+            answered: false,
+            on_choice: Some(on_choice),
+            button_bounds: Rc::default(),
+            content_height: Rc::default(),
+            p,
+        }
+    }
+
+    pub fn spec(&self) -> &AlertSpec {
+        &self.spec
+    }
+
+    pub fn focused(&self) -> usize {
+        self.focused
+    }
+
+    pub fn answered(&self) -> bool {
+        self.answered
+    }
+
+    pub fn button_bounds(&self) -> Vec<Bounds<Pixels>> {
+        self.button_bounds.borrow().clone()
+    }
+
+    pub fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.answered || index >= self.spec.buttons.len() {
+            return;
+        }
+        let Some(mut on_choice) = self.on_choice.take() else {
+            return;
+        };
+        let after = on_choice(index, cx);
+        match after {
+            AfterChoice::StayOpen => {
+                self.on_choice = Some(on_choice);
+                cx.notify();
+            }
+            AfterChoice::Close => {
+                self.answered = true;
+                window.remove_window();
+            }
+        }
+    }
+
+    pub fn cancel_on_close(&mut self, cx: &mut Context<Self>) {
+        if self.answered {
+            return;
+        }
+        self.answered = true;
+        let cancel = self.spec.cancel;
+        if let Some(mut on_choice) = self.on_choice.take() {
+            on_choice(cancel, cx);
+        }
+    }
+
+    fn move_focus(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let count = self.spec.buttons.len();
+        if count == 0 {
+            return;
+        }
+        self.focused = if forward {
+            (self.focused + 1) % count
+        } else {
+            (self.focused + count - 1) % count
+        };
+        self.keyboard_moved = true;
+        cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return;
+        }
+        match keystroke.key.as_str() {
+            "enter" => self.choose(self.spec.default, window, cx),
+            "escape" => self.choose(self.spec.cancel, window, cx),
+            "space" => self.choose(self.focused, window, cx),
+            "tab" => self.move_focus(!modifiers.shift, cx),
+            "left" | "up" => self.move_focus(false, cx),
+            "right" | "down" => self.move_focus(true, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    pub fn content_height(&self) -> Option<Pixels> {
+        *self.content_height.borrow()
+    }
+}
+
+impl Render for AlertView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.p;
+        let paragraphs = self.spec.paragraphs();
+        let buttons = self
+            .spec
+            .buttons
+            .iter()
+            .enumerate()
+            .map(|(index, button)| {
+                let ring = self.keyboard_moved && index == self.focused;
+                div()
+                    .w_full()
+                    .p(px(FOCUS_RING))
+                    .rounded(px(radius::control() + FOCUS_RING))
+                    .border(px(FOCUS_RING))
+                    .border_color(if ring {
+                        p.form_accent
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .child(
+                        div().w_full().flex().flex_col().child(
+                            PushButton::new(("alert-button", index), button.label.clone(), &p)
+                                .kind(button.kind)
+                                .height(BUTTON_HEIGHT)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.choose(index, window, cx)
+                                })),
+                        ),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let button_bounds = self.button_bounds.clone();
+        let content_height = self.content_height.clone();
+        let column = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .p(px(INSET))
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(type_size::body()))
+                    .line_height(px(line_height::body()))
+                    .text_color(p.text)
+                    .child(self.spec.title.clone()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .mt(px(TITLE_GAP))
+                    .flex()
+                    .flex_col()
+                    .gap(px(PARAGRAPH_GAP))
+                    .text_center()
+                    .text_size(px(type_size::caption()))
+                    .line_height(px(line_height::caption()))
+                    .text_color(p.text)
+                    .children(
+                        paragraphs
+                            .into_iter()
+                            .map(|paragraph| div().w_full().whitespace_normal().child(paragraph)),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .mt(px(BUTTONS_TOP - FOCUS_RING))
+                    .flex()
+                    .flex_col()
+                    .gap(px(BUTTON_GAP - 2.0 * FOCUS_RING))
+                    .on_children_prepainted(move |bounds, _, _| {
+                        *button_bounds.borrow_mut() = bounds;
+                    })
+                    .children(buttons),
+            );
+        div()
+            .key_context("Alert")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .size_full()
+            .bg(p.panel)
+            .on_children_prepainted(move |bounds, window, _| {
+                let Some(column) = bounds.first() else { return };
+                let height = column.size.height;
+                if content_height.replace(Some(height)) == Some(height) {
+                    return;
+                }
+                window.on_next_frame(move |window, _| {
+                    let viewport = window.viewport_size();
+                    if (viewport.height - height).abs() > gpui::px(1.0) {
+                        window.resize(size(viewport.width, height));
+                    }
+                });
+            })
+            .child(column)
+    }
+}
+
+pub fn default_palette(appearance: gpui::WindowAppearance) -> Palette {
+    Look::new(&ardia_state::BrowserState::default(), "", appearance).p
+}
+
+pub fn window_options(cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(FIRST_HEIGHT)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(SharedString::from(WINDOW_TITLE)),
+            ..TitlebarOptions::default()
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        is_resizable: false,
+        is_minimizable: false,
+        ..WindowOptions::default()
+    }
+}
+
+pub fn open_alert(
+    cx: &mut App,
+    spec: AlertSpec,
+    on_choice: impl FnMut(usize, &mut App) -> AfterChoice + 'static,
+) -> anyhow::Result<WindowHandle<AlertView>> {
+    anyhow::ensure!(!spec.buttons.is_empty(), "an alert needs a button");
+    anyhow::ensure!(
+        spec.default < spec.buttons.len() && spec.cancel < spec.buttons.len(),
+        "an alert's default and cancel buttons must be among its buttons"
+    );
+    let options = window_options(cx);
+    let on_choice: ChoiceHandler = Box::new(on_choice);
+    let handle = cx.open_window(options, move |window, cx| {
+        let p = default_palette(window.appearance());
+        let view = cx.new(|cx| AlertView::new(spec, p, on_choice, window, cx));
+        let closing = view.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            if let Some(view) = closing.upgrade() {
+                view.update(cx, |view, cx| view.cancel_on_close(cx));
+            }
+            true
+        });
+        view
+    })?;
+    cx.activate(true);
+    Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn spec() -> AlertSpec {
+        AlertSpec {
+            title: "Title".into(),
+            detail: "First.\n\nSecond.\n\n".into(),
+            buttons: vec![
+                AlertButton {
+                    label: "Quit".into(),
+                    kind: ButtonKind::Primary,
+                },
+                AlertButton {
+                    label: "Continue".into(),
+                    kind: ButtonKind::Destructive,
+                },
+                AlertButton {
+                    label: "Copy".into(),
+                    kind: ButtonKind::Plain,
+                },
+            ],
+            default: 0,
+            cancel: 0,
+        }
+    }
+
+    type Picks = Rc<RefCell<Vec<usize>>>;
+
+    fn open(cx: &mut TestAppContext) -> (gpui::Entity<AlertView>, VisualTestContext, Picks) {
+        let picks: Picks = Rc::default();
+        let recorded = picks.clone();
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            AlertView::new(
+                spec(),
+                default_palette(gpui::WindowAppearance::Light),
+                Box::new(move |index, _| {
+                    recorded.borrow_mut().push(index);
+                    if index == 2 {
+                        AfterChoice::StayOpen
+                    } else {
+                        AfterChoice::Close
+                    }
+                }),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let visual = cx.clone();
+        (view, visual, picks)
+    }
+
+    #[test]
+    fn the_detail_splits_into_paragraphs() {
+        assert_eq!(
+            spec().paragraphs(),
+            vec![SharedString::from("First."), SharedString::from("Second.")]
+        );
+    }
+
+    #[gpui::test]
+    fn enter_picks_the_default_and_closes(cx: &mut TestAppContext) {
+        let (view, mut cx, picks) = open(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*picks.borrow(), vec![0]);
+        assert!(view.read_with(&cx, |view, _| view.answered()));
+    }
+
+    #[gpui::test]
+    fn escape_picks_the_cancel_button(cx: &mut TestAppContext) {
+        let (_, mut cx, picks) = open(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(*picks.borrow(), vec![0]);
+    }
+
+    #[gpui::test]
+    fn tab_moves_focus_and_space_presses_it(cx: &mut TestAppContext) {
+        let (view, mut cx, picks) = open(cx);
+        assert_eq!(view.read_with(&cx, |view, _| view.focused()), 0);
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(view.read_with(&cx, |view, _| view.focused()), 2);
+        cx.simulate_keystrokes("space");
+        assert_eq!(*picks.borrow(), vec![2]);
+        assert!(!view.read_with(&cx, |view, _| view.answered()));
+        cx.simulate_keystrokes("shift-tab space");
+        assert_eq!(*picks.borrow(), vec![2, 1]);
+        assert!(view.read_with(&cx, |view, _| view.answered()));
+    }
+
+    #[gpui::test]
+    fn clicks_pick_each_button_and_copy_stays_open(cx: &mut TestAppContext) {
+        let (view, mut cx, picks) = open(cx);
+        let bounds = view.read_with(&cx, |view, _| view.button_bounds());
+        assert_eq!(bounds.len(), 3, "every button is laid out");
+        assert!(
+            bounds
+                .windows(2)
+                .all(|pair| pair[0].bottom() <= pair[1].top()),
+            "the buttons stack top to bottom in their order"
+        );
+        cx.simulate_click(bounds[2].center(), Modifiers::none());
+        cx.simulate_click(bounds[2].center(), Modifiers::none());
+        assert_eq!(*picks.borrow(), vec![2, 2]);
+        cx.simulate_click(bounds[1].center(), Modifiers::none());
+        assert_eq!(*picks.borrow(), vec![2, 2, 1]);
+        assert!(view.read_with(&cx, |view, _| view.answered()));
+    }
+
+    #[gpui::test]
+    fn closing_the_window_answers_cancel_once(cx: &mut TestAppContext) {
+        let (view, mut cx, picks) = open(cx);
+        view.update(&mut cx, |view, cx| view.cancel_on_close(cx));
+        view.update(&mut cx, |view, cx| view.cancel_on_close(cx));
+        assert_eq!(*picks.borrow(), vec![0]);
+    }
+}
