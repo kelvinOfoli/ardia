@@ -1192,7 +1192,7 @@ fn page_commands_with_a_peek_open_act_on_the_peek(cx: &mut TestAppContext) {
         cx,
         Action::SelectTabs {
             window: browser.window.clone(),
-            tabs: vec![under.clone(), other],
+            tabs: vec![under, other],
         },
     );
     run("copyUrl", cx);
