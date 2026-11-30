@@ -1400,6 +1400,32 @@ pub fn hang_bucket(ms: i64) -> &'static str {
         .map_or("renderer_unresponsive_over_2m", |(_, field)| field)
 }
 
+const ENGINE_COUNTS: [(&str, &str); 4] = [
+    ("keptFramesHeld", "kept_frames_held"),
+    ("keptFramesReleasedAtLimit", "kept_frames_released_at_limit"),
+    (
+        "keptFramesReleasedUnderPressure",
+        "kept_frames_released_under_pressure",
+    ),
+    (
+        "memorySaverKeptPageRechecks",
+        "memory_saver_kept_tab_rechecks",
+    ),
+];
+
+const MOST_PER_ENGINE_COUNT: u64 = 10_000;
+
+pub(crate) fn note_engine_counts(payload: &Value) {
+    let Some(counts) = payload.get("counts").and_then(Value::as_object) else {
+        return;
+    };
+    for (key, field) in ENGINE_COUNTS {
+        if let Some(by) = counts.get(key).and_then(Value::as_u64) {
+            ardia_telemetry::counts::add(field, by.min(MOST_PER_ENGINE_COUNT));
+        }
+    }
+}
+
 fn close_hang(tab: &str, exited: bool, consent: Option<&Consent>) {
     let mut hangs = HANGS.lock();
     let Some((at, epoch)) = hangs.open.as_mut().and_then(|open| open.remove(tab)) else {

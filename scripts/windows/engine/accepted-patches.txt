@@ -75,6 +75,7 @@ chromium-freeze-spares-live-connections.patch
 chromium-memory-saver-pinned-tabs.patch
 chromium-temporary-tab-restore-hook.patch
 chromium-hosted-browsers-no-session-service.patch
+chromium-favicon-peek-without-recovery.patch
 chromium-auto-pip-global-switch.patch
 chromium-linux-auto-pip.patch
 chromium-linux-pip-placement.patch

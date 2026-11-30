@@ -857,6 +857,9 @@ impl AppCoordinator {
                 ardia_engine::ServiceTopic::CliDevTools => {
                     crate::control_ops::devtools::route(&service.payload)
                 }
+                ardia_engine::ServiceTopic::EngineCounts => {
+                    crate::telemetry_events::note_engine_counts(&service.payload)
+                }
                 _ => log::debug!("engine service event {}", service.topic),
             },
             EngineEvent::ExtensionActionPopup { tab, popup } => {

@@ -108,6 +108,8 @@ source_set("core") {
     "ac_page_script.h",
     "ac_discard_veto.h",
     "ac_discard_veto.mm",
+    "ac_engine_counts.h",
+    "ac_engine_counts.mm",
     "ac_page_view.h",
     "ac_page_view.mm",
     "ac_password_prompt.h",

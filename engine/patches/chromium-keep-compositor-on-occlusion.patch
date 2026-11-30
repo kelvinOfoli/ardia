@@ -15,6 +15,9 @@ until the renderer draws, as without the hold. 10 minutes covers going to anothe
 which is what the hold is for, while a window left behind for longer stops costing memory. Under memory pressure no
 compositor is held and every held one is released (a `base::MemoryConsumer`, which the browser's
 `MemoryPressureListenerPolicy` drives from the system's pressure level and back when it ends). The timer stops when the host is shown again, on any real state change and on destruction.
+Each hold, each release at the time limit and each release under memory pressure is reported through one hook the
+embedder sets at startup, `g_ardia_kept_frame_counted(const char*)` with "held", "releasedAtLimit" or
+"releasedUnderPressure" (#2606), so the app can count them; content depends on no Ardia code for it.
 `--enable-features=HoldCompositorWhileOccluded:hold_for/5s` shortens the hold for tests;
 `--disable-features=HoldCompositorWhileOccluded` turns it off.
 
@@ -28,7 +31,7 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
  #include "base/time/time.h"
  #include "base/timer/timer.h"
  #include "components/viz/client/frame_evictor.h"
-@@ -52,8 +53,10 @@ class BrowserCompositorMacClient {
+@@ -52,8 +53,10 @@
  //   is visible.
  // - The RenderWidgetHostViewMac that is used to display these frames is
  //   attached to the NSView hierarchy of an NSWindow.
@@ -41,19 +44,20 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
   public:
    BrowserCompositorMac(
        ui::AcceleratedWidgetMacNSView* accelerated_widget_mac_ns_view,
-@@ -181,6 +184,11 @@ class CONTENT_EXPORT BrowserCompositorMac : public DelegatedFrameHostClient,
+@@ -181,7 +184,12 @@
    State state_ = HasNoCompositor;
    void UpdateState();
    void TransitionToState(State new_state);
 +  void HoldForOcclusion();
 +  void ReleaseHeldCompositor();
-+
+ 
 +  void OnReleaseMemory() override;
 +  void OnUpdateMemoryLimit() override;
- 
++
    // Weak pointer to the layer supplied and reset via SetParentUiLayer. |this|
    // is an observer of |parent_ui_layer_|, to ensure that |parent_ui_layer_|
-@@ -196,6 +204,8 @@ class CONTENT_EXPORT BrowserCompositorMac : public DelegatedFrameHostClient,
+   // always be valid when non-null. The UpdateState function will re-parent
+@@ -196,6 +204,8 @@
    std::unique_ptr<ui::RecyclableCompositorMac> retired_compositor_;
    gfx::CALayerParams retired_ca_layer_params_;
    base::OneShotTimer retired_compositor_timer_;
@@ -73,7 +77,16 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
  #include "base/no_destructor.h"
  #include "base/trace_event/trace_event.h"
  #include "components/viz/common/features.h"
-@@ -34,6 +36,18 @@
+@@ -25,6 +27,8 @@
+ #include "ui/gfx/geometry/dip_util.h"
+ #include "ui/gfx/geometry/size_conversions.h"
+ 
++void (*g_ardia_kept_frame_counted)(const char* what) = nullptr;
++
+ namespace content {
+ 
+ namespace {
+@@ -34,6 +38,18 @@
  constexpr base::TimeDelta kRetiredCompositorLifetime = base::Seconds(4);
  constexpr base::TimeDelta kRetiredCompositorOverlap = base::Milliseconds(50);
  
@@ -92,7 +105,7 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
  // Weak pointers to all BrowserCompositorMac instances, used to
  // - Determine if a spare RecyclableCompositorMac should be kept around (one
  //   should be only if there exists at least one BrowserCompositorMac).
-@@ -58,6 +72,11 @@
+@@ -58,6 +74,11 @@
      const viz::FrameSinkId& frame_sink_id)
      : client_(client),
        accelerated_widget_mac_ns_view_(accelerated_widget_mac_ns_view),
@@ -104,7 +117,7 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
        weak_factory_(this) {
    GetBrowserCompositors().insert(this);
  
-@@ -77,6 +96,7 @@
+@@ -77,6 +98,7 @@
    // Ensure that copy callbacks completed or cancelled during further tear-down
    // do not call back into this.
    weak_factory_.InvalidateWeakPtrs();
@@ -112,7 +125,7 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
  
    TransitionToState(HasNoCompositor);
    ReleaseRetiredCompositor();
-@@ -200,8 +220,18 @@
+@@ -200,8 +222,18 @@
  }
  
  void BrowserCompositorMac::SetRenderWidgetHostIsHidden(bool hidden) {
@@ -131,7 +144,7 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
    if (state_ == UseParentLayerCompositor) {
      if (!hidden) {
        // UpdateState might not call WasShown when showing a frame using the same
-@@ -233,6 +263,10 @@
+@@ -233,6 +265,10 @@
  
  void BrowserCompositorMac::SetViewVisible(bool visible) {
    root_layer_->SetVisible(visible);
@@ -142,26 +155,32 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
  }
  
  void BrowserCompositorMac::UpdateState() {
-@@ -248,10 +282,43 @@
-     return;
-   }
- 
+@@ -245,13 +281,54 @@
+   // If the host is visible and a compositor is required then create one.
+   if (!render_widget_host_is_hidden_) {
+     TransitionToState(HasOwnCompositor);
++    return;
++  }
++
 +  if (state_ == HasOwnCompositor && root_layer_->visible() &&
 +      memory_limit() >= base::MemoryLimit::NoPressureThreshold() &&
 +      base::FeatureList::IsEnabled(kHoldCompositorWhileOccluded)) {
 +    HoldForOcclusion();
-+    return;
-+  }
-+
-   // Otherwise put the compositor up for recycling.
-   TransitionToState(HasNoCompositor);
- }
+     return;
+   }
  
+   // Otherwise put the compositor up for recycling.
++  TransitionToState(HasNoCompositor);
++}
++
 +void BrowserCompositorMac::HoldForOcclusion() {
 +  if (held_compositor_timer_.IsRunning()) {
 +    return;
 +  }
 +  TRACE_EVENT_INSTANT("content", "BrowserCompositorMac::HoldForOcclusion");
++  if (g_ardia_kept_frame_counted) {
++    g_ardia_kept_frame_counted("held");
++  }
 +  held_compositor_timer_.Start(FROM_HERE,
 +                               kHoldCompositorWhileOccludedFor.Get(), this,
 +                               &BrowserCompositorMac::ReleaseHeldCompositor);
@@ -172,9 +191,14 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
 +    return;
 +  }
 +  TRACE_EVENT_INSTANT("content", "BrowserCompositorMac::ReleaseHeld");
-+  TransitionToState(HasNoCompositor);
-+}
-+
++  if (g_ardia_kept_frame_counted) {
++    g_ardia_kept_frame_counted(held_compositor_timer_.IsRunning()
++                                   ? "releasedUnderPressure"
++                                   : "releasedAtLimit");
++  }
+   TransitionToState(HasNoCompositor);
+ }
+ 
 +void BrowserCompositorMac::OnReleaseMemory() {
 +  if (memory_limit() < base::MemoryLimit::NoPressureThreshold()) {
 +    ReleaseHeldCompositor();
@@ -186,7 +210,7 @@ compositor is held and every held one is released (a `base::MemoryConsumer`, whi
  void BrowserCompositorMac::TransitionToState(State new_state) {
    // Skip if there is no change to make.
    bool is_no_op = false;
-@@ -263,6 +330,7 @@
+@@ -263,6 +340,7 @@
    }
    if (is_no_op)
      return;

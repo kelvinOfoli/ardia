@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "ardia/core/ac_engine_counts.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
@@ -23,6 +24,7 @@
 
 namespace performance_manager::policies {
 extern bool (*g_ardia_keeps_page)(const PageNode* page_node);
+extern bool (*g_ardia_memory_saver_keeps_page)(const PageNode* page_node);
 }
 
 namespace ardiacore {
@@ -142,6 +144,14 @@ bool PageVetoed(const performance_manager::PageNode* page) {
   return !DiscardVetoesFor(contents.get()).empty();
 }
 
+bool MemorySaverKeepsPage(const performance_manager::PageNode* page) {
+  if (!PageVetoed(page)) {
+    return false;
+  }
+  CountForApp(EngineCount::kMemorySaverKeptPageRecheck);
+  return true;
+}
+
 }
 
 std::vector<DiscardVeto> DiscardVetoesFor(content::WebContents* contents) {
@@ -220,6 +230,8 @@ void NotePostedDocument(content::NavigationHandle* handle) {
 
 void InstallDiscardVeto() {
   performance_manager::policies::g_ardia_keeps_page = &PageVetoed;
+  performance_manager::policies::g_ardia_memory_saver_keeps_page =
+      &MemorySaverKeepsPage;
 }
 
 ScopedDiscardVetoBypass::ScopedDiscardVetoBypass() : was_bypassed_(g_bypassed) {

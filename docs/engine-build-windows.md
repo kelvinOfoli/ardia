@@ -368,6 +368,7 @@ a Windows build needs.
 | `chromium-mac-soft-navigation-time-origin.patch` | **skipped** (`series-win`) | Mac only | Its change in `soft_navigation_heuristics.cc` is an `#if BUILDFLAG(IS_FUCHSIA) \|\| BUILDFLAG(IS_MAC)` early return, so on Windows it would only move the engine key; a Windows renderer still has Chromium's `CHECK_GT` until the Chromium we build has upstream's fix |
 | `chromium-temporary-tab-restore-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-hosted-browsers-no-session-service.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
+| `chromium-favicon-peek-without-recovery.patch` | applies | OS-neutral | Shared; the shared layer's `ac_favicons.cc` (compiled on Windows) calls the function it adds |
 | `chromium-auto-pip-global-switch.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-media-session-main-frame-handler.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-pip-user-agent-ignores-page-opt-out.patch` | applies | OS-neutral | Shared; nothing more |

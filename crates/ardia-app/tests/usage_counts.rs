@@ -303,3 +303,60 @@ fn a_new_tab_with_nothing_saved_isnt_counted_as_missing_its_history() {
     assert_eq!(field(&counts, "launch_history_restored"), 0);
     app.begin_shutdown();
 }
+
+#[test]
+fn the_engines_kept_frame_and_memory_saver_counts_are_added_under_the_consent_they_arrived_in() {
+    let sharing = sharing_on("engine-counts");
+    let engine = Arc::new(MockBrowserEngine::started());
+    let store = Arc::new(BrowserStore::in_memory(
+        BrowserState::from_session(
+            SessionData::fresh(LoadOptions::default()),
+            1_795_000_000_000,
+        ),
+        IdGen::with_launch("engine-counts"),
+    ));
+    let shared: Arc<dyn BrowserEngine> = engine.clone();
+    let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+    app.set_waker(|| {});
+    app.start();
+    pump(&app);
+    let taken = || ardia_telemetry::counts::take(sharing.on.as_ref());
+    let _ = taken();
+    let counts = |counts: serde_json::Value| {
+        ardia_engine::EngineEvent::Service(ardia_engine::ServiceEvent {
+            topic: "engine.counts".into(),
+            profile: None,
+            off_the_record: false,
+            payload: json!({ "counts": counts }),
+        })
+    };
+    engine.emit(counts(json!({
+        "keptFramesHeld": 3,
+        "keptFramesReleasedAtLimit": 1,
+        "keptFramesReleasedUnderPressure": 2,
+        "memorySaverKeptPageRechecks": 4,
+        "somethingElse": 9,
+    })));
+    engine.emit(counts(json!({ "keptFramesHeld": 2 })));
+    pump(&app);
+    let sent = taken();
+    assert_eq!(field(&sent, "kept_frames_held"), 5);
+    assert_eq!(field(&sent, "kept_frames_released_at_limit"), 1);
+    assert_eq!(field(&sent, "kept_frames_released_under_pressure"), 2);
+    assert_eq!(field(&sent, "memory_saver_kept_tab_rechecks"), 4);
+    assert!(!sent.contains_key("somethingElse"));
+    engine.emit(counts(json!({
+        "keptFramesHeld": -1,
+        "keptFramesReleasedAtLimit": "7",
+        "keptFramesReleasedUnderPressure": 1e12,
+        "memorySaverKeptPageRechecks": u64::MAX,
+    })));
+    engine.emit(counts(json!(["keptFramesHeld"])));
+    pump(&app);
+    let sent = taken();
+    assert_eq!(field(&sent, "kept_frames_held"), 0);
+    assert_eq!(field(&sent, "kept_frames_released_at_limit"), 0);
+    assert_eq!(field(&sent, "kept_frames_released_under_pressure"), 0);
+    assert_eq!(field(&sent, "memory_saver_kept_tab_rechecks"), 10_000);
+    app.begin_shutdown();
+}

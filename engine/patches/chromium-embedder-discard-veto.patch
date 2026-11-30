@@ -9,6 +9,12 @@ on no Ardia code and no header changes: ArdiaCore declares the hook itself (ac_d
 vetoes. An external discard (the tab menu's Sleep Tab) is never vetoed. Every other protection is Chrome's. New unit
 test: TestEmbedderVetoKeepsAllButExternal, which covers the frozen-with-growing-memory discard.
 
+MemorySaverModePolicy gives each hidden tab one timer and drops it before it asks for the discard, so a veto used to
+end Memory Saver for that tab until it was shown again (#3943). Its timer now asks a second hook,
+g_ardia_memory_saver_keeps_page(const PageNode*), first, and arms the timer again for the mode's interval, at most
+10 minutes, while the embedder keeps the page, so the tab sleeps within 10 minutes of the veto ending. New unit test:
+KeptPageIsDiscardedOnceItIsNoLongerKept.
+
 diff --git a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
 --- a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
 +++ b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
@@ -83,3 +89,93 @@ diff --git a/chrome/browser/performance_manager/policies/discard_eligibility_pol
  TEST_F(DiscardEligibilityPolicyTest, TestCannotDiscardWithDevToolsOpen) {
    PageLiveStateDecorator::Data::GetOrCreateForPageNode(page_node())
        ->SetIsDevToolsOpenForTesting(true);
+diff --git a/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc b/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc
+--- a/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc
++++ b/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
+ 
++#include <algorithm>
++
+ #include "base/feature_list.h"
+ #include "base/notreached.h"
+ #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
+@@ -16,9 +18,12 @@
+ 
+ namespace performance_manager::policies {
+ 
++bool (*g_ardia_memory_saver_keeps_page)(const PageNode* page_node) = nullptr;
++
+ namespace {
+ MemorySaverModePolicy* g_memory_saver_mode_policy = nullptr;
+ using user_tuning::prefs::MemorySaverModeAggressiveness;
++constexpr base::TimeDelta kArdiaKeptPageRecheck = base::Minutes(10);
+ }  // namespace
+ 
+ MemorySaverModePolicy::MemorySaverModePolicy() {
+@@ -212,6 +217,11 @@
+   if (elapsed_not_suspended < requested_time_before_discard) {
+     StartDiscardTimerIfEnabled(
+         tab_handle, requested_time_before_discard - elapsed_not_suspended);
++  } else if (g_ardia_memory_saver_keeps_page &&
++             g_ardia_memory_saver_keeps_page(tab_handle->page_node())) {
++    StartDiscardTimerIfEnabled(
++        tab_handle,
++        std::min(GetTimeBeforeDiscardForCurrentMode(), kArdiaKeptPageRecheck));
+   } else {
+     GetOwningGraph()
+         ->GetRegisteredObjectAs<PageDiscardingHelper>()
+diff --git a/chrome/browser/performance_manager/policies/memory_saver_mode_policy_unittest.cc b/chrome/browser/performance_manager/policies/memory_saver_mode_policy_unittest.cc
+--- a/chrome/browser/performance_manager/policies/memory_saver_mode_policy_unittest.cc
++++ b/chrome/browser/performance_manager/policies/memory_saver_mode_policy_unittest.cc
+@@ -19,6 +19,8 @@
+ #include "content/public/browser/browser_memory_coordinator.h"
+ 
+ namespace performance_manager::policies {
++
++extern bool (*g_ardia_memory_saver_keeps_page)(const PageNode* page_node);
+ 
+ namespace {
+ // These discard timeouts are based on the values in
+@@ -359,10 +361,40 @@
+ 
+   EXPECT_CALL(*discarder(), DiscardPageNodeImpl(page_node()))
+       .WillOnce(::testing::Return(true));
++  page_node()->SetIsVisible(false);
++
++  task_env().FastForwardBy(policy()->GetTimeBeforeDiscardForTesting());
++  ::testing::Mock::VerifyAndClearExpectations(discarder());
++}
++
++namespace {
++
++bool g_memory_saver_keeps_page = false;
++
++bool MemorySaverKeepsPageForTesting(const PageNode* page_node) {
++  return g_memory_saver_keeps_page;
++}
++
++}  // namespace
++
++TEST_F(MemorySaverModeTest, KeptPageIsDiscardedOnceItIsNoLongerKept) {
++  g_ardia_memory_saver_keeps_page = &MemorySaverKeepsPageForTesting;
++  g_memory_saver_keeps_page = true;
++  page_node()->SetIsVisible(true);
++  policy()->OnMemorySaverModeChanged(true);
+   page_node()->SetIsVisible(false);
+ 
+   task_env().FastForwardBy(policy()->GetTimeBeforeDiscardForTesting());
+   ::testing::Mock::VerifyAndClearExpectations(discarder());
++  task_env().FastForwardBy(base::Minutes(10));
++  ::testing::Mock::VerifyAndClearExpectations(discarder());
++
++  g_memory_saver_keeps_page = false;
++  EXPECT_CALL(*discarder(), DiscardPageNodeImpl(page_node()))
++      .WillOnce(::testing::Return(true));
++  task_env().FastForwardBy(base::Minutes(10));
++  ::testing::Mock::VerifyAndClearExpectations(discarder());
++  g_ardia_memory_saver_keeps_page = nullptr;
+ }
+ 
+ namespace {

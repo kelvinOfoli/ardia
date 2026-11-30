@@ -964,6 +964,7 @@ pub enum ServiceTopic {
     TabsStrips,
     CliControl,
     CliDevTools,
+    EngineCounts,
     Other,
 }
 
@@ -979,6 +980,7 @@ impl ServiceEvent {
             "tabs.strips" => ServiceTopic::TabsStrips,
             "cliControl" => ServiceTopic::CliControl,
             "cliDevTools" => ServiceTopic::CliDevTools,
+            "engine.counts" => ServiceTopic::EngineCounts,
             _ => ServiceTopic::Other,
         }
     }
