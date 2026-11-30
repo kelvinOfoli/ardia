@@ -6,17 +6,25 @@ pub fn resolved(path: &str) -> String {
     std::fs::canonicalize(path)
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or_else(|| path.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| trimmed(path).to_owned())
+}
+
+fn separated(rest: &str) -> bool {
+    rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\'))
+}
+
+fn trimmed(path: &str) -> &str {
+    if cfg!(windows) {
+        path.trim_end_matches(['/', '\\'])
+    } else {
+        path.trim_end_matches('/')
+    }
 }
 
 pub fn touches(changed: &str, root: &str) -> bool {
     changed == root
-        || changed
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with('/'))
-        || root
-            .strip_prefix(changed)
-            .is_some_and(|rest| rest.starts_with('/'))
+        || changed.strip_prefix(root).is_some_and(separated)
+        || root.strip_prefix(changed).is_some_and(separated)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,7 +36,7 @@ struct Root {
 
 impl Root {
     fn new(watched: String) -> Root {
-        let (stream, real) = existing_ancestor(watched.trim_end_matches('/'));
+        let (stream, real) = existing_ancestor(trimmed(&watched));
         Root {
             stream,
             real,
@@ -72,7 +80,7 @@ fn hits(roots: &[Root], changed: &[String]) -> Vec<String> {
         .filter(|root| {
             changed
                 .iter()
-                .any(|path| touches(path.trim_end_matches('/'), &root.real))
+                .any(|path| touches(trimmed(path), &root.real))
         })
         .map(|root| root.watched.clone())
         .collect()
@@ -381,22 +389,156 @@ mod platform {
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
+    use notify::event::{AccessKind, AccessMode};
+    use notify::{EventKind, RecursiveMode, Watcher};
+    use parking_lot::Mutex;
 
-    pub struct FolderWatcher;
+    struct State {
+        watcher: Option<notify::RecommendedWatcher>,
+        streams: Vec<String>,
+        roots: Vec<Root>,
+    }
+
+    struct Shared {
+        roots: Mutex<Vec<Root>>,
+        delivering: Mutex<()>,
+        on_change: OnChange,
+    }
+
+    pub struct FolderWatcher {
+        shared: Arc<Shared>,
+        state: Mutex<State>,
+    }
+
+    thread_local! {
+        static DELIVERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn counts(kind: EventKind) -> bool {
+        match kind {
+            EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+            EventKind::Access(_) => false,
+            _ => true,
+        }
+    }
+
+    fn deliver(shared: &Shared, event: notify::Result<notify::Event>) {
+        let Ok(event) = event else {
+            return;
+        };
+        if !counts(event.kind) {
+            return;
+        }
+        let changed: Vec<String> = event
+            .paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let _delivering = shared.delivering.lock();
+        let hit = hits(&shared.roots.lock(), &changed);
+        if !hit.is_empty() {
+            let was = DELIVERING.with(|d| d.replace(true));
+            (shared.on_change)(hit);
+            DELIVERING.with(|d| d.set(was));
+        }
+    }
 
     impl FolderWatcher {
-        pub fn new(_on_change: OnChange) -> FolderWatcher {
-            FolderWatcher
+        pub fn new(on_change: OnChange) -> FolderWatcher {
+            FolderWatcher {
+                shared: Arc::new(Shared {
+                    roots: Mutex::new(Vec::new()),
+                    delivering: Mutex::new(()),
+                    on_change,
+                }),
+                state: Mutex::new(State {
+                    watcher: None,
+                    streams: Vec::new(),
+                    roots: Vec::new(),
+                }),
+            }
         }
 
-        pub fn watch(&self, _paths: Vec<String>) {}
+        fn stop_streams(state: &mut State) {
+            if let Some(watcher) = state.watcher.as_mut() {
+                for stream in state.streams.drain(..) {
+                    let _ = watcher.unwatch(std::path::Path::new(&stream));
+                }
+            }
+            state.streams.clear();
+            state.watcher = None;
+        }
 
-        pub fn stop(&self) {}
+        fn restart(&self, state: &mut State) {
+            Self::stop_streams(state);
+            if state.roots.is_empty() {
+                return;
+            }
+            let shared = Arc::downgrade(&self.shared);
+            let made = notify::recommended_watcher(move |event| {
+                if let Some(shared) = shared.upgrade() {
+                    deliver(&shared, event);
+                }
+            });
+            let mut watcher = match made {
+                Ok(watcher) => watcher,
+                Err(problem) => {
+                    log::warn!("[watch] folders can't be watched: {problem}");
+                    return;
+                }
+            };
+            for stream in stream_paths(&state.roots) {
+                match watcher.watch(std::path::Path::new(&stream), RecursiveMode::Recursive) {
+                    Ok(()) => state.streams.push(stream),
+                    Err(problem) => log::warn!("[watch] a folder can't be watched: {problem}"),
+                }
+            }
+            if !state.streams.is_empty() {
+                state.watcher = Some(watcher);
+            }
+        }
 
-        pub fn flush(&self) {}
+        pub fn watch(&self, paths: Vec<String>) {
+            let next: Vec<Root> = paths.into_iter().map(Root::new).collect();
+            let mut state = self.state.lock();
+            let same = next
+                .iter()
+                .map(|r| (&r.real, &r.stream))
+                .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
+            let missing = state.watcher.is_none() && !next.is_empty();
+            *self.shared.roots.lock() = next.clone();
+            state.roots = next;
+            if !same || missing {
+                self.restart(&mut state);
+            }
+        }
+
+        pub fn stop(&self) {
+            let mut state = self.state.lock();
+            state.roots.clear();
+            self.shared.roots.lock().clear();
+            Self::stop_streams(&mut state);
+            drop(state);
+            self.flush();
+        }
+
+        pub fn flush(&self) {
+            if !DELIVERING.with(|d| d.get()) {
+                drop(self.shared.delivering.lock());
+            }
+        }
 
         pub fn watching(&self) -> bool {
-            false
+            self.state.lock().watcher.is_some()
+        }
+    }
+
+    impl Drop for FolderWatcher {
+        fn drop(&mut self) {
+            let mut state = self.state.lock();
+            state.roots.clear();
+            self.shared.roots.lock().clear();
+            Self::stop_streams(&mut state);
         }
     }
 }
@@ -452,7 +594,6 @@ mod tests {
         assert!(hits(&roots, &["/r/y".into()]).is_empty());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn writing_into_a_watched_folder_reports_that_folder() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-{}", std::process::id()));
@@ -510,7 +651,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn writes_beside_a_missing_folder_are_ignored_until_it_appears() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-appear-{}", std::process::id()));
