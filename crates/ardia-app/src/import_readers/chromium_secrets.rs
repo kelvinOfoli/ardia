@@ -10,11 +10,40 @@ use super::sqlite::Snapshot;
 use super::{Credential, webkit_to_unix_ms};
 
 const PREFIX: &[u8] = b"v10";
+const KEYRING_PREFIX: &[u8] = b"v11";
+const APP_BOUND_PREFIX: &[u8] = b"v20";
 const SALT: &[u8] = b"saltysalt";
 const ROUNDS: u32 = 1003;
 const IV: [u8; 16] = [0x20; 16];
+const GCM_NONCE_BYTES: usize = 12;
+const GCM_TAG_BYTES: usize = 16;
+const DPAPI_HEADER: [u8; 8] = [0x01, 0x00, 0x00, 0x00, 0xd0, 0x8c, 0x9d, 0xdf];
+const DPAPI_KEY_PREFIX: &[u8] = b"DPAPI";
+pub const MAX_LOCAL_STATE_BYTES: u64 = 16 * 1024 * 1024;
 
-pub type Key = Zeroizing<[u8; 16]>;
+pub const LINUX_BASIC_KEY: [u8; 16] = [
+    0xfd, 0x62, 0x1f, 0xe5, 0xa2, 0xb4, 0x02, 0x53, 0x9d, 0xfa, 0x14, 0x7c, 0xa9, 0x27, 0x27, 0x78,
+];
+pub const LINUX_EMPTY_KEY: [u8; 16] = [
+    0xd0, 0xd0, 0xec, 0x9c, 0x7d, 0x77, 0xd4, 0x3a, 0xc5, 0x41, 0x87, 0xfa, 0x48, 0x18, 0xd1, 0x7f,
+];
+
+pub enum Key {
+    Keychain(Zeroizing<[u8; 16]>),
+    Keyring(Option<Zeroizing<[u8; 16]>>),
+    LocalState(Zeroizing<[u8; 32]>),
+}
+
+impl Key {
+    pub fn root_bytes(&self) -> &[u8] {
+        match self {
+            Key::Keychain(key) => &key[..],
+            Key::Keyring(Some(key)) => &key[..],
+            Key::Keyring(None) => &[],
+            Key::LocalState(key) => &key[..],
+        }
+    }
+}
 
 pub const CANCELLED: &str = "The import was cancelled";
 
@@ -39,26 +68,47 @@ pub fn keychain_service(browser: &str) -> Option<String> {
         .map(|item| item.service.clone())
 }
 
-pub fn derive_key(secret: &[u8]) -> Key {
+fn pbkdf2_key(secret: &[u8], rounds: u32) -> Zeroizing<[u8; 16]> {
     let mut key = Zeroizing::new([0u8; 16]);
-    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(secret, SALT, ROUNDS, key.as_mut());
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(secret, SALT, rounds, key.as_mut());
     key
 }
 
-pub fn is_encrypted(value: &[u8]) -> bool {
-    value.len() > PREFIX.len() && value.starts_with(PREFIX)
+pub fn derive_key(secret: &[u8]) -> Key {
+    Key::Keychain(pbkdf2_key(secret, ROUNDS))
 }
 
-pub fn decrypt_bytes(value: &[u8], key: &Key) -> Option<Zeroizing<Vec<u8>>> {
-    if !is_encrypted(value) {
-        return None;
-    }
-    let body = &value[PREFIX.len()..];
+pub fn keyring_key(secret: Option<&[u8]>) -> Key {
+    Key::Keyring(secret.map(|secret| pbkdf2_key(secret, 1)))
+}
+
+pub fn local_state_key(raw: &[u8]) -> Option<Key> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    (raw.len() == key.len()).then(|| {
+        key.copy_from_slice(raw);
+        Key::LocalState(key)
+    })
+}
+
+pub fn is_encrypted(value: &[u8]) -> bool {
+    value.len() > PREFIX.len()
+        && [PREFIX, KEYRING_PREFIX, APP_BOUND_PREFIX].contains(&&value[..PREFIX.len()])
+}
+
+fn is_dpapi_blob(value: &[u8]) -> bool {
+    value.len() > DPAPI_HEADER.len() && value.starts_with(&DPAPI_HEADER)
+}
+
+fn sealed_for(value: &[u8], key: &Key) -> bool {
+    is_encrypted(value) || (matches!(key, Key::LocalState(_)) && is_dpapi_blob(value))
+}
+
+fn cbc_open(body: &[u8], key: &[u8; 16]) -> Option<Zeroizing<Vec<u8>>> {
     if body.is_empty() || !body.len().is_multiple_of(16) {
         return None;
     }
     let mut buffer = Zeroizing::new(body.to_vec());
-    let decryptor = cbc::Decryptor::<aes::Aes128>::new(key.as_ref().into(), (&IV).into());
+    let decryptor = cbc::Decryptor::<aes::Aes128>::new(key.into(), (&IV).into());
     let length = decryptor
         .decrypt_padded_mut::<Pkcs7>(buffer.as_mut_slice())
         .ok()?
@@ -67,8 +117,50 @@ pub fn decrypt_bytes(value: &[u8], key: &Key) -> Option<Zeroizing<Vec<u8>>> {
     Some(buffer)
 }
 
+fn gcm_open(body: &[u8], key: &[u8; 32]) -> Option<Zeroizing<Vec<u8>>> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    if body.len() < GCM_NONCE_BYTES + GCM_TAG_BYTES {
+        return None;
+    }
+    let (nonce, sealed) = body.split_at(GCM_NONCE_BYTES);
+    let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).ok()?;
+    cipher
+        .decrypt(aes_gcm::Nonce::from_slice(nonce), sealed)
+        .ok()
+        .map(Zeroizing::new)
+}
+
+#[cfg(windows)]
+fn dpapi_open(value: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    crate::os_secrets::dpapi::unprotect(value, None)
+}
+
+#[cfg(not(windows))]
+fn dpapi_open(_value: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    None
+}
+
+pub fn decrypt_bytes(value: &[u8], key: &Key) -> Option<Zeroizing<Vec<u8>>> {
+    if !sealed_for(value, key) {
+        return None;
+    }
+    if matches!(key, Key::LocalState(_)) && is_dpapi_blob(value) {
+        return dpapi_open(value);
+    }
+    let (prefix, body) = value.split_at(PREFIX.len());
+    match key {
+        Key::Keychain(key) if prefix == PREFIX => cbc_open(body, key),
+        Key::Keyring(keyring) if prefix == PREFIX => cbc_open(body, &LINUX_BASIC_KEY)
+            .or_else(|| cbc_open(body, &LINUX_EMPTY_KEY))
+            .or_else(|| cbc_open(body, keyring.as_ref()?)),
+        Key::Keyring(Some(keyring)) if prefix == KEYRING_PREFIX => cbc_open(body, keyring),
+        Key::LocalState(key) if prefix == PREFIX => gcm_open(body, key),
+        _ => None,
+    }
+}
+
 pub fn decrypt(value: &[u8], key: &Key) -> Option<Zeroizing<String>> {
-    if !is_encrypted(value) {
+    if !sealed_for(value, key) {
         return String::from_utf8(value.to_vec()).ok().map(Zeroizing::new);
     }
     decrypt_secret(value, key, None)
@@ -121,9 +213,74 @@ pub fn keychain_secret(items: &[KeychainItem]) -> Result<Zeroizing<Vec<u8>>, Str
     Err(last.unwrap_or_else(|| "This browser has no Keychain item".into()))
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn keychain_secret(_items: &[KeychainItem]) -> Result<Zeroizing<Vec<u8>>, String> {
-    Err("Encrypted data can only be unlocked on macOS".into())
+pub fn local_state_file(profile: &Path) -> Option<std::path::PathBuf> {
+    [Some(profile), profile.parent()]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join("Local State"))
+        .find(|file| file.is_file())
+}
+
+pub fn encrypted_key_in(local_state: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    use base64::Engine as _;
+    let state: serde_json::Value = serde_json::from_slice(local_state)
+        .map_err(|_| "The browser's Local State can't be read".to_owned())?;
+    let encoded = state
+        .get("os_crypt")
+        .and_then(|crypt| crypt.get("encrypted_key"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or("The browser has no encryption key in its Local State")?;
+    let decoded = Zeroizing::new(
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|_| "The browser's encryption key isn't readable".to_owned())?,
+    );
+    decoded
+        .strip_prefix(DPAPI_KEY_PREFIX)
+        .map(|sealed| Zeroizing::new(sealed.to_vec()))
+        .ok_or_else(|| "The browser's encryption key isn't sealed for this Windows user".to_owned())
+}
+
+#[cfg(windows)]
+pub fn unlock(_browser: &str, user_data: Option<&Path>) -> Result<Key, String> {
+    let file = user_data
+        .and_then(local_state_file)
+        .ok_or("The browser's Local State isn't there")?;
+    let bytes = crate::import_readers::read_regular(&file, MAX_LOCAL_STATE_BYTES)
+        .map_err(|_| "The browser's Local State can't be read".to_owned())?;
+    let sealed = encrypted_key_in(&bytes)?;
+    let raw = crate::os_secrets::dpapi::unprotect(&sealed, None)
+        .ok_or("Windows didn't open the browser's encryption key for this user")?;
+    local_state_key(&raw)
+        .ok_or_else(|| "The browser's encryption key has the wrong size".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+pub fn unlock(browser: &str, _user_data: Option<&Path>) -> Result<Key, String> {
+    use crate::os_secrets::secret_service::{Failure, chromium};
+    let storage = chromium::safe_storage(browser).ok_or("This browser has no Safe Storage key")?;
+    match chromium::keyring_secret(storage) {
+        Ok(found) => Ok(keyring_key(found.as_deref().map(Vec::as_slice))),
+        Err(Failure::Locked) => Err("The system keyring is locked".into()),
+        Err(Failure::NoService(_)) => {
+            Err("No system keyring (Secret Service or KWallet) is available".into())
+        }
+        Err(other) => Err(format!(
+            "The system keyring didn't allow access to {}'s Safe Storage key: {}",
+            storage.product,
+            other.message()
+        )),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn unlock(browser: &str, _user_data: Option<&Path>) -> Result<Key, String> {
+    keychain_secret(&keychain_items(browser)).map(|secret| derive_key(&secret))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+pub fn unlock(_browser: &str, _user_data: Option<&Path>) -> Result<Key, String> {
+    Err("Encrypted data can't be unlocked here".into())
 }
 
 #[derive(Debug)]
@@ -430,7 +587,11 @@ mod tests {
     fn the_key_derives_like_chromium() {
         let secrets: serde_json::Value =
             serde_json::from_slice(&std::fs::read(fixture("secrets.json")).unwrap()).unwrap();
-        let hex: String = fixture_key().iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = fixture_key()
+            .root_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(hex, secrets["chromiumKeyHex"].as_str().unwrap());
     }
 
@@ -502,6 +663,9 @@ mod tests {
         use aes::cipher::BlockEncryptMut;
         let mut buffer = plain.to_vec();
         buffer.resize(plain.len() + 16, 0);
+        let Key::Keychain(key) = key else {
+            panic!("the fixtures seal with a keychain key")
+        };
         let length = cbc::Encryptor::<aes::Aes128>::new(key.as_ref().into(), (&IV).into())
             .encrypt_padded_mut::<Pkcs7>(&mut buffer, plain.len())
             .unwrap()
@@ -581,6 +745,163 @@ mod tests {
         let landed: Vec<&str> = outcome.items.iter().map(|c| c.value.as_str()).collect();
         assert_eq!(landed, vec!["older"]);
         assert_eq!(outcome.undecryptable, 2);
+    }
+
+    fn cbc_sealed(prefix: &[u8], key: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+        use aes::cipher::BlockEncryptMut;
+        let mut buffer = plain.to_vec();
+        buffer.resize(plain.len() + 16, 0);
+        let length = cbc::Encryptor::<aes::Aes128>::new(key.into(), (&IV).into())
+            .encrypt_padded_mut::<Pkcs7>(&mut buffer, plain.len())
+            .unwrap()
+            .len();
+        buffer.truncate(length);
+        [prefix, &buffer].concat()
+    }
+
+    fn gcm_sealed(prefix: &[u8], key: &[u8; 32], nonce: [u8; 12], plain: &[u8]) -> Vec<u8> {
+        use aes_gcm::aead::{Aead, KeyInit};
+        let sealed = aes_gcm::Aes256Gcm::new_from_slice(key)
+            .unwrap()
+            .encrypt(aes_gcm::Nonce::from_slice(&nonce), plain)
+            .unwrap();
+        [prefix, &nonce, &sealed].concat()
+    }
+
+    #[test]
+    fn linux_keys_derive_like_chromium_and_open_v10_and_v11() {
+        assert_eq!(*pbkdf2_key(b"peanuts", 1), LINUX_BASIC_KEY);
+        assert_eq!(*pbkdf2_key(b"", 1), LINUX_EMPTY_KEY);
+        let keyring = keyring_key(Some(b"keyring-password"));
+        let Key::Keyring(Some(keyring_bytes)) = &keyring else {
+            panic!("a keyring key")
+        };
+        let basic = cbc_sealed(PREFIX, &LINUX_BASIC_KEY, b"basic");
+        let empty = cbc_sealed(PREFIX, &LINUX_EMPTY_KEY, b"empty");
+        let v11 = cbc_sealed(KEYRING_PREFIX, keyring_bytes, b"keyring");
+        assert_eq!(decrypt(&basic, &keyring).unwrap().as_str(), "basic");
+        assert_eq!(decrypt(&empty, &keyring).unwrap().as_str(), "empty");
+        assert_eq!(decrypt(&v11, &keyring).unwrap().as_str(), "keyring");
+        let without = keyring_key(None);
+        assert_eq!(decrypt(&basic, &without).unwrap().as_str(), "basic");
+        assert!(decrypt(&v11, &without).is_none());
+        assert!(decrypt(&v11, &fixture_key()).is_none());
+        assert!(
+            decrypt(b"v12portal-data!!", &keyring)
+                .is_some_and(|s| s.as_str() == "v12portal-data!!")
+        );
+    }
+
+    #[test]
+    fn windows_keys_come_from_local_state_and_open_aes_gcm() {
+        use base64::Engine as _;
+        let raw = [0x42u8; 32];
+        let key = local_state_key(&raw).unwrap();
+        assert!(local_state_key(&raw[..31]).is_none());
+        let sealed = gcm_sealed(PREFIX, &raw, [7; 12], b"hunter2");
+        assert_eq!(decrypt(&sealed, &key).unwrap().as_str(), "hunter2");
+        let mut tampered = sealed;
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(decrypt(&tampered, &key).is_none());
+        let app_bound = gcm_sealed(APP_BOUND_PREFIX, &raw, [7; 12], b"hunter2");
+        assert!(decrypt(&app_bound, &key).is_none());
+        let host = Sha256::digest(b".example.com");
+        let cookie = gcm_sealed(PREFIX, &raw, [9; 12], &[&host[..], b"value"].concat());
+        assert_eq!(
+            decrypt_secret(&cookie, &key, Some(".example.com"))
+                .unwrap()
+                .as_str(),
+            "value"
+        );
+        assert!(decrypt_secret(&cookie, &key, Some(".other.com")).is_none());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"DPAPIsealed-bytes");
+        let state = serde_json::json!({ "os_crypt": { "encrypted_key": encoded } }).to_string();
+        assert_eq!(
+            encrypted_key_in(state.as_bytes()).unwrap().as_slice(),
+            b"sealed-bytes"
+        );
+    }
+
+    #[test]
+    fn hostile_ciphertexts_and_local_states_are_refused_without_panicking() {
+        let keys = [
+            fixture_key(),
+            keyring_key(Some(b"k")),
+            keyring_key(None),
+            local_state_key(&[1u8; 32]).unwrap(),
+        ];
+        let long = [b"v10".as_slice(), &[0u8; 4096]].concat();
+        let refused: [&[u8]; 10] = [
+            b"",
+            b"v",
+            b"v10",
+            b"v11",
+            b"v20",
+            b"v10\x00",
+            b"v11abcdefghijklmno",
+            b"v10123456789012",
+            &DPAPI_HEADER,
+            &[0x01, 0x00, 0x00, 0x00, 0xd0, 0x8c, 0x9d, 0xdf, 0xff],
+        ];
+        for key in &keys {
+            for blob in refused {
+                assert!(decrypt_bytes(blob, key).is_none(), "{blob:?}");
+                assert!(
+                    decrypt_secret(blob, key, Some("host")).is_none(),
+                    "{blob:?}"
+                );
+                let _ = decrypt(blob, key);
+            }
+            for blob in [b"v10abcdefghijklmnop".as_slice(), &long] {
+                let _ = decrypt(blob, key);
+                let _ = decrypt_secret(blob, key, Some("host"));
+            }
+        }
+        for state in [
+            "",
+            "null",
+            "[]",
+            "{}",
+            r#"{"os_crypt":null}"#,
+            r#"{"os_crypt":{"encrypted_key":5}}"#,
+            r#"{"os_crypt":{"encrypted_key":"%%%"}}"#,
+            r#"{"os_crypt":{"encrypted_key":"c2VjcmV0"}}"#,
+            r#"{"os_crypt":{"encrypted_key":"RFBBUE"}}"#,
+        ] {
+            assert!(encrypted_key_in(state.as_bytes()).is_err(), "{state}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(local_state_file(dir.path()), None);
+        std::fs::create_dir(dir.path().join("Default")).unwrap();
+        std::fs::write(dir.path().join("Local State"), "{}").unwrap();
+        assert_eq!(
+            local_state_file(&dir.path().join("Default")),
+            Some(dir.path().join("Local State"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_unlock_opens_a_dpapi_sealed_local_state_key() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = [0x24u8; 32];
+        let sealed = crate::os_secrets::dpapi::protect(&raw, None, "Chromium test").unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode([b"DPAPI".as_slice(), &sealed].concat());
+        std::fs::create_dir(dir.path().join("Default")).unwrap();
+        std::fs::write(
+            dir.path().join("Local State"),
+            serde_json::json!({ "os_crypt": { "encrypted_key": encoded } }).to_string(),
+        )
+        .unwrap();
+        let key = unlock("chrome", Some(&dir.path().join("Default"))).unwrap();
+        assert_eq!(key.root_bytes(), &raw);
+        let password = gcm_sealed(PREFIX, &raw, [3; 12], b"from windows");
+        assert_eq!(decrypt(&password, &key).unwrap().as_str(), "from windows");
+        let legacy = crate::os_secrets::dpapi::protect(b"legacy", None, "Chromium test").unwrap();
+        assert_eq!(decrypt(&legacy, &key).unwrap().as_str(), "legacy");
+        assert!(unlock("chrome", Some(&dir.path().join("Missing").join("Default"))).is_err());
     }
 
     #[test]

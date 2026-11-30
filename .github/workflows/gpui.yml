@@ -170,7 +170,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends pkg-config libfontconfig-dev libfreetype-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev \
-            libvulkan1 libasound2-dev libssl-dev
+            libvulkan1 libasound2-dev libssl-dev dbus gnome-keyring
       - name: Toolchain
         run: |
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
@@ -182,4 +182,8 @@ jobs:
       - name: Clippy
         run: scripts/gpui-checks.sh clippy
       - name: Test
-        run: scripts/gpui-checks.sh test
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            exec dbus-run-session -- bash -c 'printf "ardia-ci" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec scripts/gpui-checks.sh test'
+          fi
+          scripts/gpui-checks.sh test

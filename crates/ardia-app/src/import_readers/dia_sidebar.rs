@@ -686,7 +686,7 @@ mod tests {
     }
 
     fn key() -> [u8; 32] {
-        database::key(root_key().as_ref(), "profile/Default/tabs")
+        database::key(root_key().root_bytes(), "profile/Default/tabs")
     }
 
     fn titles(nodes: &[PinNode]) -> Vec<String> {
@@ -745,8 +745,8 @@ mod tests {
     fn a_wrong_key_or_another_profiles_label_does_not_open() {
         let wrong_root = crate::import_readers::chromium_secrets::derive_key(b"some-other-secret");
         for wrong in [
-            database::key(wrong_root.as_ref(), "profile/Default/tabs"),
-            database::key(root_key().as_ref(), "profile/Profile 2/tabs"),
+            database::key(wrong_root.root_bytes(), "profile/Default/tabs"),
+            database::key(root_key().root_bytes(), "profile/Profile 2/tabs"),
         ] {
             assert!(
                 database::decrypt(
@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn committed_wal_frames_are_folded_in_and_unfinished_ones_are_not() {
-        let sidebar = load(&profile(), "Default", root_key().as_ref()).unwrap();
+        let sidebar = load(&profile(), "Default", root_key().root_bytes()).unwrap();
         let urls: Vec<String> = sidebar
             .spaces
             .iter()
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn without_its_wal_the_file_reads_as_before_the_edit() {
         let dir = scratch(false);
-        let spaces = load(dir.path(), "Default", root_key().as_ref())
+        let spaces = load(dir.path(), "Default", root_key().root_bytes())
             .unwrap()
             .spaces;
         assert_eq!(
@@ -797,7 +797,7 @@ mod tests {
         let mut wal = std::fs::read(profile().join("tabs.db-wal")).unwrap();
         wal[32 + 24 + 100] ^= 0xFF;
         std::fs::write(dir.path().join("tabs.db-wal"), wal).unwrap();
-        let spaces = load(dir.path(), "Default", root_key().as_ref())
+        let spaces = load(dir.path(), "Default", root_key().root_bytes())
             .unwrap()
             .spaces;
         assert_eq!(

@@ -81,6 +81,8 @@ impl BrowserDefinition {
                 home.join("Library/Application Support")
                     .join(self.data_path?),
             )
+        } else if cfg!(windows) {
+            Some(local_app_data(home).join(windows_data_path(self.id)?))
         } else {
             Some(home.join(self.linux_path?))
         }
@@ -342,6 +344,43 @@ pub const BROWSERS: [BrowserDefinition; 27] = [
         ".config/chromium",
     ),
 ];
+
+pub fn windows_data_path(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "chrome" => "Google/Chrome/User Data",
+        "chromeBeta" => "Google/Chrome Beta/User Data",
+        "chromeDev" => "Google/Chrome Dev/User Data",
+        "chromeCanary" => "Google/Chrome SxS/User Data",
+        "chromium" => "Chromium/User Data",
+        "edge" => "Microsoft/Edge/User Data",
+        "edgeBeta" => "Microsoft/Edge Beta/User Data",
+        "edgeDev" => "Microsoft/Edge Dev/User Data",
+        "edgeCanary" => "Microsoft/Edge SxS/User Data",
+        "brave" => "BraveSoftware/Brave-Browser/User Data",
+        "braveBeta" => "BraveSoftware/Brave-Browser-Beta/User Data",
+        "braveNightly" => "BraveSoftware/Brave-Browser-Nightly/User Data",
+        "vivaldi" => "Vivaldi/User Data",
+        _ => return None,
+    })
+}
+
+fn local_app_data(home: &Path) -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData/Local"))
+}
+
+pub fn user_home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn browser_data_dir(id: &str) -> Option<PathBuf> {
+    definition(id)?.data_dir(&user_home()?)
+}
 
 pub fn definition(id: &str) -> Option<&'static BrowserDefinition> {
     BROWSERS.iter().find(|d| d.id == id)

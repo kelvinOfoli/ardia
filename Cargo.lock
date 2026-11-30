@@ -291,12 +291,14 @@ dependencies = [
  "ardia-telemetry",
  "ardia-theme",
  "ardia-ui",
+ "async-io",
  "base64 0.22.1",
  "block2 0.6.2",
  "cbc",
  "env_logger",
  "flate2",
  "futures",
+ "futures-lite",
  "gpui",
  "gpui_macos",
  "gpui_platform",
@@ -307,6 +309,7 @@ dependencies = [
  "icu_properties",
  "image",
  "libc",
+ "libsqlite3-sys",
  "log",
  "md-5",
  "objc2 0.6.5",
@@ -321,6 +324,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "objc2-uniform-type-identifiers",
  "objc2-web-kit",
+ "oo7",
  "parking_lot",
  "pbkdf2",
  "raw-window-handle",
@@ -3646,6 +3650,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libsqlite3-sys"
+version = "0.36.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95b4103cffefa72eb8428cb6b47d6627161e51c2739fc5e3b734584157bc642a"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6967,6 +6982,12 @@ dependencies = [
  "num-traits",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

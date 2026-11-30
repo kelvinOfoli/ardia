@@ -127,7 +127,79 @@ mod keychain {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+mod keychain {
+    use crate::os_secrets::secret_service::{self, CONNECTED_ACCOUNTS};
+
+    pub fn get(account: &str) -> Option<String> {
+        match secret_service::lookup(&CONNECTED_ACCOUNTS, account) {
+            Ok(found) => found
+                .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
+                .filter(|s| !s.is_empty()),
+            Err(failure) => {
+                log::warn!("[secrets] a connected account couldn't be read: {failure}");
+                None
+            }
+        }
+    }
+
+    pub fn set(account: &str, secret: &str) -> bool {
+        secret_service::store(&CONNECTED_ACCOUNTS, account, secret.as_bytes())
+            .inspect_err(|failure| {
+                log::warn!("[secrets] a connected account couldn't be saved: {failure}")
+            })
+            .is_ok()
+    }
+
+    pub fn delete(account: &str) -> bool {
+        secret_service::clear(&CONNECTED_ACCOUNTS, account)
+            .inspect_err(|failure| {
+                log::warn!("[secrets] a connected account couldn't be removed: {failure}")
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(windows)]
+mod keychain {
+    use crate::os_secrets::sealed_folder::CONNECTED_ACCOUNTS;
+
+    fn folder() -> crate::os_secrets::sealed_folder::SealedFolder {
+        crate::os_secrets::real_folder(CONNECTED_ACCOUNTS)
+    }
+
+    pub fn get(account: &str) -> Option<String> {
+        match folder().load(account) {
+            Ok(found) => found
+                .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
+                .filter(|s| !s.is_empty()),
+            Err(problem) => {
+                log::warn!("[secrets] a connected account couldn't be read: {problem}");
+                None
+            }
+        }
+    }
+
+    pub fn set(account: &str, secret: &str) -> bool {
+        folder()
+            .save(account, secret.as_bytes())
+            .inspect_err(|problem| {
+                log::warn!("[secrets] a connected account couldn't be saved: {problem}")
+            })
+            .is_ok()
+    }
+
+    pub fn delete(account: &str) -> bool {
+        folder()
+            .delete(account)
+            .inspect_err(|problem| {
+                log::warn!("[secrets] a connected account couldn't be removed: {problem}")
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod keychain {
     pub fn get(_account: &str) -> Option<String> {
         None
@@ -138,7 +210,7 @@ mod keychain {
     }
 
     pub fn delete(_account: &str) -> bool {
-        true
+        false
     }
 }
 

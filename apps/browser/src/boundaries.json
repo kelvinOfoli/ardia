@@ -3815,6 +3815,37 @@
     "apps/browser/src/hostileInputs.test.mjs"
    ],
    "detected": false
+  },
+  {
+   "id": "import:chromium-secrets-linux-windows",
+   "source": "import",
+   "guard": "GPUI Chromium import on Linux and Windows: Local State is read as a regular file of at most 16 MiB, its os_crypt.encrypted_key must be base64 starting with DPAPI and unseal for this user to exactly 32 bytes; v10 values on Windows open only through AES-256-GCM with a 12-byte nonce and a matching tag, v20 (app-bound) and unknown prefixes are refused, Linux v10 tries Chromium's built-in and empty keys then the keyring key and v11 only the keyring key, both as AES-128-CBC with PKCS#7 checked; a cookie's host digest must match, and keyring answers over 256 KiB are refused",
+   "checks": [
+    "crates/ardia-app/src/import_readers/chromium_secrets.rs#pub fn encrypted_key_in",
+    "crates/ardia-app/src/import_readers/chromium_secrets.rs#pub fn decrypt_bytes",
+    "crates/ardia-app/src/os_secrets/secret_service.rs#pub const MAX_SECRET_BYTES"
+   ],
+   "detected": false
+  },
+  {
+   "id": "native:linux-secret-service-items",
+   "source": "native",
+   "guard": "GPUI on Linux reads connected accounts, plugin secrets and the sync key from Secret Service items any same-user process could write (schemas dev.ardia.linux.ConnectedAccount and dev.ardia.linux.SyncKey, matched by xdg:schema and account): a secret over 256 KiB is refused, connected-account and plugin values must be UTF-8, the sync key must be even-length hex that decodes to exactly 32 bytes before it is used, and a missing Secret Service is an error, never an empty or plaintext store",
+   "checks": [
+    "crates/ardia-app/src/os_secrets/secret_service.rs#pub fn lookup",
+    "crates/ardia-app/src/sync_engine/keys.rs#pub fn hex_decode"
+   ],
+   "detected": false
+  },
+  {
+   "id": "native:windows-sealed-secrets",
+   "source": "native",
+   "guard": "GPUI on Windows keeps connected accounts, plugin secrets and sync keys as DPAPI files in its data folder (Secrets\\\\account-x<hex>.dpapi, Sync\\\\sync-key-x<hex>.dpapi): a file is read only if it is a regular file of at most 256 KiB, it opens only for this Windows user with the entropy that names its purpose, instance and account, so a file renamed onto another account or copied from a test instance doesn't open, and writes are staged then renamed into place",
+   "checks": [
+    "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn load",
+    "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn entropy"
+   ],
+   "detected": false
   }
  ]
 }
