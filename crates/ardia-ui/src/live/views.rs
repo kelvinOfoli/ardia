@@ -441,14 +441,20 @@ pub fn next_meeting_text(
     badge_text(&view.events, now, live.calendar.countdown_lead, &dismissed)
 }
 
-pub fn next_meeting_badge(p: &Palette, text: &str, key: &str) -> AnyElement {
-    let colors = live_colors(p);
-    let now_badge = text == "Now";
-    let (fill, ink) = if now_badge {
-        (colors.now, gpui::white())
+pub fn next_meeting_colors(p: &Palette, high_contrast: bool, text: &str) -> (Hsla, Hsla) {
+    if text == "Now" {
+        (live_colors(p).now, gpui::white())
     } else {
-        (p.badge_fill, p.on_go)
-    };
+        (
+            crate::sidebar::row_look::sidebar_tokens(p.dark, high_contrast).badge,
+            p.on_go,
+        )
+    }
+}
+
+pub fn next_meeting_badge(p: &Palette, high_contrast: bool, text: &str, key: &str) -> AnyElement {
+    let colors = live_colors(p);
+    let (fill, ink) = next_meeting_colors(p, high_contrast, text);
     div()
         .absolute()
         .bottom(px(BADGE_BOTTOM))
@@ -801,7 +807,7 @@ pub fn tile_badge(c: &crate::window::chrome::Chrome, tab: &Tab) -> Option<AnyEle
         .calendar()
         .zip(c.host.live())
         .and_then(|(view, live)| next_meeting_text(&view, &live, tab, now))
-        .map(|text| next_meeting_badge(c.p, &text, tab.id.as_str()));
+        .map(|text| next_meeting_badge(c.p, c.look.high_contrast, &text, tab.id.as_str()));
     Some(
         div()
             .absolute()
@@ -890,6 +896,29 @@ mod tests {
             start,
             end,
             ..CalendarEvent::default()
+        }
+    }
+
+    #[test]
+    fn the_next_meeting_badge_fill_is_the_old_sidebar_badge_not_the_faint_neutral_one() {
+        let state = crate::mock::fresh_state();
+        for (appearance, fill, alpha) in [
+            (gpui::WindowAppearance::Light, gpui::black(), 0.75),
+            (gpui::WindowAppearance::Dark, gpui::white(), 0.9),
+        ] {
+            let p = crate::look::Look::new(&state, "w", appearance).p;
+            for (high_contrast, alpha) in [(false, alpha), (true, 1.0)] {
+                let (shown, ink) = next_meeting_colors(&p, high_contrast, "48m");
+                assert!(
+                    (shown.a - alpha).abs() < 0.01 && (shown.l - fill.l).abs() < 0.01,
+                    "{appearance:?}, increase contrast {high_contrast}: the countdown pill is {shown:?}, the old app's is {fill:?} at {alpha}"
+                );
+                assert_eq!(ink, p.on_go);
+                assert_eq!(
+                    next_meeting_colors(&p, high_contrast, "Now").0,
+                    live_colors(&p).now
+                );
+            }
         }
     }
 

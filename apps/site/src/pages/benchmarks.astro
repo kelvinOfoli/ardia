@@ -1,15 +1,18 @@
 ---
-import { base, homeUrl } from "../data/site";
+import { base, homeUrl, pagePath } from "../data/site";
 import Base from "../layouts/Base.astro";
 import Header from "../components/Header.astro";
 import Bench from "../components/Bench.astro";
 import Closing from "../components/Closing.astro";
 import ComputerUse from "../components/ComputerUse.astro";
+import DownloadButton from "../components/DownloadButton.astro";
 import Footer from "../components/Footer.astro";
 import { bench, BENCH_METHOD } from "../data/bench";
+import { agentBenchSummary } from "../data/benchCompare";
 import { scorecardOf } from "../data/benchScorecard";
+import { computerUse } from "../data/computerUse";
 import { REPO } from "../data/release";
-import { breadcrumbs } from "../data/jsonLd";
+import { breadcrumbs, computerUseDatasetJsonLd } from "../data/jsonLd";
 
 const home = homeUrl(Astro.site);
 const url = new URL("benchmarks/", home).href;
@@ -20,10 +23,13 @@ const versus = ["Ardia", ...rivalNames].join(" vs ");
 const dataPath = "apps/site/src/data/bench.json";
 const dataPage = `${REPO}/blob/main/${dataPath}`;
 const dataFile = `${REPO.replace("https://github.com/", "https://raw.githubusercontent.com/")}/main/${dataPath}`;
-const description = `Ardia against ${rivals} on one Mac: launch, tabs, memory, idle CPU, Speedometer 3 and power.${
-  card ? ` ${card.total} tests, medians only, losses left in.` : ""
+const description = `Ardia against ${rivals} on one Mac: launch, tabs, memory, idle CPU, Speedometer 3, power, and Claude Code / Codex agent tokens.${
+  card ? ` ${card.total} browser tests plus ${computerUse.runs} agent runs, medians only.` : ""
 }`;
 const organization = { "@type": "Organization", name: "Ardia", url: home };
+const agentSummary = agentBenchSummary()
+  .map((a) => `${a.agent}: Ardia ${a.ardia} vs Aside ${a.aside} and OpenCode Browse ${a.opencode}`)
+  .join("; ");
 const jsonLd = [
   ...(bench
     ? [
@@ -47,13 +53,36 @@ const jsonLd = [
         },
       ]
     : []),
+  computerUseDatasetJsonLd({
+    home,
+    url: `${url}#cli`,
+    date: "2026-11-07",
+    runs: computerUse.runs,
+    taskCount: computerUse.taskCount,
+    tasks: computerUse.tasks,
+    source: computerUse.source,
+    summary: agentSummary,
+  }),
   breadcrumbs(home, ["Benchmarks", url]),
 ];
 ---
 
-<Base title={`Mac browser benchmarks · ${versus}`} description={description} jsonLd={jsonLd}>
+<Base title={`Mac browser & agent benchmarks · ${versus}`} description={description} jsonLd={jsonLd}>
   <Header home={`${base}/`} current="benchmarks" />
-  <main>
+  <main id="main">
+    <section class="bench-bar paint" data-paint="noon" aria-label="Quick actions">
+      <div class="wrap bar-row">
+        <div class="bar-cta">
+          <DownloadButton location="benchmarks" />
+        </div>
+        <nav class="bar-links" aria-label="Head-to-head comparisons">
+          <a class="link label" href={pagePath("vsDia")}>Ardia vs Dia →</a>
+          <a class="link label" href={pagePath("vsHelium")}>Ardia vs Helium →</a>
+          <a class="link label" href={pagePath("cli")}>CLI guide →</a>
+          <a class="link label" href={pagePath("arc")}>Moving from Arc →</a>
+        </nav>
+      </div>
+    </section>
     <ComputerUse page />
     <Bench page />
     {
@@ -118,6 +147,30 @@ const jsonLd = [
 </Base>
 
 <style>
+  .bench-bar {
+    --bg: #f3e9d6;
+    --wash: linear-gradient(180deg, #f3e9d6 0%, #f3e9d6 100%);
+    padding: clamp(28px, 3vw, 44px) 0 0;
+  }
+  .bar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px 28px;
+  }
+  .bar-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 22px;
+  }
+  .bar-links .link {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink);
+    font-weight: 600;
+  }
   .method {
     --bg: var(--dusk);
     --bg-top: #e3a585;

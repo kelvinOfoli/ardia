@@ -74,6 +74,7 @@ pub enum Favicon {
         site: Option<SiteIcon>,
     },
     Emoji(SharedString),
+    Symbol(SharedString),
     Letter(char),
     Glyph(Icon),
     Site(SiteIcon),
@@ -153,6 +154,12 @@ pub fn favicon_of(
     label: &str,
 ) -> Favicon {
     if let Some(custom) = custom_icon.map(str::trim).filter(|c| !c.is_empty()) {
+        if let Some(name) = crate::icon_picker::symbols::icon_symbol(Some(custom))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            return Favicon::Symbol(SharedString::from(name.to_owned()));
+        }
         if looks_like_emoji(custom) {
             return Favicon::Emoji(SharedString::from(custom.to_owned()));
         }
@@ -251,6 +258,63 @@ pub fn favicon_radius(side: f32) -> f32 {
     } else {
         FAVICON_HAIR_RADIUS
     }
+}
+
+pub fn white_glyph_pixels(source: &image::RgbaImage) -> image::RgbaImage {
+    image::RgbaImage::from_fn(source.width(), source.height(), |x, y| {
+        image::Rgba([255, 255, 255, source.get_pixel(x, y)[3]])
+    })
+}
+
+fn white_glyphs()
+-> &'static parking_lot::Mutex<std::collections::HashMap<u64, Option<Arc<gpui::RenderImage>>>> {
+    static GLYPHS: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<u64, Option<Arc<gpui::RenderImage>>>>,
+    > = std::sync::OnceLock::new();
+    GLYPHS.get_or_init(Default::default)
+}
+
+pub const WHITE_GLYPHS_KEPT: usize = 64;
+
+pub fn white_glyph_image(source: &Image) -> Option<Arc<gpui::RenderImage>> {
+    if let Some(found) = white_glyphs().lock().get(&source.id) {
+        return found.clone();
+    }
+    let format = match source.format {
+        gpui::ImageFormat::Png => image::ImageFormat::Png,
+        gpui::ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        gpui::ImageFormat::Webp => image::ImageFormat::WebP,
+        _ => return None,
+    };
+    let made = image::load_from_memory_with_format(&source.bytes, format)
+        .ok()
+        .map(|decoded| white_glyph_pixels(&decoded.to_rgba8()))
+        .map(|pixels| Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)])));
+    if made.is_some() {
+        ardia_telemetry::counts::count("tile_white_glyphs");
+    }
+    let mut kept = white_glyphs().lock();
+    if kept.len() >= WHITE_GLYPHS_KEPT {
+        kept.clear();
+    }
+    kept.insert(source.id, made.clone());
+    made
+}
+
+pub fn white_glyph(favicon: &Favicon, side: f32) -> Option<AnyElement> {
+    let source = match favicon {
+        Favicon::Image(image) | Favicon::Template { image, .. } => image,
+        _ => return None,
+    };
+    let glyph = white_glyph_image(source)?;
+    Some(
+        div()
+            .debug_selector(|| "tile-white-glyph".into())
+            .flex_none()
+            .size(px(side))
+            .child(img(glyph).size_full().object_fit(ObjectFit::Contain))
+            .into_any_element(),
+    )
 }
 
 fn rounded_image(image: Arc<Image>, side: f32) -> AnyElement {
@@ -430,6 +494,22 @@ pub fn render_favicon(favicon: &Favicon, side: f32, p: &Palette) -> AnyElement {
             .line_height(px(side))
             .child(emoji.clone())
             .into_any_element(),
+        Favicon::Symbol(name) => div()
+            .flex_none()
+            .size(px(side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                crate::primitives::icons::symbol_icon(
+                    name.clone(),
+                    Icon::Globe,
+                    (side - 3.0).max(1.0),
+                    p.icon,
+                )
+                .weight(crate::icon_picker::symbols::SymbolWeight::Medium),
+            )
+            .into_any_element(),
         Favicon::Letter(letter) => letter_tile(*letter, side, p),
         Favicon::NewTab => new_tab_mark(
             side,
@@ -525,6 +605,17 @@ mod tests {
             favicon_of("https://x.com", None, Some("🚀"), "x.com"),
             Favicon::Emoji("🚀".into())
         );
+        assert_eq!(
+            favicon_of("https://x.com", None, Some("symbol:book"), "x.com"),
+            Favicon::Symbol("book".into()),
+            "a tab's symbol icon replaces its site icon"
+        );
+        assert_eq!(
+            favicon_of("", None, Some("symbol:laptopcomputer"), ""),
+            Favicon::Symbol("laptopcomputer".into()),
+            "a group's symbol icon is drawn, not the New Tab mark"
+        );
+        assert_eq!(favicon_of("", None, Some("symbol:"), ""), Favicon::NewTab);
         assert_eq!(initial_of("www.github.com"), 'G');
         assert_eq!(initial_of("  "), '•');
     }

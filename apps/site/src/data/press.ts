@@ -5,14 +5,16 @@ export const FIRST_RELEASE = "September 25, 2026";
 export const MAKER = "Mantra Patel";
 
 export const SHORT =
-  "Ardia is a free, open-source Mac browser with Arc’s sidebar and Dia’s look, built on Chromium.";
-export const LONG = `Ardia is a web browser for Mac with Arc’s sidebar and Dia’s look, built on Chromium and Chrome’s own framework, so sites, extensions and DevTools behave as they do in Chrome. The full uBlock Origin is built in, so ads, trackers and cookie banners stay out, and Google’s background services are compiled out. Profiles keep work and home apart, and Sync runs end-to-end encrypted through a folder the user picks, iCloud Drive by default. Ardia is free and open source under GPL-3.0, notarized by Apple, and runs on Apple Silicon Macs with ${MIN_MACOS} or later, with builds for Linux and an early one for Windows. The first public build shipped on ${FIRST_RELEASE}.`;
+  "Ardia is a free, open-source Chromium browser with Arc’s sidebar, Dia’s look, built-in uBlock Origin, and a CLI for your own agents.";
+export const LONG = `Ardia is a free, open-source web browser combining Arc’s sidebar and workflow with Dia’s clean look, built on real Chromium so sites, Chrome Web Store extensions and DevTools run natively. Full uBlock Origin is built in (including cookie banners), Google’s background services are stripped out, and there is no built-in AI — instead, the official ardia CLI lets your own Claude Code or Codex agents drive the browser locally. One-click Arc import brings over spaces, pinned tabs, nested folders, splits, themes, passwords, cookies and Air Traffic Control rules. Profiles keep work and home apart, and end-to-end encrypted Sync runs through your own iCloud Drive or chosen folder. Ardia is open source under GPL-3.0, notarized by Apple on macOS (${MIN_MACOS}+, Apple Silicon), and available for Windows (x64 & Arm64), Linux (x86-64), iPhone (TestFlight) and Android (APK). The first public build shipped on ${FIRST_RELEASE}.`;
 
 export const FACTS: { term: string; value: string; href?: string }[] = [
   { term: "Name", value: "Ardia" },
-  { term: "What", value: "A web browser for Mac" },
-  { term: "Engine", value: "Chromium, on Chrome’s own framework" },
-  { term: "Runs on", value: `Apple Silicon, ${MIN_MACOS} or later. Also Linux, and Windows in early form` },
+  { term: "What", value: "A free, open-source Chromium browser with Arc’s sidebar and Dia’s look" },
+  { term: "Engine", value: "Chromium, with Helium’s privacy patches and built-in uBlock Origin" },
+  { term: "Platforms", value: `macOS (${MIN_MACOS}+, Apple Silicon), Windows 10/11 (x64 & Arm64), Linux (x86-64), iOS (TestFlight), Android (APK)` },
+  { term: "AI & Agents", value: "No built-in AI; official ardia CLI (ardia browse & ardia computer) for your own Claude Code or Codex" },
+  { term: "Sync", value: "End-to-end encrypted through your own iCloud Drive or local folder" },
   { term: "Price", value: "Free" },
   { term: "License", value: "GPL-3.0 (Ardia’s own code: Apache-2.0)" },
   { term: "First release", value: FIRST_RELEASE },
@@ -83,4 +85,3 @@ export const shotFile = (id: string) => `ardia-screenshot-${id}.jpg`;
 export const ZIP_NAME = "ardia-press-kit.zip";
 
 export const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`;
-

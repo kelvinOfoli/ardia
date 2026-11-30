@@ -1845,6 +1845,15 @@ impl UiHost for MockUiHost {
         self.record(HostCall::RefreshSitePanel(tab_id));
     }
 
+    fn translate_view(&self, tab_id: &TabId) -> crate::site::model::TranslateView {
+        self.recorded
+            .lock()
+            .site_panels
+            .get(tab_id)
+            .map(|panel| panel.translate.clone())
+            .unwrap_or_default()
+    }
+
     fn site_answer(&self, tab_id: TabId, answer: crate::site::SiteAnswer) {
         self.record(HostCall::SiteAnswer(tab_id, answer));
     }

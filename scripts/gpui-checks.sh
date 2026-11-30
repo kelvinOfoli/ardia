@@ -1,23 +1,124 @@
 #!/usr/bin/env bash
 # The GPUI crates checks, exactly as .github/workflows/gpui.yml runs them. Run it before pushing port changes.
 #
-#   scripts/gpui-checks.sh [fmt|clippy|test|schema|bundle]...   the steps to run (default: fmt clippy test schema bundle)
+#   scripts/gpui-checks.sh [options] [fmt|clippy|test|schema|bundle]...   the steps (default: fmt clippy test schema bundle)
+#
+#   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed)
+#   --crates a,b     test only these crates
+#   --record         after your own `cargo clippy ... -D warnings`: run fmt and the touched crates' tests, then record
+#   --inputs         print the paths the push guard treats as Rust
 #
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
+# A run whose steps include fmt and clippy and all pass records, in $(git rev-parse --git-dir)/gpui-checks-ok, the Rust
+# changes it checked against the merge base with origin/main and the crates it tested; scripts/agent/guard-git lets a
+# Rust push through only when the pushed commit carries the same changes. Merging or rebasing on main keeps it valid.
 set -euo pipefail
 case "${1:-}" in -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;; esac
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$repo"
-crates=(-p ardia-app -p ardia-state -p ardia-engine -p ardia-ui -p ardia-theme -p ardia-telemetry -p ardia-profile)
+all_crates=(ardia-app ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile)
+rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml)
+
+package_flags() {
+  local name
+  for name in "$@"; do printf -- '-p\n%s\n' "$name"; done
+}
+
+empty_tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+
+change_base() {
+  git merge-base origin/main HEAD 2>/dev/null || echo "$empty_tree"
+}
+
+working_tree() {
+  local index path present=()
+  for path in "${rust_inputs[@]}"; do
+    if [ -e "$path" ] || git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then present+=("$path"); fi
+  done
+  index="$(mktemp "${TMPDIR:-/tmp}/gpui-checks-index.XXXXXX")"
+  cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
+  GIT_INDEX_FILE="$index" git add -A -- ${present[@]+"${present[@]}"} && GIT_INDEX_FILE="$index" git write-tree
+  local status=$?
+  rm -f "$index"
+  return $status
+}
+
+own_changes() {
+  git diff --raw --no-renames --no-abbrev "$1" "$2" -- "${rust_inputs[@]}" |
+    awk -F '\t' '{ split($1, mode, " "); print "change " mode[4] " " $2 }'
+}
+
+touched_crates() {
+  local changed
+  changed="$(own_changes "$(change_base)" "$(working_tree)" | cut -d' ' -f3-)" || { echo all; return; }
+  [ -n "$changed" ] || return 0
+  if printf '%s\n' "$changed" | grep -qv '^crates/[^/]*/'; then echo all; return; fi
+  printf '%s\n' "$changed" | awk -F/ '{ print $2 }' | sort -u
+}
+
+checked_inputs() {
+  local base tree
+  base="$(change_base)"
+  tree="$(working_tree)" || return 1
+  echo "base $base"
+  own_changes "$base" "$tree"
+}
+
+record=0
+scope=all
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --inputs) printf '%s\n' "${rust_inputs[@]}"; exit 0 ;;
+    --record) record=1; shift ;;
+    --touched) scope=touched; shift ;;
+    --crates)
+      [ $# -ge 2 ] || { echo "gpui-checks: --crates needs a list" >&2; exit 64; }
+      scope="$(printf '%s' "$2" | tr ',' ' ')"; shift 2 ;;
+    --crates=*) scope="$(printf '%s' "${1#--crates=}" | tr ',' ' ')"; shift ;;
+    -*) echo "gpui-checks: no option '$1'" >&2; exit 64 ;;
+    *) break ;;
+  esac
+done
+
 steps=("$@")
+if [ "$record" = 1 ]; then
+  [ ${#steps[@]} -eq 0 ] || { echo "gpui-checks: --record runs fmt and test itself; give it no steps" >&2; exit 64; }
+  [ "$scope" != all ] || scope=touched
+  steps=(fmt test)
+fi
 [ ${#steps[@]} -gt 0 ] || steps=(fmt clippy test schema bundle)
+
+if [ "$scope" = touched ]; then
+  scope="$(touched_crates | tr '\n' ' ')"
+  scope="${scope% }"
+  echo "==> touched crates: ${scope:-none}"
+fi
+if [ "$scope" = all ]; then tested=("${all_crates[@]}"); else read -r -a tested <<<"$scope" || true; fi
+
+marker=""
+before=""
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  marker="$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ok"
+fi
+has_step() { [[ " ${steps[*]} " == *" $1 "* ]]; }
+records=0
+if [ "$record" = 1 ] || { has_step fmt && has_step clippy; }; then records=1; fi
+if [ -n "$marker" ] && { has_step fmt || has_step clippy || has_step test; }; then rm -f "$marker"; fi
+if [ -n "$marker" ] && [ "$records" = 1 ]; then before="$(checked_inputs)" || before=""; fi
+
 for step in "${steps[@]}"; do
   echo "==> $step"
   case "$step" in
-    fmt) cargo fmt --check "${crates[@]}" ;;
-    clippy) cargo clippy --locked --no-deps "${crates[@]}" --all-targets -- -D warnings ;;
-    test) cargo test --locked --no-fail-fast "${crates[@]}" ;;
+    fmt) cargo fmt --check $(package_flags "${all_crates[@]}") ;;
+    clippy) cargo clippy --locked --no-deps $(package_flags "${all_crates[@]}") --all-targets -- -D warnings ;;
+    test)
+      if [ ${#tested[@]} -eq 0 ]; then
+        echo "no touched crates to test"
+      else
+        cargo test --locked --no-fail-fast $(package_flags "${tested[@]}")
+      fi
+      ;;
     schema) node scripts/telemetry/old-app-fields.mjs --check ;;
     bundle)
       out="${GPUI_CHECKS_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/gpui-checks.XXXXXX")}"
@@ -26,3 +127,22 @@ for step in "${steps[@]}"; do
     *) echo "gpui-checks: no step '$step' (fmt, clippy, test, schema, bundle)" >&2; exit 64 ;;
   esac
 done
+
+if [ -n "$before" ]; then
+  after="$(checked_inputs)" || after=""
+  if [ "$after" = "$before" ]; then
+    tested_line=""
+    if has_step test; then
+      if [ "$scope" = all ]; then tested_line=all; else tested_line="${tested[*]-}"; fi
+    fi
+    {
+      echo "head $(git rev-parse HEAD 2>/dev/null || echo none)"
+      echo "steps ${steps[*]}"
+      echo "tested $tested_line"
+      echo "$before"
+    } >"$marker"
+    echo "==> recorded the checked Rust changes for the push guard (tested: ${tested_line:-none})"
+  else
+    echo "gpui-checks: Rust files changed while the checks ran; nothing recorded, run it again before pushing" >&2
+  fi
+fi

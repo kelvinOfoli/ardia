@@ -269,20 +269,16 @@ fn custom_new_tab_url(settings: &Settings) -> bool {
         && url.contains('.')
 }
 
-pub fn ctrl_tab_mode(settings: &Settings) -> &'static str {
-    let rebound = settings
-        .shortcuts
-        .keys()
-        .any(|command| command == "tabSwitcher:forward" || command == "tabSwitcher:backward");
-    let taken = settings.shortcuts.iter().any(|(command, stored)| {
-        !command.starts_with("tabSwitcher:")
-            && stored.first().is_some_and(|key| key == "\t")
-            && stored.iter().any(|m| m == "control")
-    });
-    if rebound || taken {
-        "custom"
-    } else {
-        "switcher"
+pub fn ctrl_tab_mode(settings: &Settings, profiles: &[ardia_state::ProfileId]) -> &'static str {
+    use ardia_state::ctrl_tab_keys::{CtrlTabKeys, ctrl_tab_keys};
+    use ardia_state::shortcuts::{Platform, ShortcutMap, default_sources};
+    let map = ShortcutMap::resolve(
+        &default_sources(Platform::current(), profiles),
+        &settings.shortcuts,
+    );
+    match ctrl_tab_keys(&map) {
+        CtrlTabKeys::Switcher => "switcher",
+        CtrlTabKeys::Custom => "custom",
     }
 }
 
@@ -405,7 +401,7 @@ pub fn snapshot_props(state: &BrowserState) -> Map<String, Value> {
     }
     props.insert(
         "ctrl_tab_mode".into(),
-        json!(ctrl_tab_mode(&state.settings)),
+        json!(ctrl_tab_mode(&state.settings, &state.profile_order)),
     );
     props
 }
@@ -482,11 +478,22 @@ mod tests {
         assert_eq!(props["custom_mouse_shortcuts"], "1");
         assert_eq!(props["setting_commandBarStart_hidePinned"], "true");
         assert_eq!(props["setting_commandBarStart_limit"], "3");
-        assert_eq!(ctrl_tab_mode(&settings), "switcher");
+        assert_eq!(ctrl_tab_mode(&settings, &[]), "switcher");
+        let profile = ardia_state::ProfileId::new("work");
+        let mut to_profile = settings.clone();
+        to_profile.shortcuts.insert(
+            "switchProfile:work".into(),
+            vec!["\t".into(), "control".into()],
+        );
+        assert_eq!(
+            ctrl_tab_mode(&to_profile, std::slice::from_ref(&profile)),
+            "custom",
+            "a profile's shortcut on ⌃Tab takes it from the switcher"
+        );
         settings
             .shortcuts
             .insert("nextTab".into(), vec!["\t".into(), "control".into()]);
-        assert_eq!(ctrl_tab_mode(&settings), "custom");
+        assert_eq!(ctrl_tab_mode(&settings, &[]), "custom");
     }
 
     #[test]

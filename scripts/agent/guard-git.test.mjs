@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,8 +31,9 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const guardOf = (checkout) => join(checkout, "scripts", "agent", "guard-git");
 
-function verdict(command, cwd = shared, { guard = guardOf(shared), project = shared } = {}) {
-  const env = { ...process.env };
+function verdict(command, cwd = shared, { guard = guardOf(shared), project = shared, extraEnv = {} } = {}) {
+  const env = { ...process.env, ...extraEnv };
+  if (!("ARDIA_SKIP_PUSH_CHECKS" in extraEnv)) delete env.ARDIA_SKIP_PUSH_CHECKS;
   if (project === null) delete env.CLAUDE_PROJECT_DIR;
   else env.CLAUDE_PROJECT_DIR = project;
   const result = spawnSync("python3", [guard], { input: JSON.stringify({ tool_input: { command }, cwd }), encoding: "utf8", env });
@@ -198,4 +199,278 @@ test("a session started in a worktree still guards the shared checkout and frees
 
 test("outside any repository nothing is blocked", () => {
   assert.equal(verdict("git stash", root), "allowed");
+});
+
+const rust = join(root, "rust");
+const rustTree = join(rust, "tree");
+const rustWorktree = join(rust, "worktree");
+const origin = join(rust, "origin.git");
+const fakeBin = join(rust, "bin");
+const checksScript = join(dirname(source), "..", "gpui-checks.sh");
+const author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+
+function rustGit(directory, ...args) {
+  return execFileSync("git", ["-C", directory, ...author, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+}
+
+function commitFile(directory, path, text) {
+  mkdirSync(dirname(join(directory, path)), { recursive: true });
+  appendFileSync(join(directory, path), text);
+  rustGit(directory, "add", path);
+  rustGit(directory, "commit", "-q", "-m", path);
+}
+
+function checks(directory, args, { failing = false } = {}) {
+  const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH}` };
+  if (failing) env.FAKE_CARGO_FAILS = "1";
+  return spawnSync(join(directory, "scripts", "gpui-checks.sh"), args, { cwd: directory, encoding: "utf8", env });
+}
+
+const markerOf = (directory) => join(rustGit(directory, "rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ok");
+const push = (directory, command = "git push", options = {}) => verdict(command, directory, options);
+
+mkdirSync(fakeBin, { recursive: true });
+writeFileSync(join(fakeBin, "cargo"), '#!/bin/sh\necho "cargo $*" >> "${FAKE_CARGO_LOG:-/dev/null}"\n[ -z "$FAKE_CARGO_FAILS" ]\n');
+chmodSync(join(fakeBin, "cargo"), 0o755);
+mkdirSync(join(rustTree, "scripts", "agent"), { recursive: true });
+copyFileSync(checksScript, join(rustTree, "scripts", "gpui-checks.sh"));
+copyFileSync(source, join(rustTree, "scripts", "agent", "guard-git"));
+writeFileSync(join(rustTree, "Cargo.toml"), "[workspace]\n");
+mkdirSync(join(rustTree, "crates", "ardia-ui", "src"), { recursive: true });
+mkdirSync(join(rustTree, "crates", "ardia-state", "src"), { recursive: true });
+writeFileSync(join(rustTree, "crates", "ardia-ui", "Cargo.toml"), "[package]\n");
+writeFileSync(join(rustTree, "crates", "ardia-ui", "src", "lib.rs"), "pub fn ui() {}\n");
+writeFileSync(join(rustTree, "crates", "ardia-state", "Cargo.toml"), "[package]\n");
+writeFileSync(join(rustTree, "crates", "ardia-state", "src", "lib.rs"), "pub fn state() {}\n");
+writeFileSync(join(rustTree, "README.md"), "hi\n");
+execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+rustGit(rustTree, "init", "-q", "-b", "main");
+rustGit(rustTree, "add", ".");
+rustGit(rustTree, "commit", "-q", "-m", "init");
+rustGit(rustTree, "remote", "add", "origin", origin);
+rustGit(rustTree, "push", "-q", "-u", "origin", "main");
+rustGit(rustTree, "switch", "-q", "-c", "topic");
+
+test("a push that carries no Rust change needs no checks", () => {
+  commitFile(rustTree, "docs/notes.md", "notes\n");
+  assert.equal(existsSync(markerOf(rustTree)), false);
+  for (const command of ["git push", "git push -u origin topic", "git push origin HEAD:refs/heads/topic"]) {
+    assert.equal(push(rustTree, command), "allowed", command);
+  }
+});
+
+test("a Rust push without a recorded checks run is blocked in every push form", () => {
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
+  for (const command of [
+    "git push",
+    "git push -u origin topic",
+    "git push origin HEAD:main",
+    "git push --force-with-lease origin HEAD:refs/heads/topic",
+    "git push origin +topic",
+    `git -C ${rustTree} push origin topic`,
+    `cd ${rustTree} && git push`,
+    "git status && git push",
+  ]) {
+    assert.equal(push(rustTree, command), "blocked", command);
+  }
+  for (const command of ["git push --dry-run", "git push origin --delete topic", "git push --tags", "git push origin :topic"]) {
+    assert.equal(push(rustTree, command), "allowed", command);
+  }
+});
+
+test("the block names the command to run", () => {
+  const result = spawnSync("python3", [guardOf(shared)], {
+    input: JSON.stringify({ tool_input: { command: "git push" }, cwd: rustTree }),
+    encoding: "utf8",
+    env: { ...process.env, ARDIA_SKIP_PUSH_CHECKS: "" },
+  });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /merge base with origin\/main/);
+  assert.match(result.stderr, /scripts\/gpui-checks\.sh --touched fmt clippy test schema/);
+  assert.match(result.stderr, /cargo clippy --locked --no-deps -p ardia-ui --all-targets -- -D warnings/);
+  assert.match(result.stderr, /scripts\/gpui-checks\.sh --record/);
+});
+
+test("a passing run of fmt, clippy and the touched crates' tests lets the push through", () => {
+  const log = join(rust, "cargo.log");
+  const result = spawnSync(join(rustTree, "scripts", "gpui-checks.sh"), ["--touched", "fmt", "clippy", "test"], {
+    cwd: rustTree,
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, FAKE_CARGO_LOG: log },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(log, "utf8"), /cargo test --locked --no-fail-fast -p ardia-ui\n/);
+  assert.match(readFileSync(markerOf(rustTree), "utf8"), /^tested ardia-ui$/m);
+  for (const command of ["git push", "git push -u origin topic", "git push origin HEAD:main", `cd ${rustTree} && git push`]) {
+    assert.equal(push(rustTree, command), "allowed", command);
+  }
+});
+
+test("a commit that changes no Rust keeps the recorded run valid", () => {
+  commitFile(rustTree, "docs/notes.md", "more notes\n");
+  assert.equal(push(rustTree), "allowed");
+});
+
+test("a new Rust commit after the run blocks the push again", () => {
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn again() {}\n");
+  assert.equal(push(rustTree), "blocked");
+  assert.equal(checks(rustTree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  assert.equal(push(rustTree), "allowed");
+});
+
+test("a run that skipped the tests of a touched crate does not count", () => {
+  commitFile(rustTree, "crates/ardia-state/src/lib.rs", "pub fn other() {}\n");
+  assert.equal(checks(rustTree, ["fmt", "clippy"]).status, 0);
+  assert.match(readFileSync(markerOf(rustTree), "utf8"), /^tested $/m);
+  assert.equal(push(rustTree), "blocked");
+  assert.equal(checks(rustTree, ["--crates", "ardia-state", "fmt", "clippy", "test"]).status, 0);
+  assert.equal(push(rustTree), "blocked");
+  assert.equal(checks(rustTree, ["--crates", "ardia-state,ardia-ui", "fmt", "clippy", "test"]).status, 0);
+  assert.equal(push(rustTree), "allowed");
+});
+
+test("a workspace manifest change needs every crate's tests", () => {
+  commitFile(rustTree, "Cargo.lock", "# lock\n");
+  assert.equal(checks(rustTree, ["--crates", "ardia-ui,ardia-state", "fmt", "clippy", "test"]).status, 0);
+  assert.equal(push(rustTree), "blocked");
+  assert.equal(checks(rustTree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  assert.match(readFileSync(markerOf(rustTree), "utf8"), /^tested all$/m);
+  assert.equal(push(rustTree), "allowed");
+});
+
+test("a failing run removes the record", () => {
+  assert.notEqual(checks(rustTree, ["--touched", "fmt", "clippy", "test"], { failing: true }).status, 0);
+  assert.equal(existsSync(markerOf(rustTree)), false);
+  assert.equal(push(rustTree), "blocked");
+});
+
+test("checks on uncommitted edits count once the same edits are committed", () => {
+  appendFileSync(join(rustTree, "crates", "ardia-ui", "src", "lib.rs"), "pub fn pending() {}\n");
+  assert.equal(checks(rustTree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  rustGit(rustTree, "commit", "-q", "-am", "pending");
+  assert.equal(push(rustTree), "allowed");
+  appendFileSync(join(rustTree, "crates", "ardia-ui", "src", "lib.rs"), "pub fn drift() {}\n");
+  rustGit(rustTree, "commit", "-q", "-am", "drift");
+  assert.equal(push(rustTree), "blocked");
+});
+
+test("--record runs fmt and the touched crates' tests after a per-crate clippy", () => {
+  const log = join(rust, "record.log");
+  const result = spawnSync(join(rustTree, "scripts", "gpui-checks.sh"), ["--record"], {
+    cwd: rustTree,
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, FAKE_CARGO_LOG: log },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const ran = readFileSync(log, "utf8");
+  assert.match(ran, /cargo fmt --check/);
+  assert.match(ran, /cargo test --locked --no-fail-fast -p /);
+  assert.doesNotMatch(ran, /cargo clippy/);
+  assert.equal(push(rustTree), "allowed");
+});
+
+test("a worktree keeps its own record", () => {
+  rustGit(rustTree, "worktree", "add", "-q", "-b", "side", rustWorktree, "origin/main");
+  commitFile(rustWorktree, "crates/ardia-state/src/lib.rs", "pub fn side() {}\n");
+  assert.equal(push(rustWorktree, "git push -u origin side"), "blocked");
+  assert.equal(push(rustTree, `cd ${rustWorktree} && git push origin HEAD:refs/heads/side`), "blocked");
+  assert.equal(checks(rustWorktree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  assert.equal(push(rustWorktree, "git push -u origin side"), "allowed");
+  assert.equal(push(rustTree, `cd ${rustWorktree} && git push origin HEAD:refs/heads/side`), "allowed");
+});
+
+test("only the session environment skips the checks, and the skip is logged", () => {
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn skipped() {}\n");
+  assert.equal(push(rustTree, "ARDIA_SKIP_PUSH_CHECKS=1 git push"), "blocked");
+  assert.equal(push(rustTree, "git push", { extraEnv: { ARDIA_SKIP_PUSH_CHECKS: "1" } }), "allowed");
+  const log = join(rustGit(rustTree, "rev-parse", "--path-format=absolute", "--git-common-dir"), "ardia-skipped-push-checks.log");
+  assert.match(readFileSync(log, "utf8"), /\tgit push\n$/);
+});
+
+const other = join(rust, "other");
+
+function mainMovesOn(label) {
+  if (!existsSync(other)) execFileSync("git", ["clone", "-q", origin, other]);
+  rustGit(other, "pull", "-q", "--ff-only");
+  commitFile(other, "third_party/gpui/src/lib.rs", `pub fn ${label}() {}\n`);
+  commitFile(other, "Cargo.lock", `# ${label}\n`);
+  commitFile(other, "crates/ardia-state/src/lib.rs", `pub fn ${label}_state() {}\n`);
+  rustGit(other, "push", "-q", "origin", "HEAD:main");
+  rustGit(rustTree, "fetch", "-q", "origin");
+}
+
+function blockMessage(directory) {
+  return spawnSync("python3", [guardOf(shared)], {
+    input: JSON.stringify({ tool_input: { command: "git push" }, cwd: directory }),
+    encoding: "utf8",
+    env: { ...process.env, ARDIA_SKIP_PUSH_CHECKS: "" },
+  }).stderr;
+}
+
+test("merging origin/main keeps the record: main's Rust changes are CI's, not the pusher's", () => {
+  rustGit(rustTree, "switch", "-q", "-c", "merger", "origin/main");
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn merged_branch() {}\n");
+  assert.equal(checks(rustTree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  assert.match(readFileSync(markerOf(rustTree), "utf8"), /^tested ardia-ui$/m);
+  mainMovesOn("merged_main");
+  rustGit(rustTree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(rustTree, "git push -u origin merger"), "allowed");
+  assert.equal(push(rustTree, "git push origin HEAD:main"), "allowed");
+});
+
+test("a branch pushed before main moved is judged against main, not its own remote tip", () => {
+  rustGit(rustTree, "push", "-q", "-u", "origin", "merger");
+  mainMovesOn("after_push");
+  rustGit(rustTree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(rustTree), "allowed");
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn own_follow_up() {}\n");
+  assert.equal(push(rustTree), "blocked");
+  const message = blockMessage(rustTree);
+  assert.match(message, /\(crates\/ardia-ui\/src\/lib\.rs\)/);
+  assert.doesNotMatch(message, /third_party|Cargo\.lock|ardia-state/);
+});
+
+test("rebasing on origin/main keeps the record", () => {
+  rustGit(rustTree, "switch", "-q", "-c", "rebaser", "origin/main");
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn rebased_branch() {}\n");
+  assert.equal(checks(rustTree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  mainMovesOn("rebased_main");
+  rustGit(rustTree, "rebase", "-q", "origin/main");
+  assert.equal(push(rustTree, "git push -u origin rebaser"), "allowed");
+});
+
+test("a merge that changes the pusher's own Rust file needs a new run", () => {
+  rustGit(rustTree, "switch", "-q", "-c", "overlap", "origin/main");
+  commitFile(rustTree, "crates/ardia-state/src/lib.rs", "pub fn overlap_branch() {}\n");
+  assert.equal(checks(rustTree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  mainMovesOn("overlap_main");
+  assert.throws(() => rustGit(rustTree, "merge", "-q", "--no-edit", "origin/main"));
+  writeFileSync(join(rustTree, "crates", "ardia-state", "src", "lib.rs"), "pub fn resolved() {}\n");
+  rustGit(rustTree, "add", "-A");
+  rustGit(rustTree, "commit", "-q", "--no-edit");
+  assert.equal(rustGit(rustTree, "rev-list", "--count", "--merges", "-1", "HEAD"), "1");
+  assert.equal(push(rustTree), "blocked");
+  assert.match(blockMessage(rustTree), /\(crates\/ardia-state\/src\/lib\.rs\)/);
+});
+
+test("an edit that was checked but is not pushed does not count", () => {
+  rustGit(rustTree, "switch", "-q", "-c", "partial", "origin/main");
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn pushed_part() {}\n");
+  appendFileSync(join(rustTree, "crates", "ardia-state", "src", "lib.rs"), "pub fn unpushed_part() {}\n");
+  assert.equal(checks(rustTree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  rustGit(rustTree, "checkout", "--", "crates/ardia-state/src/lib.rs");
+  assert.equal(push(rustTree), "blocked");
+  assert.match(blockMessage(rustTree), /different set of Rust changes/);
+});
+
+test("a record from before change sets is ignored", () => {
+  assert.equal(checks(rustTree, ["--touched", "fmt", "clippy", "test"]).status, 0);
+  assert.equal(push(rustTree), "allowed");
+  const record = readFileSync(markerOf(rustTree), "utf8");
+  writeFileSync(markerOf(rustTree), record.replace(/^base .*\n/m, ""));
+  assert.equal(push(rustTree), "blocked");
+});
+
+test("pushes outside a repository with gpui-checks are never judged", () => {
+  assert.equal(push(clone, "git push"), "allowed");
 });

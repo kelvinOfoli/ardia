@@ -353,6 +353,7 @@ impl OnboardingWindowView {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .text_size(px(crate::primitives::tokens::type_size::small()))
                                     .line_height(px(17.))
                                     .text_color(ink.title)

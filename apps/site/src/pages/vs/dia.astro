@@ -1,0 +1,324 @@
+---
+import { base, homeUrl, pagePath } from "../../data/site";
+import Base from "../../layouts/Base.astro";
+import Header from "../../components/Header.astro";
+import DownloadButton from "../../components/DownloadButton.astro";
+import Closing from "../../components/Closing.astro";
+import Footer from "../../components/Footer.astro";
+import { BENCH_METHOD } from "../../data/bench";
+import { compareAgainst } from "../../data/benchCompare";
+import { aboutArdiaPage, breadcrumbs, faqPageJsonLd } from "../../data/jsonLd";
+
+const home = homeUrl(Astro.site);
+const url = new URL("vs/dia/", home).href;
+const cmp = compareAgainst("dia");
+const pick = (id: string) => cmp.rows.find((r) => r.id === id);
+
+const launchWin = pick("launch-window");
+const launchLink = pick("launch-link");
+const newWin = pick("newwindow");
+const mem10 = pick("memory-10");
+const powerIdle = pick("power-idle-visible");
+const powerScroll = pick("power-scroll");
+
+const title = "Ardia vs Dia (2026) · Same polish, Arc’s sidebar, faster Chromium";
+const description = `Ardia vs Dia head-to-head on Mac (${cmp.date}): ${launchWin?.deltaText} cold launch (${launchWin?.ardiaText} vs ${launchWin?.rivalText}), ${mem10?.deltaText} at 10 tabs, ${powerIdle?.deltaText} idle power, Arc’s sidebar, full uBlock Origin, GPL-3.0 open source, and zero forced AI.`;
+
+const highlights = [
+  { figure: launchWin?.deltaText ?? "6.5× faster", label: `Cold launch to window (${launchWin?.ardiaText} vs ${launchWin?.rivalText})` },
+  { figure: newWin?.deltaText ?? "5.6× faster", label: `New window to first paint (${newWin?.ardiaText} vs ${newWin?.rivalText})` },
+  { figure: mem10?.deltaText ?? "29% less memory", label: `10 tabs open (${mem10?.ardiaText} vs ${mem10?.rivalText})` },
+  { figure: powerIdle?.deltaText ?? "242× less power", label: `11 tabs idle in view (${powerIdle?.ardiaText} vs ${powerIdle?.rivalText})` },
+];
+
+const featureRows = [
+  { label: "Visual polish & feel", ardia: "Dia-inspired calm craft + optional Arc layout", dia: "Dia’s look" },
+  { label: "Vertical sidebar & spaces", ardia: "Full Arc sidebar: spaces, pinned tabs, nested folders, favorites", dia: "Horizontal tabs" },
+  { label: "One-click Arc migration", ardia: "Spaces, pinned tabs, nested folders, splits, themes, passwords, cookies, ATC rules", dia: "Basic import" },
+  { label: "AI & agent workflow", ardia: "Zero built-in AI · bring your own Claude Code or Codex via ardia CLI", dia: "Built-in AI assistant" },
+  { label: "Ad & tracker blocking", ardia: "Full uBlock Origin built in + Google background services stripped", dia: "Requires extension" },
+  { label: "Split view, Peek & mini window", ardia: "3-pane Split View, ⇧-click Peek, ⌥⌘N Little Ardia", dia: "Split view" },
+  { label: "Sync & privacy", ardia: "End-to-end encrypted via your own iCloud Drive or chosen folder", dia: "Account-based cloud sync" },
+  { label: "Platforms", ardia: "macOS, Windows, Linux, iPhone (TestFlight), Android (APK)", dia: "macOS" },
+  { label: "Price & license", ardia: "Free · Open source (GPL-3.0)", dia: "Closed source" },
+];
+
+const faq = [
+  {
+    question: "How much faster is Ardia than Dia on Mac?",
+    answer: `In interleaved cold benchmarks on ${cmp.machine} (${cmp.date}), Ardia won ${cmp.wins} of ${cmp.total} tests against Dia — including ${launchWin?.deltaText} cold launch (${launchWin?.ardiaText} vs ${launchWin?.rivalText}), ${launchLink?.deltaText} link opening (${launchLink?.ardiaText} vs ${launchLink?.rivalText}), and ${powerScroll?.deltaText} while scrolling (${powerScroll?.ardiaText} vs ${powerScroll?.rivalText}).`,
+  },
+  {
+    question: "Does Ardia look like Dia while keeping Arc’s sidebar?",
+    answer:
+      "Yes. Ardia defaults to Dia’s calm visual craft while giving you Arc’s full vertical sidebar, spaces, nested pinned folders, gradient themes, Split View, Peek, and Little Ardia — plus an Arc layout option in Settings.",
+  },
+  {
+    question: "Can I use AI agents with Ardia without built-in browser AI?",
+    answer:
+      "Yes. Ardia keeps built-in AI out of the base browser and ships the official ardia CLI so your own Claude Code or Codex can drive real Chromium tabs locally with your existing logins.",
+  },
+  {
+    question: "Does Ardia require an account to browse or sync?",
+    answer:
+      "No. Ardia works immediately with zero sign-up, and Sync runs end-to-end encrypted through your own iCloud Drive or any local folder you choose.",
+  },
+];
+
+const jsonLd = [
+  aboutArdiaPage({ home, url, title, description }),
+  faqPageJsonLd(faq),
+  breadcrumbs(home, ["Moving from Arc", new URL("arc/", home).href], ["Ardia vs Dia", url]),
+];
+---
+
+<Base title={title} description={description} jsonLd={jsonLd}>
+  <Header home={`${base}/`} current="benchmarks" />
+  <main id="main">
+    <section class="intro" aria-labelledby="vs-dia-title">
+      <div class="wrap">
+        <p class="label kicker">Head-to-head comparison · {cmp.date}</p>
+        <h1 class="poster" id="vs-dia-title">Ardia vs Dia.</h1>
+        <p class="lede">
+          Ardia pairs Dia’s calm visual craft with Arc’s vertical sidebar, full uBlock Origin, GPL-3.0 open-source code, and zero
+          forced built-in AI — winning {cmp.wins} of {cmp.total} interleaved Mac benchmarks against Dia on launch speed, memory,
+          idle CPU, and battery power.
+        </p>
+        <div class="cta">
+          <DownloadButton location="vs_dia" />
+          <a class="link" href={pagePath("arc")}>Moving from Arc →</a>
+          <a class="link" href={pagePath("vsHelium")}>Ardia vs Helium →</a>
+        </div>
+        <ul class="highlights" role="list">
+          {
+            highlights.map((h) => (
+              <li>
+                <span class="poster fig">{h.figure}</span>
+                <span class="sub">{h.label}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="features-title">
+      <div class="wrap">
+        <h2 class="poster" id="features-title">Features &amp; architecture</h2>
+        <div class="table-wrap">
+          <table class="cmp">
+            <thead>
+              <tr>
+                <th scope="col">Area</th>
+                <th scope="col" class="us">Ardia</th>
+                <th scope="col">Dia</th>
+              </tr>
+            </thead>
+            <tbody>
+              {
+                featureRows.map((row) => (
+                  <tr>
+                    <th scope="row">{row.label}</th>
+                    <td class="us">{row.ardia}</td>
+                    <td>{row.dia}</td>
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="bench-title">
+      <div class="wrap">
+        <h2 class="poster" id="bench-title">All {cmp.total} measured benchmarks</h2>
+        <p class="note">
+          Measured on {cmp.machine} ({cmp.date}). {cmp.ardiaVersion} vs {cmp.rivalVersion}. Interleaved cold runs, medians of
+          repeated runs.{" "}
+          <a class="link" href={BENCH_METHOD} rel="noopener" data-track="github_clicked" data-track-link="bench_method" data-track-location="vs_dia"
+            >Read the harness →</a
+          >{" "}
+          <a class="link" href={pagePath("benchmarks")}>Interactive scorecard →</a>
+        </p>
+        <div class="table-wrap">
+          <table class="cmp num-table">
+            <thead>
+              <tr>
+                <th scope="col">Benchmark</th>
+                <th scope="col" class="us">Ardia</th>
+                <th scope="col">Dia</th>
+                <th scope="col">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {
+                cmp.rows.map((r) => (
+                  <tr>
+                    <th scope="row">{r.label}</th>
+                    <td class="us">{r.ardiaText}</td>
+                    <td>{r.rivalText}</td>
+                    <td class:list={{ win: r.ardiaWins }}>{r.deltaText}</td>
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="block last" aria-labelledby="faq-title">
+      <div class="wrap">
+        <h2 class="poster" id="faq-title">Common questions</h2>
+        <dl class="rows">
+          {
+            faq.map((item) => (
+              <div class="row">
+                <dt>{item.question}</dt>
+                <dd>{item.answer}</dd>
+              </div>
+            ))
+          }
+        </dl>
+      </div>
+    </section>
+
+    <Closing />
+  </main>
+  <Footer />
+</Base>
+
+<style>
+  .intro {
+    padding: clamp(36px, 5vw, 80px) 0 clamp(20px, 2.5vw, 40px);
+  }
+  .intro h1 {
+    font-size: var(--t-mega);
+    margin-left: -0.04em;
+  }
+  .lede {
+    margin-top: clamp(20px, 2.4vw, 32px);
+    max-width: 36em;
+    font-size: var(--t-lede);
+    color: var(--ink-2);
+  }
+  .cta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px 28px;
+    margin-top: 32px;
+  }
+  .cta .link {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .highlights {
+    list-style: none;
+    margin: clamp(36px, 4vw, 56px) 0 0;
+    padding: 24px 0 0;
+    border-top: 2px solid var(--ink);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 20px var(--gutter);
+  }
+  .highlights li {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .fig {
+    font-size: clamp(1.6rem, 1.1rem + 1.4vw, 2.3rem);
+    color: var(--forest-deep);
+  }
+  .sub {
+    font-size: var(--t-small);
+    color: var(--ink-2);
+  }
+  .block {
+    margin-top: clamp(56px, 7vw, 104px);
+  }
+  .block h2 {
+    font-size: var(--t-h3);
+  }
+  .note {
+    margin-top: 16px;
+    max-width: 48rem;
+    color: var(--ink-2);
+  }
+  .table-wrap {
+    margin-top: 24px;
+    overflow-x: auto;
+    border-top: 2px solid var(--ink);
+  }
+  .cmp {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 560px;
+    font-size: var(--t-small);
+  }
+  .cmp th,
+  .cmp td {
+    text-align: left;
+    padding: 12px 16px 12px 0;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+  .cmp thead th {
+    font-family: var(--mono);
+    font-size: var(--t-label);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-3);
+  }
+  .cmp tbody th {
+    font-weight: 620;
+    color: var(--ink);
+  }
+  .cmp td {
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .cmp .us,
+  .cmp .win {
+    color: var(--forest-deep);
+    font-weight: 640;
+  }
+  .rows {
+    margin: clamp(20px, 2.4vw, 32px) 0 0;
+    border-top: 2px solid var(--ink);
+    max-width: 60rem;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 8px var(--gutter);
+    padding: 16px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .row dt {
+    font-weight: 620;
+  }
+  .row dd {
+    margin: 0;
+    color: var(--ink-2);
+  }
+  .block.last {
+    margin-bottom: var(--section);
+  }
+  @media (max-width: 900px) {
+    .highlights {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .row {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 560px) {
+    .highlights {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

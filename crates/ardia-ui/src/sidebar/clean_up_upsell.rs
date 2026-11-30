@@ -238,6 +238,7 @@ pub fn upsell(c: &Chrome) -> Option<AnyElement> {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(crate::primitives::tokens::type_size::small()))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)

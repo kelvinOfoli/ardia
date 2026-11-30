@@ -1,0 +1,443 @@
+---
+import { base, homeUrl, pagePath } from "../data/site";
+import Base from "../layouts/Base.astro";
+import Header from "../components/Header.astro";
+import ComputerUse from "../components/ComputerUse.astro";
+import DownloadButton from "../components/DownloadButton.astro";
+import Closing from "../components/Closing.astro";
+import Footer from "../components/Footer.astro";
+import { agentBenchSummary } from "../data/benchCompare";
+import { computerUse } from "../data/computerUse";
+import { aboutArdiaPage, breadcrumbs, computerUseDatasetJsonLd, faqPageJsonLd, howToJsonLd } from "../data/jsonLd";
+
+const home = homeUrl(Astro.site);
+const url = new URL("cli/", home).href;
+const title = "Ardia CLI · Drive your browser with Claude Code or Codex";
+const description =
+  "Control Ardia with ardia browse and macOS with ardia computer from your own Claude Code, Codex, or shell agent. Real logins, full Chrome DevTools Protocol, local-only security, and up to 2x fewer tokens than alternatives.";
+const CLI_DOCS = "https://github.com/ardia-browser/plugins/blob/main/plugins/cli/docs/cli.md";
+
+const agentSummary = agentBenchSummary()
+  .map((a) => `${a.agent}: Ardia ${a.ardia} vs Aside ${a.aside} and OpenCode Browse ${a.opencode}`)
+  .join("; ");
+
+const setupSteps = [
+  {
+    name: "Install Ardia",
+    text: "Download Ardia for macOS or Linux and open it once.",
+  },
+  {
+    name: "Turn on the Command Line plugin",
+    text: "Open Settings › Plugins › Command Line and approve install. Ardia links ~/.local/bin/ardia on your PATH and keeps it updated with the app.",
+  },
+  {
+    name: "Connect Claude Code or Codex",
+    text: "Run ardia skills install --auto (run automatically on updates) so Claude Code and Codex know how to invoke ardia browse and ardia computer.",
+  },
+];
+
+const commands = [
+  {
+    label: "Agent skills",
+    command: "ardia skills install --auto",
+    desc: "Installs the Ardia skill definitions for Claude Code and Codex so your agents use the CLI cleanly.",
+  },
+  {
+    label: "Live browser automation",
+    command: "ardia browse",
+    desc: "Navigate, inspect DOM, click, type, upload files, wait for downloads, read console deltas, and run off-screen tabs with your real logins.",
+  },
+  {
+    label: "macOS desktop control",
+    command: "ardia computer",
+    desc: "Drive native Mac apps alongside the browser when a workflow spans Terminal, Finder, Mail, or Calendar.",
+  },
+];
+
+const capabilities = [
+  {
+    title: "Your real logins, already signed in",
+    body: "No separate headless profile or repeated OAuth logins. Your agent works inside your real Ardia profiles, cookies, and sessions whenever you let it.",
+  },
+  {
+    title: "Full Chrome DevTools Protocol",
+    body: "Every CDP domain works natively: DOM inspection, file uploads, download handling, network interception, viewport emulation, and an always-on 200-entry console ring.",
+  },
+  {
+    title: "Off-screen background tabs",
+    body: "Agents can open and drive tabs off-screen without stealing your focus or taking over your active window, and Ardia cleans them up automatically when done.",
+  },
+  {
+    title: "Zero built-in AI lock-in",
+    body: "Ardia never bundles a forced chatbot or charges a browser AI subscription. Bring your own Claude Code, Codex, or custom script on your own plan.",
+  },
+  {
+    title: "Local-only 0600 socket & doorbell",
+    body: "The control socket lives locally under mode 0600 with macOS Team ID code-signature checks. Any third-party program prompts an interactive doorbell before getting access.",
+  },
+  {
+    title: "Measured token efficiency",
+    body: "Across 144 cold runs on eight real web apps, Ardia completed 100% of runs while using up to 2.07× fewer tokens than OpenCode Browse and up to 26% fewer than Aside.",
+  },
+];
+
+const cliFaq = [
+  {
+    question: "Does Ardia send my tabs or pages to an AI server?",
+    answer:
+      "No. Nothing in Ardia calls an LLM. The ardia CLI runs strictly on your machine over a local 0600 socket and loopback connection so only the agent you choose on your own computer talks to it.",
+  },
+  {
+    question: "Which coding agents work with the ardia CLI?",
+    answer:
+      "Claude Code, Codex, and any terminal or shell agent that can invoke CLI commands. Running ardia skills install --auto wires up skills automatically.",
+  },
+  {
+    question: "Can I pause or stop agent control at any time?",
+    answer:
+      "Yes. Ardia displays a control pill whenever automation is active with a one-click Stop button, and you can toggle control directly in Settings.",
+  },
+  {
+    question: "Why does Ardia use fewer tokens than browser extensions or in-browser agents?",
+    answer:
+      "The ardia CLI gives shell agents compact, deterministic primitives directly on Chromium’s engine — including structured console deltas and clean DOM snapshots — instead of bloated screenshot loops.",
+  },
+];
+
+const jsonLd = [
+  {
+    ...aboutArdiaPage({ home, url, title, description }),
+    "@type": "TechArticle",
+    headline: title,
+    dateModified: "2026-11-30",
+    author: { "@type": "Organization", name: "Ardia", url: home },
+    publisher: { "@type": "Organization", name: "Ardia", url: home },
+  },
+  howToJsonLd({
+    name: "How to set up the Ardia CLI for Claude Code and Codex",
+    description: "Enable the Command Line plugin in Ardia and connect Claude Code or Codex to ardia browse and ardia computer.",
+    url,
+    steps: setupSteps,
+  }),
+  computerUseDatasetJsonLd({
+    home,
+    url: `${url}#cli`,
+    date: "2026-11-07",
+    runs: computerUse.runs,
+    taskCount: computerUse.taskCount,
+    tasks: computerUse.tasks,
+    source: computerUse.source,
+    summary: agentSummary,
+  }),
+  faqPageJsonLd(cliFaq),
+  breadcrumbs(home, ["CLI", url]),
+];
+---
+
+<Base title={title} description={description} jsonLd={jsonLd}>
+  <Header home={`${base}/`} current="cli" />
+  <main id="main">
+    <section class="intro" aria-labelledby="cli-title">
+      <div class="wrap">
+        <p class="label kicker">Bring your own agent</p>
+        <h1 class="poster" id="cli-title"><span class="visually-hidden">Ardia CLI: </span>Your browser. Your agent.</h1>
+        <p class="lede">
+          Ardia ships zero built-in AI. Instead, the official <code>ardia</code> CLI lets your own Claude Code, Codex, or shell
+          agent drive real Chromium tabs with <code>ardia browse</code> and native Mac apps with <code>ardia computer</code> —
+          using your real logins over a local-only socket.
+        </p>
+        <div class="cta">
+          <DownloadButton location="cli" />
+          <a
+            class="link"
+            href={CLI_DOCS}
+            rel="noopener"
+            data-track="github_clicked"
+            data-track-link="cli_docs"
+            data-track-location="cli">Full CLI manual on GitHub →</a
+          >
+        </div>
+        <ul class="stats" role="list">
+          <li>
+            <span class="poster stat-num">3.66M</span>
+            <span class="stat-label">Codex tokens across 8 tasks vs 4.93M Aside &amp; 7.59M OpenCode</span>
+          </li>
+          <li>
+            <span class="poster stat-num">5.00M</span>
+            <span class="stat-label">Claude Code tokens across 8 tasks vs 6.01M Aside &amp; 8.47M OpenCode</span>
+          </li>
+          <li>
+            <span class="poster stat-num">100%</span>
+            <span class="stat-label">Pass rate across all Ardia runs on every task</span>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="setup-title">
+      <div class="wrap">
+        <h2 class="poster" id="setup-title">Up and running in 30 seconds</h2>
+        <ol class="steps">
+          {
+            setupSteps.map((s) => (
+              <li>
+                <strong>{s.name}.</strong> {s.text}
+              </li>
+            ))
+          }
+        </ol>
+        <div class="cmd-list">
+          {
+            commands.map((c) => (
+              <div class="cmd-card">
+                <div class="cmd-top">
+                  <span class="label cmd-kind">{c.label}</span>
+                  <button class="cmd-copy" type="button" data-cli-copy={c.command} aria-label={`Copy ${c.command}`}>
+                    Copy
+                  </button>
+                </div>
+                <code>{c.command}</code>
+                <p>{c.desc}</p>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="cap-title">
+      <div class="wrap">
+        <h2 class="poster" id="cap-title">Built for real agent workflows</h2>
+        <div class="cols">
+          {
+            capabilities.map((cap) => (
+              <div class="col">
+                <h3>{cap.title}</h3>
+                <p>{cap.body}</p>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <ComputerUse page />
+
+    <section class="block last" aria-labelledby="cli-faq-title">
+      <div class="wrap">
+        <h2 class="poster" id="cli-faq-title">Common questions</h2>
+        <dl class="rows">
+          {
+            cliFaq.map((item) => (
+              <div class="row">
+                <dt>{item.question}</dt>
+                <dd>{item.answer}</dd>
+              </div>
+            ))
+          }
+        </dl>
+        <p class="more-links">
+          <a class="link" href={pagePath("benchmarks")}>See browser speed benchmarks →</a>
+          <a class="link" href={pagePath("vsDia")}>Ardia vs Dia →</a>
+          <a class="link" href={pagePath("arc")}>Moving from Arc →</a>
+        </p>
+      </div>
+    </section>
+
+    <Closing />
+  </main>
+  <Footer />
+</Base>
+
+<style>
+  .intro {
+    padding: clamp(36px, 5vw, 80px) 0 clamp(24px, 3vw, 48px);
+  }
+  .intro h1 {
+    font-size: var(--t-mega);
+    margin-left: -0.04em;
+  }
+  .lede {
+    margin-top: clamp(20px, 2.4vw, 32px);
+    max-width: 36em;
+    font-size: var(--t-lede);
+    color: var(--ink-2);
+  }
+  code {
+    font-family: var(--mono);
+    font-size: 0.88em;
+    font-stretch: 87.5%;
+  }
+  .cta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px 28px;
+    margin-top: 32px;
+  }
+  .cta .link {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .stats {
+    list-style: none;
+    margin: clamp(36px, 4vw, 56px) 0 0;
+    padding: 24px 0 0;
+    border-top: 2px solid var(--ink);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px var(--gutter);
+  }
+  .stats li {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .stat-num {
+    font-size: clamp(2.1rem, 1.4rem + 2vw, 3.2rem);
+    color: var(--forest-deep);
+  }
+  .stat-label {
+    font-size: var(--t-small);
+    color: var(--ink-2);
+    max-width: 24em;
+  }
+  .block {
+    margin-top: clamp(56px, 7vw, 104px);
+  }
+  .block h2 {
+    font-size: var(--t-h3);
+  }
+  .steps {
+    margin: clamp(20px, 2.4vw, 32px) 0 0;
+    max-width: 44rem;
+    border-top: 2px solid var(--ink);
+    padding: 16px 0 0 1.4em;
+  }
+  .steps li {
+    padding: 8px 0;
+    color: var(--ink-2);
+  }
+  .steps strong {
+    color: var(--ink);
+    font-weight: 620;
+  }
+  .cmd-list {
+    margin-top: 28px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .cmd-card {
+    padding: 18px 20px;
+    border-radius: 14px;
+    background: rgb(22 19 15 / 0.04);
+    box-shadow: inset 0 0 0 1px var(--rule);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .cmd-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .cmd-kind {
+    color: var(--ink-3);
+  }
+  .cmd-copy {
+    border: 0;
+    border-radius: 7px;
+    padding: 4px 10px;
+    min-height: 28px;
+    background: var(--ink);
+    color: var(--ink-on);
+    font-family: var(--sans);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .cmd-card code {
+    font-size: 0.88rem;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .cmd-card p {
+    font-size: var(--t-small);
+    color: var(--ink-2);
+  }
+  .cols {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(24px, 3vw, 48px);
+    margin-top: clamp(20px, 2.4vw, 32px);
+    border-top: 2px solid var(--ink);
+    padding-top: 24px;
+  }
+  .col h3 {
+    font-weight: 640;
+    font-size: 1.2rem;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .col p {
+    margin-top: 8px;
+    color: var(--ink-2);
+  }
+  .rows {
+    margin: clamp(20px, 2.4vw, 32px) 0 0;
+    border-top: 2px solid var(--ink);
+    max-width: 60rem;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 8px var(--gutter);
+    padding: 16px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .row dt {
+    font-weight: 620;
+  }
+  .row dd {
+    margin: 0;
+    color: var(--ink-2);
+  }
+  .more-links {
+    margin-top: 28px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 28px;
+  }
+  .block.last {
+    margin-bottom: var(--section);
+  }
+  @media (max-width: 900px) {
+    .stats,
+    .cmd-list,
+    .cols,
+    .row {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-cli-copy]")) {
+    let reset: ReturnType<typeof setTimeout> | undefined;
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.cliCopy ?? "");
+      } catch {
+        return;
+      }
+      button.textContent = "Copied";
+      clearTimeout(reset);
+      reset = setTimeout(() => {
+        button.textContent = "Copy";
+      }, 1500);
+    });
+  }
+</script>

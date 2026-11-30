@@ -16,6 +16,10 @@ utils:
       - kind: call_expression
         has:
           field: function
+          regex: ^SharedString::from$
+      - kind: call_expression
+        has:
+          field: function
           kind: field_expression
           has:
             field: value

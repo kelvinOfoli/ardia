@@ -1,5 +1,6 @@
 ---
 import { computerUse as cu } from "../data/computerUse";
+import { pagePath } from "../data/site";
 
 interface Props {
   page?: boolean;
@@ -22,8 +23,13 @@ const runsText = (passes: number, runs: number) => (passes === runs ? `all ${run
         <p class="label kicker">Bring your own agent</p>
         <h2 class="poster cu-heading" id="cu-title">CLI.</h2>
         <p class="lede">
-          Turn on the Command Line plugin and your own Claude Code or Codex drives your Ardia with <code>ardia browse</code>, logins and all, and your Mac’s other apps
-          with <code>ardia computer</code>. Tokens spent on eight browser tasks, against Aside and OpenCode Browse.
+          Drive Ardia with <code>ardia browse</code> and your Mac with <code>ardia computer</code> from Claude Code or Codex. Tokens
+          across eight browser tasks.{" "}
+          {!page && (
+            <a class="link" href={pagePath("cli")}>
+              Read the CLI guide →
+            </a>
+          )}
         </p>
         {!cu.complete && <p class="label status">Bench in progress · {cu.runs} of {cu.planned} runs so far</p>}
       </div>
@@ -118,32 +124,41 @@ const runsText = (passes: number, runs: number) => (passes === runs ? `all ${run
       }
 
       <li class="colophon">
-        <p class="label colophon-title">The small print</p>
-        <ul class="fine" role="list">
-          <li>
-            {cu.taskCount} local web apps, the same prompt for every agent, graded by a checker on each app’s own server.
-            Medians of {cu.repeats} runs{!cu.complete && ` (${cu.runs} of ${cu.planned} done)`}, {cu.dates}. Tokens count every run, passing or
-            not. Lower is better.
-          </li>
-          <li>
-            {cu.passes} of {cu.runs} runs passed.{" "}
-            {cu.partial.length ? `Striped: ${cu.partial.join("; ")}.` : "Every bar passed every run."}
-          </li>
-          <li>
-            Your own Claude Code or Codex drives Ardia through the <code>ardia</code> command, as shipped in 0.2.45-nightly.3. Nothing in
-            Ardia calls a model.
-          </li>
-          <li>OpenCode Browse {cu.opencodeVersion}: the same Claude Code and Codex, through its extension and MCP server.</li>
-          <li>Aside {cu.asideVersion}: its in-browser agent, not its desktop Computer Use, on its own subscription providers.</li>
-          <li>
-            Cold every run: Ardia’s site notes wiped, Aside’s memory off and its bench chats deleted. High effort everywhere. Ardia ran
-            hidden; Aside’s window sat behind other windows.
-          </li>
-          <li>On docs research the shell agents can read pages with curl; Aside’s agent can’t.</li>
-        </ul>
-        <a class="link label" href={cu.source} rel="noopener" data-track="github_clicked" data-track-link="agent_bench" data-track-location="computer_use"
-          >Rerun the bench</a
-        >
+        <details class="colophon-fold">
+          <summary class="label colophon-title">
+            <span>The small print</span>
+            <svg class="chev" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+              <path d="M2.5 4.25 6 7.75l3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </summary>
+          <div class="colophon-body">
+            <ul class="fine" role="list">
+              <li>
+                {cu.taskCount} local web apps, the same prompt for every agent, graded by a checker on each app’s own server.
+                Medians of {cu.repeats} runs{!cu.complete && ` (${cu.runs} of ${cu.planned} done)`}, {cu.dates}. Tokens count every run, passing or
+                not. Lower is better.
+              </li>
+              <li>
+                {cu.passes} of {cu.runs} runs passed.{" "}
+                {cu.partial.length ? `Striped: ${cu.partial.join("; ")}.` : "Every bar passed every run."}
+              </li>
+              <li>
+                Your own Claude Code or Codex drives Ardia through the <code>ardia</code> command, as shipped in 0.2.45-nightly.3. Nothing in
+                Ardia calls a model.
+              </li>
+              <li>OpenCode Browse {cu.opencodeVersion}: the same Claude Code and Codex, through its extension and MCP server.</li>
+              <li>Aside {cu.asideVersion}: its in-browser agent, not its desktop Computer Use, on its own subscription providers.</li>
+              <li>
+                Cold every run: Ardia’s site notes wiped, Aside’s memory off and its bench chats deleted. High effort everywhere. Ardia ran
+                hidden; Aside’s window sat behind other windows.
+              </li>
+              <li>On docs research the shell agents can read pages with curl; Aside’s agent can’t.</li>
+            </ul>
+            <a class="link label" href={cu.source} rel="noopener" data-track="github_clicked" data-track-link="agent_bench" data-track-location="computer_use"
+              >Rerun the bench</a
+            >
+          </div>
+        </details>
       </li>
     </ul>
   </div>
@@ -367,15 +382,41 @@ const runsText = (passes: number, runs: number) => (passes === runs ? `all ${run
 
   .colophon {
     grid-column: 1 / -1;
-    padding: clamp(14px, 1.4vw, 20px) 2px 0;
     border-top: 1.5px solid var(--ink);
+    border-bottom: 1px solid var(--rule);
     font-size: 0.84rem;
     line-height: 1.45;
     color: var(--ink-2);
   }
   .colophon-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 44px;
+    padding: 8px 2px;
     color: var(--ink);
-    margin-bottom: 8px;
+    list-style: none;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .colophon-title::-webkit-details-marker {
+    display: none;
+  }
+  .colophon-title .chev {
+    flex: none;
+    transition: transform 160ms var(--ease-out);
+  }
+  .colophon-fold[open] .colophon-title .chev {
+    transform: rotate(180deg);
+  }
+  .colophon-body {
+    padding: 4px 2px 16px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .colophon-title .chev {
+      transition: none;
+    }
   }
   .fine {
     list-style: none;

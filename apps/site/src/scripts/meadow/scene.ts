@@ -1356,6 +1356,8 @@ export function createMeadow(options: MeadowOptions): Meadow | null {
     ensureSize();
     const started = performance.now();
     render(now, dt, busy);
+    const capture = (window as unknown as { __lgMeadowCapture?: (c: HTMLCanvasElement) => void }).__lgMeadowCapture;
+    if (capture) capture(canvas);
     needsRender = false;
     lastRenderAt = now;
     if (terrainRead) pollTerrainRead(terrainRead);

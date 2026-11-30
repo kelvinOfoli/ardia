@@ -538,13 +538,31 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
         }
     });
     let reader: Weak<AppCoordinator> = Arc::downgrade(coordinator);
+    let last_read_settings: Mutex<Option<Option<Value>>> = Mutex::new(None);
     theme.on_settings(move |doc| {
         let Some(c) = reader.upgrade() else {
             return Vec::new();
         };
         let state = c.store().snapshot();
         let read = crate::config_settings::read(doc, &state.settings, &state.profile_order);
-        if !crate::config_settings::changed(&read.values, &state.settings).is_empty() {
+        let file_settings = doc.get("settings").cloned();
+        let file_changed = {
+            let mut last = last_read_settings.lock();
+            let changed = last.as_ref() != Some(&file_settings);
+            *last = Some(file_settings);
+            changed
+        };
+        let differs = !crate::config_settings::changed(&read.values, &state.settings).is_empty();
+        if differs && !file_changed {
+            let values = read.values.clone();
+            c.post(move |c| {
+                let settings = &c.store().snapshot().settings;
+                if !crate::config_settings::changed(&values, settings).is_empty() {
+                    ardia_telemetry::counts::count("config_settings_kept_your_choice");
+                }
+            });
+        }
+        if file_changed {
             let values = read.values;
             c.post(move |c| c.apply_config_settings(&values));
         }

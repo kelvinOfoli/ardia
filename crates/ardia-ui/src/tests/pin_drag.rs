@@ -306,18 +306,25 @@ fn a_full_tile_row_grows_a_new_row_for_the_dropped_tab(cx: &mut TestAppContext) 
         &mut visual,
         point(before.right() - px(3.), before.bottom() - px(3.)),
     );
-    let moved = visual
+    let kept = visual
         .debug_bounds(selector("tile", &last))
         .expect("the last tile");
     assert!(
-        moved.origin.y > before.bottom(),
-        "the last tile moves down to a new row: {moved:?}"
+        kept.bottom() <= before.bottom() + px(1.),
+        "pointing at the right half of the last tile keeps the gap after it, as the old app's pointed() does, so the last tile stays in its row: {kept:?}"
     );
-    let at = point(moved.right() - px(3.), moved.center().y);
+    let at = point(kept.right() - px(3.), kept.center().y);
     hover(&mut visual, at);
     release(&mut visual, at);
     assert_eq!(pin_of(&browser, &tab), Some(TabPin::TILE));
     assert_eq!(tiles(&browser).last(), Some(&tab));
+    let landed = visual
+        .debug_bounds(selector("tile", &tab))
+        .expect("the dropped tile");
+    assert!(
+        landed.origin.y >= before.bottom(),
+        "the dropped tab opens a new row under the full one: {landed:?}"
+    );
 }
 
 #[gpui::test]
@@ -682,5 +689,41 @@ fn a_split_row_dropped_on_the_bookmarks_bar_bookmarks_every_pane(cx: &mut TestAp
             "https://right.test/"
         ],
         "both panes are bookmarked in order"
+    );
+}
+
+#[gpui::test]
+fn a_row_dragged_straight_to_the_right_edge_of_a_middle_tile_lands_after_it(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let pinned = docked(
+        &browser,
+        cx,
+        &[
+            "https://one.test/",
+            "https://two.test/",
+            "https://three.test/",
+        ],
+    );
+    let tab = browser.new_tab(cx, "https://row.test/");
+    browser.settle_rows(cx);
+    let row = bounds_of(&browser, cx, "tab-row", &tab);
+    let second = bounds_of(&browser, cx, "tile", &pinned[1]);
+    let target = point(second.right() - px(1.), second.center().y);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    press_and_lift(&mut visual, row.center());
+    let from = row.center() + point(px(0.), px(-12.));
+    for step in 1..=20 {
+        let at = from + (target - from) * (step as f32 / 20.0);
+        visual.simulate_mouse_move(at, MouseButton::Left, gpui::Modifiers::none());
+        visual.run_until_parked();
+    }
+    hover(&mut visual, target);
+    release(&mut visual, target);
+    assert_eq!(
+        tiles(&browser),
+        vec![pinned[0].clone(), pinned[1].clone(), tab, pinned[2].clone()],
+        "the old app's grid grows by the dragged tile and the pointer's slot in that grid is where it lands"
     );
 }

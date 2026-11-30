@@ -1,6 +1,6 @@
 ---
 import { base, pagePath } from "../data/site";
-import { DISCORD, NIGHTLY, RELEASES, REPO } from "../data/release";
+import { DISCORD, NIGHTLY, REPO } from "../data/release";
 ---
 
 <footer class="foot paint edge edge-b dark" data-paint="midnight" data-shot="footer">
@@ -16,17 +16,14 @@ import { DISCORD, NIGHTLY, RELEASES, REPO } from "../data/release";
           >Source on GitHub</a
         >
         <a class="link" href={pagePath("notes")}>Changelog</a>
+        <a class="link" href={pagePath("cli")}>CLI for agents</a>
         <a class="link" href={pagePath("benchmarks")}>Benchmarks</a>
         <a class="link" href={pagePath("try")}>Try the demo</a>
         <a class="link" href={pagePath("arc")}>Moving from Arc</a>
-        <a
-          class="link"
-          href={RELEASES}
-          rel="noopener"
-          data-track="github_clicked"
-          data-track-link="releases"
-          data-track-location="footer">Downloads</a
-        >
+        <a class="link" href={pagePath("importFromArc")}>Import from Arc guide</a>
+        <a class="link" href={pagePath("vsDia")}>Ardia vs Dia</a>
+        <a class="link" href={pagePath("vsHelium")}>Ardia vs Helium</a>
+        <a class="link" href={pagePath("downloads")}>Downloads</a>
         <a
           class="link"
           href={NIGHTLY}
@@ -44,7 +41,7 @@ import { DISCORD, NIGHTLY, RELEASES, REPO } from "../data/release";
           data-track-location="footer">Report a bug</a
         >
         <a class="link" href={DISCORD} rel="noopener" data-track="discord_clicked" data-track-location="footer">Discord</a>
-        <a class="link" href={`${pagePath("home")}#donate`} data-track="donate_clicked" data-track-location="footer">Donate</a>
+        <a class="link" href={pagePath("donate")} data-track="donate_clicked" data-track-location="footer">Donate</a>
         <a class="link" href={`${base}/press`} data-track="press_kit_opened" data-track-via="footer">Press kit</a>
         <a class="link" href={pagePath("privacy")}>Privacy</a>
         <a class="link" href={pagePath("terms")}>Terms</a>

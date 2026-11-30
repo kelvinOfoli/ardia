@@ -21,8 +21,12 @@
     var touchNarrow = nav.maxTouchPoints > 0 && matchMedia("(pointer: coarse) and (max-width: 1024px)").matches;
     var device = mobileUA || touchNarrow ? "phone" : os === "mac" ? "mac" : "other";
     if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
-      var forced = new URLSearchParams(location.search).get("nndevice");
+      var params = new URLSearchParams(location.search);
+      var forced = params.get("nndevice");
       if (forced === "phone" || forced === "mac" || forced === "other") device = forced;
+      var forcedOs = params.get("nnos");
+      if (forcedOs === "mac" || forcedOs === "windows" || forcedOs === "linux" || forcedOs === "ios" || forcedOs === "android") os = forcedOs;
+      if (params.get("nnarch") === "arm") root.dataset.arch = "arm";
     }
     root.dataset.device = device;
     root.dataset.os = os;

@@ -411,6 +411,189 @@ for name in blocked_names()[:1]:
     )
     sys.exit(2)
 
+PUSH_VALUE_OPTIONS = ("--repo", "-o", "--push-option", "--receive-pack", "--exec")
+PUSH_SKIPS = ("--delete", "-d", "--tags", "--dry-run", "-n", "--help", "-h")
+CHECK_COMMAND = "scripts/gpui-checks.sh --touched fmt clippy test schema"
+SKIP_VARIABLE = "ARDIA_SKIP_PUSH_CHECKS"
+FALLBACK_INPUTS = ("crates", "third_party/gpui", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml")
+
+
+def push_targets(args):
+    positionals = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            positionals.extend(args[index + 1 :])
+            break
+        if arg in PUSH_SKIPS:
+            return None
+        if arg in PUSH_VALUE_OPTIONS:
+            index += 2
+            continue
+        if arg.startswith("-"):
+            index += 1
+            continue
+        positionals.append(arg)
+        index += 1
+    remote = positionals[0] if positionals else None
+    return remote, positionals[1:]
+
+
+def output_of(directory, *args):
+    found = git_in(directory, *args)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def verified_commit(directory, name):
+    return output_of(directory, "rev-parse", "--verify", "-q", f"{name}^{{commit}}")
+
+
+def pushed_commits(directory, refspecs):
+    if not refspecs:
+        commit = verified_commit(directory, "HEAD")
+        return [commit] if commit else []
+    commits = []
+    for refspec in refspecs:
+        source = refspec.lstrip("+").partition(":")[0]
+        if not source or "*" in source:
+            continue
+        commit = verified_commit(directory, source)
+        if commit:
+            commits.append(commit)
+    return commits
+
+
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def own_changes(directory, commit, inputs):
+    base = output_of(directory, "merge-base", "origin/main", commit) or EMPTY_TREE
+    raw = output_of(directory, "diff", "--raw", "--no-renames", "--no-abbrev", base, commit, "--", *inputs) or ""
+    changes = []
+    for line in raw.split("\n"):
+        meta, tab, path = line.partition("\t")
+        fields = meta.split()
+        if tab and len(fields) >= 4:
+            changes.append(f"change {fields[3]} {path}")
+    return sorted(changes)
+
+
+def changed_paths(changes):
+    return [change.split(" ", 2)[2] for change in changes]
+
+
+def checked_marker(directory):
+    path = output_of(directory, "rev-parse", "--path-format=absolute", "--git-dir")
+    if path is None:
+        return None
+    try:
+        with open(os.path.join(path, "gpui-checks-ok")) as marker:
+            lines = [line for line in marker.read().split("\n") if line]
+    except OSError:
+        return None
+    tested = next((line[len("tested") :].split() for line in lines if line.split(" ", 1)[0] == "tested"), [])
+    changes = sorted(line for line in lines if line.startswith("change "))
+    if not any(line.startswith("base ") for line in lines):
+        return None
+    return set(tested), changes
+
+
+def crates_needing_tests(paths):
+    if any(not re.match(r"crates/[^/]+/", path) for path in paths):
+        return {"all"}
+    return {path.split("/")[1] for path in paths}
+
+
+def untested(marker, touched):
+    needed = crates_needing_tests(touched)
+    if "all" in marker:
+        return set()
+    return needed - marker
+
+
+def package_flags(top, paths):
+    needed = crates_needing_tests(paths)
+    if "all" in needed:
+        crates = os.path.join(top, "crates")
+        needed = {name for name in os.listdir(crates) if os.path.isfile(os.path.join(crates, name, "Cargo.toml"))}
+    return " ".join(f"-p {name}" for name in sorted(needed))
+
+
+def rust_inputs(top):
+    listed = subprocess.run(
+        [os.path.join(top, "scripts", "gpui-checks.sh"), "--inputs"], capture_output=True, text=True, timeout=10
+    )
+    return listed.stdout.split() if listed.returncode == 0 and listed.stdout.strip() else list(FALLBACK_INPUTS)
+
+
+def log_skip(directory):
+    common = output_of(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    try:
+        with open(os.path.join(common or directory, "ardia-skipped-push-checks.log"), "a") as log:
+            log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')}\t{directory}\t{command}\n")
+    except OSError:
+        pass
+
+
+def unchecked_push():
+    try:
+        commands = git_commands(command)
+    except Exception:
+        return None
+    for subcommand, args, directories in commands:
+        if subcommand != "push":
+            continue
+        targets = push_targets(args)
+        if targets is None:
+            continue
+        _, refspecs = targets
+        for directory in directories:
+            try:
+                top = output_of(directory, "rev-parse", "--show-toplevel")
+                if top is None or not os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
+                    continue
+                inputs = rust_inputs(top)
+                for commit in pushed_commits(top, refspecs):
+                    pushed = own_changes(top, commit, inputs)
+                    touched = changed_paths(pushed)
+                    if not touched:
+                        continue
+                    if os.environ.get(SKIP_VARIABLE) == "1":
+                        log_skip(top)
+                        continue
+                    marker = checked_marker(top)
+                    if marker is None:
+                        return top, touched, "no passing gpui-checks run is recorded in this checkout"
+                    tested, changes = marker
+                    if changes != pushed:
+                        return top, touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
+                    missing_tests = untested(tested, touched)
+                    if missing_tests:
+                        names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
+                        return top, touched, f"the last passing gpui-checks run did not run the tests of {names}"
+            except Exception:
+                continue
+    return None
+
+
+blocked_push = unchecked_push()
+if blocked_push:
+    top, touched, reason = blocked_push
+    shown = ", ".join(touched[:5]) + (f" and {len(touched) - 5} more" if len(touched) > 5 else "")
+    print(
+        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown}) and {reason}. "
+        f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
+        "then push again. When the build lock is busy, use your own CARGO_TARGET_DIR: "
+        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings`, "
+        "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
+        "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
+        "a commit or edit of your own Rust changes after the run does. "
+        f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
 STALE_AFTER_SECONDS = 6 * 3600
 
 

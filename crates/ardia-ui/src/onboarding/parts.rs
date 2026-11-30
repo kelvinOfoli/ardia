@@ -765,6 +765,7 @@ pub fn option_row(id: &str, title: &str, segments: Vec<Segment>, ink: &Ink) -> A
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .text_size(px(crate::primitives::tokens::type_size::small()))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink.title)

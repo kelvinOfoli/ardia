@@ -121,6 +121,7 @@ pub struct BrowserWindowView {
     pub(crate) pager: ProfilePager,
     focus_tab: Option<TabId>,
     pending_page_focus: Option<(TabId, Instant)>,
+    rename_opened_by_press: bool,
     page_focus_wait: Option<Task<()>>,
     page_focus_consent: Option<Option<ardia_telemetry::consent::Consent>>,
     page_focus_attach_asked: bool,
@@ -321,6 +322,7 @@ impl BrowserWindowView {
             pager: ProfilePager::default(),
             focus_tab: None,
             pending_page_focus: None,
+            rename_opened_by_press: false,
             page_focus_wait: None,
             page_focus_consent: None,
             page_focus_attach_asked: false,
@@ -1192,6 +1194,36 @@ impl BrowserWindowView {
             self.dispatch(Action::ActivateTab { tab }, window, cx);
         } else {
             self.on_store(Topics::ALL, window, cx);
+            self.return_focus_to_page(window, cx);
+        }
+    }
+
+    fn keep_focus_on_chrome_press(
+        &mut self,
+        _: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if std::mem::take(&mut self.rename_opened_by_press) {
+            window.prevent_default();
+            return;
+        }
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        if focused == self.focus || self.rename_input.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if self.natives.holds_focus(window, cx) {
+            ardia_telemetry::counts::count("page_focus_kept_on_chrome_press");
+        }
+        window.prevent_default();
+    }
+
+    fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.is_focused(window) && !self.panel.is_open() {
+            ardia_telemetry::counts::count("page_focus_returns_to_page");
+            self.refocus_page(window, cx);
         }
     }
 
@@ -1839,6 +1871,8 @@ impl BrowserWindowView {
             input.set_text(current, true, cx);
         });
         crate::primitives::text_input::focus_input(&self.rename_input, window, cx);
+        self.rename_opened_by_press = true;
+        cx.on_next_frame(window, |this, _, _| this.rename_opened_by_press = false);
         self.ui.rename = Some(target);
         cx.notify();
     }
@@ -2153,6 +2187,10 @@ impl BrowserWindowView {
             .filter(|_| DISMISSING_BY_KEY.with(std::cell::Cell::get))
         {
             self.split_empty_escape(&tab, window.last_key_down_held(), cx);
+            return;
+        }
+        if DISMISSING_BY_KEY.with(std::cell::Cell::get) {
+            self.return_focus_to_page(window, cx);
         }
     }
 
@@ -3533,6 +3571,7 @@ impl BrowserWindowView {
                 "ArdiaWindow BrowserWindow"
             })
             .track_focus(&self.focus)
+            .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .size_full()
             .relative()
             .overflow_hidden()

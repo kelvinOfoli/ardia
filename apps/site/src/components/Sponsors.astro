@@ -1,18 +1,27 @@
 ---
 import GreptileMark from "../assets/sponsors/greptile.svg";
 import BlacksmithWordmark from "../assets/sponsors/blacksmith.svg";
+import Donate from "./Donate.astro";
 import { COMPANY_SPONSORS } from "../data/sponsors";
-import { CONTRIBUTORS } from "../data/contributors";
-import { HEART_PATH } from "../data/icons";
 import { SPONSORS_PATH } from "../data/donors";
 import { base } from "../data/site";
 
-const followsContributors = CONTRIBUTORS.length > 0;
+interface Props {
+  page?: boolean;
+}
+const { page = false } = Astro.props;
+const Title = page ? "h1" : "h2";
 ---
 
 <section
-  class:list={["sponsors paint dark", { edge: !followsContributors, "after-contributors": followsContributors }]}
-  data-paint="latenight"
+  class:list={[
+    "sponsors paint dark",
+    {
+      "edge edge-b": !page,
+      "sponsors-page": page,
+    },
+  ]}
+  data-paint={page ? "night" : "latenight"}
   id="sponsors"
   aria-labelledby="sponsors-title"
   data-shot="sponsors"
@@ -21,51 +30,79 @@ const followsContributors = CONTRIBUTORS.length > 0;
   <div class="wrap">
     <div class="body">
       <header class="sponsors-head">
-        <p class="label kicker">Sponsors</p>
-        <h2 class="poster" id="sponsors-title" data-reveal>
-          Paid for by <br />a few more.
-        </h2>
+        <p class="label kicker">{page ? "Support Ardia" : "Sponsors"}</p>
+        <Title class:list={["poster", { "page-title": page }]} id="sponsors-title" data-reveal={page ? undefined : ""}>
+          {
+            page ? (
+              <>
+                <span class="visually-hidden">Donate to Ardia: </span>Chip in for <br />the paint.
+              </>
+            ) : (
+              <>
+                Paid for by <br />a few more.
+              </>
+            )
+          }
+        </Title>
+        {
+          page && (
+            <p class="lede">
+              Ardia is free, open source under GPL-3.0, with no ads, no accounts and no built-in AI. Your support keeps
+              development independent and shipping every week.
+            </p>
+          )
+        }
+        <p class="thanks" data-donate-thanks hidden role="status"></p>
       </header>
 
-      <ul class="companies" role="list" data-reveal style="--i: 1">
-        {
-          COMPANY_SPONSORS.map((sponsor) => (
-            <li>
-              <a
-                class:list={["company", sponsor.key]}
-                href={sponsor.href}
-                rel="noopener"
-                data-track="sponsor_clicked"
-                data-track-sponsor={sponsor.key}
-                data-track-location="sponsors"
-              >
-                <span class="mark">
-                  {sponsor.key === "greptile" ? (
-                    <>
-                      <GreptileMark class="greptile-mark" aria-hidden="true" />
-                      <span class="greptile-name">{sponsor.name}</span>
-                    </>
-                  ) : (
-                    <BlacksmithWordmark class="blacksmith-wordmark" role="img" aria-label={sponsor.name} />
-                  )}
-                </span>
-                <span class="does">{sponsor.does}</span>
-              </a>
-            </li>
-          ))
-        }
-      </ul>
+      <div class="support-grid">
+        <div class="support-donate" data-reveal={page ? undefined : ""} style={page ? undefined : "--i: 1"}>
+          <Donate
+            id="donate"
+            location={page ? "donate_page" : "sponsors"}
+            bare
+            labelledBy={page ? "sponsors-title" : undefined}
+          >
+            <p slot="note">Give monthly and add a name at checkout. It shows up in the sponsor list within minutes.</p>
+          </Donate>
+        </div>
 
-      <div class="donors" data-reveal style="--i: 2">
-        <p class="label">Monthly sponsors</p>
-        <ul class="names" role="list" aria-label="Monthly sponsors" data-private data-ac-no-capture data-donor-list hidden></ul>
-        <p class="empty" data-donor-empty>This spot is saving a seat for your name.</p>
-        <div class="become">
-          <button class="btn sun-btn" type="button" popovertarget="donate-pop" data-become-sponsor data-track="donate_clicked" data-track-location="sponsors">
-            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d={HEART_PATH} /></svg>
-            Become a sponsor
-          </button>
-          <p class="fine">Give monthly and add a name at checkout. It shows up here within minutes.</p>
+        <div class="support-roster" data-reveal={page ? undefined : ""} style={page ? undefined : "--i: 2"}>
+          {page && <h2 class="poster roster-heading">Paid for by a few more.</h2>}
+          <ul class="companies" role="list">
+            {
+              COMPANY_SPONSORS.map((sponsor) => (
+                <li>
+                  <a
+                    class:list={["company", sponsor.key]}
+                    href={sponsor.href}
+                    rel="noopener"
+                    data-track="sponsor_clicked"
+                    data-track-sponsor={sponsor.key}
+                    data-track-location={page ? "donate_page" : "sponsors"}
+                  >
+                    <span class="mark">
+                      {sponsor.key === "greptile" ? (
+                        <>
+                          <GreptileMark class="greptile-mark" aria-hidden="true" />
+                          <span class="greptile-name">{sponsor.name}</span>
+                        </>
+                      ) : (
+                        <BlacksmithWordmark class="blacksmith-wordmark" role="img" aria-label={sponsor.name} />
+                      )}
+                    </span>
+                    <span class="does">{sponsor.does}</span>
+                  </a>
+                </li>
+              ))
+            }
+          </ul>
+
+          <div class="donors">
+            <p class="label">Monthly sponsors</p>
+            <ul class="names" role="list" aria-label="Monthly sponsors" data-private data-ac-no-capture data-donor-list hidden></ul>
+            <p class="empty" data-donor-empty>This spot is saving a seat for your name.</p>
+          </div>
         </div>
       </div>
     </div>
@@ -74,7 +111,6 @@ const followsContributors = CONTRIBUTORS.length > 0;
 
 <script>
   import { mountLiveDonors } from "../scripts/sponsors";
-  import { DONATE_POP_PICKER } from "../data/donate";
 
   const section = document.getElementById("sponsors");
   const list = section?.querySelector<HTMLUListElement>("[data-donor-list]");
@@ -82,40 +118,79 @@ const followsContributors = CONTRIBUTORS.length > 0;
   if (section && list && empty && section.dataset.sponsorsUrl) {
     void mountLiveDonors({ page: window, list, empty, url: section.dataset.sponsorsUrl, doc: document });
   }
-  section?.querySelector("[data-become-sponsor]")?.addEventListener("click", () => {
-    const monthly = document.querySelector<HTMLInputElement>(`#${DONATE_POP_PICKER} input[value="monthly"]`);
-    if (monthly) monthly.checked = true;
-  });
+  const donated = new URLSearchParams(location.search).get("donated");
+  const thanks = section?.querySelector<HTMLElement>("[data-donate-thanks]");
+  if (donated && thanks) {
+    thanks.textContent =
+      donated === "monthly"
+        ? "Thank you for becoming a monthly sponsor. If you added a name at checkout, it shows up in the list within minutes."
+        : "Thank you for chipping in. Stripe sent your receipt by email.";
+    thanks.hidden = false;
+  }
 </script>
 
 <style>
   .sponsors {
-    padding: clamp(72px, 4rem + 5vw, 160px) 0 clamp(88px, 5rem + 5vw, 180px);
+    padding: clamp(72px, 4rem + 5vw, 160px) 0 clamp(64px, 4.5vw, 108px);
   }
-  .sponsors.after-contributors {
-    --bg: #1d2b4c;
-    --wash: linear-gradient(#1d2b4c, #1d2b4c);
-    margin-top: -1px;
-    padding-top: 0;
-  }
-  .after-contributors .body {
-    padding-top: clamp(48px, 5vw, 80px);
-    border-top: 1px solid var(--night-rule);
+  .sponsors.sponsors-page {
+    padding-top: clamp(40px, 5vw, 88px);
+    padding-bottom: clamp(56px, 5vw, 96px);
   }
   .sponsors-head {
-    max-width: 40em;
+    max-width: 44em;
   }
   h2 {
     font-size: var(--t-h2);
   }
+  .page-title {
+    font-size: var(--t-mega);
+    margin-left: -0.04em;
+  }
+  .lede {
+    margin-top: clamp(20px, 2.4vw, 30px);
+    max-width: 32em;
+    font-size: var(--t-lede);
+    color: var(--ink-2);
+  }
+  .thanks {
+    margin-top: 22px;
+    max-width: 38em;
+    padding: 14px 18px;
+    border-radius: 14px;
+    background: rgb(251 185 39 / 0.14);
+    box-shadow: inset 0 0 0 1.5px rgb(251 185 39 / 0.48);
+    color: var(--ink);
+    font-size: var(--t-small);
+  }
+  .thanks[hidden] {
+    display: none;
+  }
+  .support-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    column-gap: clamp(28px, 4vw, 64px);
+    row-gap: clamp(44px, 5vw, 64px);
+    margin-top: clamp(40px, 4.5vw, 64px);
+    align-items: start;
+  }
+  .support-donate {
+    grid-column: 1 / span 6;
+  }
+  .support-roster {
+    grid-column: 7 / -1;
+  }
+  .roster-heading {
+    font-size: var(--t-h3);
+    margin-bottom: 24px;
+  }
   .companies {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
     gap: 14px;
-    margin: clamp(40px, 4.5vw, 64px) 0 0;
+    margin: 0;
     padding: 0;
     list-style: none;
-    max-width: 760px;
   }
   .company {
     display: flex;
@@ -175,8 +250,7 @@ const followsContributors = CONTRIBUTORS.length > 0;
     color: var(--ink);
   }
   .donors {
-    margin-top: clamp(48px, 5vw, 72px);
-    max-width: 760px;
+    margin-top: clamp(32px, 3.5vw, 44px);
   }
   .donors > .label {
     color: var(--ink-2);
@@ -229,24 +303,11 @@ const followsContributors = CONTRIBUTORS.length > 0;
     line-height: 1.1;
     color: var(--ink-3);
   }
-  .become {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px 24px;
-    margin-top: clamp(28px, 3vw, 40px);
-  }
-  .become .btn {
-    border: 0;
-    cursor: pointer;
-  }
-  .become .btn svg {
-    fill: #b4532a;
-  }
-  .fine {
-    max-width: 30em;
-    font-size: var(--t-small);
-    color: var(--ink-3);
+  @media (max-width: 960px) {
+    .support-donate,
+    .support-roster {
+      grid-column: 1 / -1;
+    }
   }
   @media (max-width: 600px) {
     .company {
@@ -261,10 +322,6 @@ const followsContributors = CONTRIBUTORS.length > 0;
     }
     .company :global(.blacksmith-wordmark) {
       height: 17px;
-    }
-    .become .btn {
-      width: 100%;
-      justify-content: center;
     }
   }
 </style>

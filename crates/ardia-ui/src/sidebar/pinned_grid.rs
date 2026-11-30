@@ -376,7 +376,14 @@ fn tile(
                                 side,
                                 crate::primitives::cap_letter::RETINA_PIXELS_PER_POINT,
                             )))
-                            .child(render_favicon(&favicon, side, c.p)),
+                            .child(
+                                selection
+                                    .filter(|look| look.white_glyph && tab.custom_icon.is_none())
+                                    .and_then(|_| {
+                                        crate::primitives::favicon::white_glyph(&favicon, side)
+                                    })
+                                    .unwrap_or_else(|| render_favicon(&favicon, side, c.p)),
+                            ),
                     )
                     .children(
                         row_look::marked_engine(c, tab, side)
@@ -954,6 +961,7 @@ pub fn pinned_grid(c: &Chrome, tiles: &[Arc<Tab>], inner_width: f32, floor: f32)
         emit: c.emit.clone(),
         sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
         cells: cells.len(),
+        home,
         inner: inner_width,
         balanced,
         heads: std::rc::Rc::new(heads),

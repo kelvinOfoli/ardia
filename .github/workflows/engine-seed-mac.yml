@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   TREE_ROOT_MAC: /Users/runner/cb
@@ -47,50 +48,19 @@ jobs:
         run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"
-      - id: index
-        if: ${{ !inputs.first }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ env.MAC_INDEX }}
-          key: ${{ steps.prefix.outputs.prefix }}-seed-index-none
-          restore-keys: ${{ steps.prefix.outputs.prefix }}-seed-index-${{ inputs.from != 'any' && format('{0}-', inputs.from) || '' }}
-      - id: keys
+      - id: restore
         if: ${{ !inputs.first }}
         env:
-          MATCHED: ${{ steps.index.outputs.cache-matched-key }}
+          GH_TOKEN: ${{ github.token }}
           PREFIX: ${{ steps.prefix.outputs.prefix }}
+          FROM: ${{ inputs.from != 'any' && inputs.from || '' }}
         run: |
-          [ -n "$MATCHED" ] || { echo "::error::the previous seed chunk saved no tree"; exit 1; }
+          found=$(python3 -I scripts/engine/ci/artifact_store.py fetch-index --prefix "$PREFIX" --kind seed-index --dest "$MAC_INDEX" --run "$FROM")
+          echo "$found"
+          echo "$found" | grep -qx 'found=true' || { echo "::error::no saved Mac seed for $PREFIX"; exit 1; }
           mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
           python3 -I scripts/engine/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json" --prefix "$PREFIX"
-          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
-      - if: steps.keys.outputs.base1 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.keys.outputs.base1 }}", fail-on-cache-miss: true }
-      - if: steps.keys.outputs.base2 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.keys.outputs.base2 }}", fail-on-cache-miss: true }
-      - if: steps.keys.outputs.base3 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.keys.outputs.base3 }}", fail-on-cache-miss: true }
-      - if: steps.keys.outputs.base4 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.keys.outputs.base4 }}", fail-on-cache-miss: true }
-      - if: steps.keys.outputs.base5 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.keys.outputs.base5 }}", fail-on-cache-miss: true }
-      - if: steps.keys.outputs.base6 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.keys.outputs.base6 }}", fail-on-cache-miss: true }
-      - if: ${{ !inputs.first }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.keys.outputs.overlay }}", fail-on-cache-miss: true }
-      - if: ${{ !inputs.first }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.keys.outputs.out }}", fail-on-cache-miss: true }
-      - if: ${{ !inputs.first }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.keys.outputs.listing }}", fail-on-cache-miss: true }
+          python3 -I scripts/engine/ci/artifact_store.py fetch-parts --index "$MAC_PARTS/index.json" --parts "$MAC_PARTS"
       - if: ${{ !inputs.first }}
         run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
       - if: inputs.first
@@ -113,65 +83,38 @@ jobs:
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
       - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base1 != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.pack.outputs.base1 }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.base1 }}", path: "${{ env.MAC_PARTS }}/base-1", retention-days: 90, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base2 != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.pack.outputs.base2 }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.base2 }}", path: "${{ env.MAC_PARTS }}/base-2", retention-days: 90, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base3 != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.pack.outputs.base3 }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.base3 }}", path: "${{ env.MAC_PARTS }}/base-3", retention-days: 90, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base4 != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.pack.outputs.base4 }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.base4 }}", path: "${{ env.MAC_PARTS }}/base-4", retention-days: 90, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base5 != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.pack.outputs.base5 }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.base5 }}", path: "${{ env.MAC_PARTS }}/base-5", retention-days: 90, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base6 != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.pack.outputs.base6 }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.base6 }}", path: "${{ env.MAC_PARTS }}/base-6", retention-days: 90, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.pack.outputs.overlay }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.overlay }}", path: "${{ env.MAC_PARTS }}/overlay", retention-days: 30, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.pack.outputs.out }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.out }}", path: "${{ env.MAC_PARTS }}/out", retention-days: 30, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.pack.outputs.listing }}" }
-      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base1 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.pack.outputs.base1 }}", lookup-only: true, fail-on-cache-miss: true }
-      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base2 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.pack.outputs.base2 }}", lookup-only: true, fail-on-cache-miss: true }
-      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base3 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.pack.outputs.base3 }}", lookup-only: true, fail-on-cache-miss: true }
-      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base4 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.pack.outputs.base4 }}", lookup-only: true, fail-on-cache-miss: true }
-      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base5 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.pack.outputs.base5 }}", lookup-only: true, fail-on-cache-miss: true }
-      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base6 != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.pack.outputs.base6 }}", lookup-only: true, fail-on-cache-miss: true }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.pack.outputs.listing }}", path: "${{ env.MAC_PARTS }}/listing", retention-days: 30, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.pack.outputs.overlay }}", lookup-only: true, fail-on-cache-miss: true }
-      - if: steps.pack.outcome == 'success'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.pack.outputs.out }}", lookup-only: true, fail-on-cache-miss: true }
-      - if: steps.pack.outcome == 'success'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.pack.outputs.listing }}", lookup-only: true, fail-on-cache-miss: true }
-      - if: steps.pack.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}", path: "${{ env.MAC_INDEX }}", retention-days: 30, if-no-files-found: error }
       - if: steps.pack.outcome == 'success' && steps.build.outputs.result == 'built'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}", path: "${{ env.MAC_INDEX }}", retention-days: 30, if-no-files-found: error }
       - name: The chunk's verdict
         if: always()
         env:

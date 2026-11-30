@@ -165,9 +165,33 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  desktop-ui:
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the desktop UI for Windows
+        run: pnpm -C apps/desktop build:win
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-ui-win
+          path: apps/desktop/dist/win
+          if-no-files-found: error
+          retention-days: 3
+
   webui:
-    needs: [gate, identity]
-    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    needs: [gate, identity, desktop-ui]
+    if: ${{ !cancelled() && needs.identity.result == 'success' && needs.desktop-ui.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -203,28 +227,11 @@ jobs:
         if: env.SLUG == 'x64'
         shell: pwsh
         run: scripts/windows/update-verify.test.ps1
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - name: The desktop UI for Windows, built once on Linux
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          node-version: 24
-          cache: pnpm
-      - name: Install the packages, again after a failure that may be the network or a locked file
-        shell: pwsh
-        run: |
-          $attempts = 3
-          foreach ($attempt in 1..$attempts) {
-            pnpm install --frozen-lockfile
-            if ($LASTEXITCODE -eq 0) { exit 0 }
-            if ($attempt -lt $attempts) {
-              $wait = 15 * $attempt
-              Write-Host "::warning::pnpm install failed with exit code $LASTEXITCODE on attempt $attempt of $attempts; trying again in $wait s"
-              Start-Sleep -Seconds $wait
-            }
-          }
-          Write-Host "::error::pnpm install failed $attempts times"
-          exit 1
-      - name: Build the desktop UI for Windows
-        run: pnpm -C apps/desktop build:win
+          name: desktop-ui-win
+          path: apps/desktop/dist/win
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -334,8 +341,8 @@ jobs:
           retention-days: 14
 
   webui-arm64:
-    needs: [gate, identity]
-    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    needs: [gate, identity, desktop-ui]
+    if: ${{ !cancelled() && needs.identity.result == 'success' && needs.desktop-ui.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: windows-11-arm
     timeout-minutes: 60
     permissions:

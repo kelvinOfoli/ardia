@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO = fileURLToPath(new URL("../../", import.meta.url));
+const WORKFLOWS = join(REPO, ".github/workflows");
+const ENGINE = ["engine-ci.yml", "engine-seed.yml", "engine-seed-mac.yml", "engine-seed-tree.yml", "engine-store.yml"];
+
+function read(name) {
+  return readFileSync(join(WORKFLOWS, name), "utf8").replace(/\r\n/g, "\n");
+}
+
+function jobs(text) {
+  const body = text.slice(text.indexOf("\njobs:\n") + 7);
+  const out = new Map();
+  let current = null;
+  for (const line of body.split("\n")) {
+    const header = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (header) {
+      current = header[1];
+      out.set(current, []);
+    } else if (current) {
+      out.get(current).push(line);
+    }
+  }
+  return new Map([...out].map(([name, lines]) => [name, lines.join("\n")]));
+}
+
+function jobIf(job) {
+  const lines = job.split("\n");
+  const start = lines.findIndex((line) => /^    if: /.test(line));
+  if (start < 0) return "";
+  const parts = [lines[start].replace(/^    if: /, "")];
+  for (const line of lines.slice(start + 1)) {
+    if (!/^      /.test(line)) break;
+    parts.push(line.trim());
+  }
+  return parts.join(" ");
+}
+
+function triggeredByPullRequests(text) {
+  const on = text.slice(text.indexOf("\non:"), text.indexOf("\njobs:"));
+  return /\n  pull_request(_target)?:/.test(on) || /\n  pull_request(_target)?\s*$/m.test(on);
+}
+
+function conjuncts(condition) {
+  const text = condition.replace(/^\$\{\{\s*/, "").replace(/\s*\}\}\s*$/, "").trim();
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")") depth--;
+    else if (depth === 0 && text.startsWith("&&", i)) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 2;
+    }
+  }
+  parts.push(text.slice(start).trim());
+  return parts;
+}
+
+function trustedOnly(condition) {
+  return conjuncts(condition).some((part) => part === "github.ref == 'refs/heads/main'" || part === "github.event_name != 'pull_request'");
+}
+
+function permissionsBlock(text, indent) {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line === `${indent}permissions:` || line.startsWith(`${indent}permissions: `));
+  if (start < 0) return null;
+  if (lines[start].trim() !== "permissions:") return lines[start];
+  const block = [lines[start]];
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() === "") continue;
+    if (!line.startsWith(`${indent}  `)) break;
+    block.push(line);
+  }
+  return block.join("\n");
+}
+
+function effectivePermissions(text, job) {
+  return permissionsBlock(job, "    ") ?? permissionsBlock(text.slice(0, text.indexOf("\njobs:")), "") ?? "permissions: write-all";
+}
+
+const WRITE_CREDENTIALS = [
+  [/\$\{\{\s*secrets\./, "a secret"],
+  [/^\s+environment:/m, "a deployment environment"],
+  [/commit: (?!"false")/, "a sticky disk it can commit"],
+  [/uses: actions\/cache\/save@/, "a cache save outside its own namespace"],
+  [/name: "\$\{\{ steps\.(pack|prefix)\.outputs/, "a Mac tree artifact"],
+];
+
+test("no engine workflow runs on pull_request_target", () => {
+  for (const name of readdirSync(WORKFLOWS).filter((n) => n.endsWith(".yml"))) {
+    if (!name.startsWith("engine")) continue;
+    assert.doesNotMatch(read(name), /pull_request_target/, `${name} uses pull_request_target`);
+  }
+});
+
+test("a job that can run for a pull request holds no write credential for anything main or a release reads", () => {
+  let checked = 0;
+  for (const name of ENGINE) {
+    const text = read(name);
+    if (!triggeredByPullRequests(text)) continue;
+    for (const [job, body] of jobs(text)) {
+      if (trustedOnly(jobIf(body))) continue;
+      checked++;
+      assert.doesNotMatch(effectivePermissions(text, body), /:\s*["']?write(-all)?["']?\s*$/m, `${name} ${job} can run for a pull request with a write permission`);
+      for (const [pattern, what] of WRITE_CREDENTIALS) {
+        if (pattern.source.startsWith("uses: actions\\/cache\\/save") && /key: engine-overlay-\$\{\{ env\.BRANCH_KEY \}\}/.test(body)) {
+          const saves = body.match(/uses: actions\/cache\/save@[^\n]*\n(?:\s+with:\n)?(?:\s+[a-z-]+: [^\n]*\n)+/g) || [];
+          for (const save of saves) {
+            assert.match(save, /key: engine-overlay-\$\{\{ env\.BRANCH_KEY \}\}/, `${name} ${job} saves a cache outside its branch's overlay`);
+          }
+          continue;
+        }
+        assert.doesNotMatch(body, pattern, `${name} ${job} can run for a pull request and holds ${what}`);
+      }
+    }
+  }
+  assert.ok(checked >= 3, "the scan finds Engine CI's pull request jobs");
+});
+
+test("the trusted half of a workflow_run checks out only the default branch", () => {
+  const text = read("engine-store.yml");
+  assert.match(text, /workflow_run:/);
+  const checkouts = text.split(/\n      - /).filter((step) => /uses: actions\/checkout@/.test(step));
+  assert.ok(checkouts.length > 0, "the scan finds Engine store's checkout");
+  for (const step of checkouts) {
+    const refs = [...step.matchAll(/^\s+ref: (.+)$/gm)].map((m) => m[1].trim());
+    assert.deepEqual(refs, ["${{ github.event.repository.default_branch }}"], `a checkout in engine-store.yml takes ${refs.join(", ") || "the triggering commit"}`);
+  }
+});
+
+test("the Mac tree is fetched only from trusted runs", () => {
+  const store = readFileSync(join(REPO, "scripts/engine/ci/artifact_store.py"), "utf8");
+  assert.match(store, /TRUSTED_EVENTS = \{"push", "workflow_dispatch", "schedule"\}/);
+  assert.match(store, /head == \(run\.get\("repository"\) or \{\}\)\.get\("id"\)/);
+});

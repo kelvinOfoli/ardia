@@ -1,0 +1,133 @@
+---
+import { base, homeUrl, pagePath } from "../data/site";
+import Base from "../layouts/Base.astro";
+import Header from "../components/Header.astro";
+import Sponsors from "../components/Sponsors.astro";
+import Footer from "../components/Footer.astro";
+import { DISCORD, REPO } from "../data/release";
+import { aboutArdiaPage, breadcrumbs } from "../data/jsonLd";
+
+const home = homeUrl(Astro.site);
+const url = new URL("donate/", home).href;
+const title = "Donate to Ardia · support a free, open-source browser";
+const description =
+  "Chip in once or monthly to keep Ardia free, open source under GPL-3.0, and independent. Meet the companies and monthly sponsors funding the project.";
+const jsonLd = [aboutArdiaPage({ home, url, title, description }), breadcrumbs(home, ["Donate", url])];
+---
+
+<Base title={title} description={description} jsonLd={jsonLd}>
+  <Header home={`${base}/`} current="donate" />
+  <main id="main">
+    <Sponsors page />
+
+    <section class="details paint edge edge-b dark" data-paint="latenight" aria-labelledby="details-title">
+      <div class="wrap details-grid">
+        <header class="details-head">
+          <p class="label kicker">The details</p>
+          <h2 class="poster" id="details-title" data-reveal>No strings <br />attached.</h2>
+          <p class="sub">Every dollar goes to keeping Ardia free, fast and independent.</p>
+        </header>
+        <dl class="facts">
+          <div class="fact">
+            <dt>Where it goes</dt>
+            <dd>
+              Subscriptions and coffee for the maintainers, keeping Ardia independent and shipping.
+            </dd>
+          </div>
+          <div class="fact">
+            <dt>Sponsor listing</dt>
+            <dd>
+              Add a name or company at monthly checkout to show up in the sponsor list within minutes, or leave it blank to stay
+              anonymous.
+            </dd>
+          </div>
+          <div class="fact">
+            <dt>Receipts and cancelling</dt>
+            <dd>
+              Stripe handles checkout and emails your receipt. Cancel or change a monthly gift any time from the link in that
+              email, with no account required.
+            </dd>
+          </div>
+          <div class="fact">
+            <dt>Company sponsorships</dt>
+            <dd>
+              Send me a DM on{" "}
+              <a class="link" href="https://x.com/barre_of_lube" rel="noopener">X @barre_of_lube</a>{" "}
+              or on{" "}
+              <a class="link" href={DISCORD} rel="noopener" data-track="discord_clicked" data-track-location="donate_page">Discord</a>.
+            </dd>
+          </div>
+          <div class="fact">
+            <dt>Other ways to help</dt>
+            <dd>
+              Code, bug reports and telling a friend all count. Browse{" "}
+              <a class="link" href={`${REPO}/issues`} rel="noopener" data-track="github_clicked" data-track-link="issues" data-track-location="donate_page">open issues on GitHub</a>,{" "}
+              <a class="link" href={pagePath("try")}>try the live demo</a> or check the{" "}
+              <a class="link" href={pagePath("benchmarks")}>benchmarks</a>.
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+  </main>
+  <Footer />
+</Base>
+
+<style>
+  .details {
+    padding: clamp(64px, 5vw, 112px) 0 clamp(88px, 5rem + 5vw, 160px);
+  }
+  .details-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    column-gap: var(--gutter);
+    row-gap: 40px;
+  }
+  .details-head {
+    grid-column: 1 / span 5;
+    align-self: start;
+    position: sticky;
+    top: 100px;
+  }
+  .details-head h2 {
+    font-size: clamp(2.6rem, 1.2rem + 4vw, 5.2rem);
+  }
+  .sub {
+    margin-top: 20px;
+    max-width: 22em;
+    font-size: var(--t-lede);
+    color: var(--ink-2);
+  }
+  .facts {
+    grid-column: 7 / -1;
+    margin: 0;
+    border-top: 2px solid var(--ink);
+  }
+  .fact {
+    padding: 22px 0 24px;
+    border-bottom: 1px solid var(--night-rule);
+  }
+  dt {
+    font-family: var(--mono);
+    font-size: var(--t-label);
+    font-stretch: 87.5%;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  dd {
+    margin: 8px 0 0;
+    color: var(--ink);
+  }
+  @media (max-width: 960px) {
+    .details-head,
+    .facts {
+      grid-column: 1 / -1;
+      position: static;
+    }
+  }
+</style>
+
+<script>
+  import "../scripts/motion";
+</script>

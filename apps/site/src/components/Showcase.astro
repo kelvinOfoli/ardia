@@ -41,7 +41,7 @@ const demoSrc = `${base}/demo/?embed${fullPage ? "&warm" : ""}`;
       </Plate>
       <div class="demo-controls" data-demo-controls hidden>
         <div class="demo-actions">
-          <button type="button" class="btn demo-customize" data-demo-customize data-track="demo_customize">
+          <button type="button" class="btn demo-customize" data-demo-customize data-liquid-glass="light" data-track="demo_customize">
             <span data-demo-customize-label>Customize it</span>
           </button>
           <span class="demo-code" data-demo-code hidden>
@@ -231,6 +231,10 @@ const demoSrc = `${base}/demo/?embed${fullPage ? "&warm" : ""}`;
     padding: 0 22px;
     cursor: pointer;
     border: 0;
+  }
+  .demo-customize[data-lg-ready] {
+    --btn-bg: transparent;
+    box-shadow: 0 8px 22px rgb(22 19 15 / 0.14);
   }
   .demo-customize:disabled {
     opacity: 0.5;

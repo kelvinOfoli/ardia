@@ -168,7 +168,12 @@ pub fn install_dialog(c: &Chrome, install: &ExtensionInstallView) -> AnyElement 
                         .text_size(px(TypeSize::Body.points()))
                         .text_color(p.text_secondary)
                         .child("•")
-                        .child(div().flex_1().child(SharedString::from(warning.clone())))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(SharedString::from(warning.clone())),
+                        )
                 }))
                 .into_any_element(),
         );
@@ -248,6 +253,7 @@ pub fn pin_dialog(c: &Chrome, list: &ExtensionList) -> AnyElement {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .truncate()
                                 .text_size(px(TypeSize::Body.points()))
                                 .child(SharedString::from(item.name.clone())),

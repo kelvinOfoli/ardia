@@ -68,6 +68,19 @@ For each fix:
      as "Site: Linux download <version>" and push (another deploy).
    - Report in two lines: the version, the fix, the smoke result.
 
+**Batches, cut lines and freezes.**
+- When the owner sets a cut line for a nightly, estimate every running task on a waterfall, ship whatever is finished
+  by the line, and pull in anything that finishes earlier.
+- In the last fix rounds before a cut, only data-loss, security or crash findings block. The rest go into one linked
+  follow-up issue, each with why it doesn't block. A frozen release branch takes only blocker and red-CI fixes; new
+  work goes on a side branch that merges after the release.
+- When the owner wants to try a fix before the cut, put the candidate on `mbp1` on a fresh copy of their real profile
+  (cookies included, its own bundle id; never the live profile) (Mac first),
+  say which build it is, and cut only after their go.
+- Never cancel, re-run or dispatch over a live Release run, and never push to its branch or tags while it runs.
+- Never run Sparkle's `generate_keys`, `sign_update` or `generate_appcast` locally without `--ed-key-file` pointing at
+  a throwaway key: without it they use, or create, the signing key in the login keychain.
+
 **The GPUI app as the nightly** (`docs/releasing.md` › The GPUI app as the nightly): the same loop, dispatched with
 `-f mac_app=gpui` (and `-f gpui_ref=<the port's full commit SHA, its checks green>` while `crates/ardia-app` isn't on
 the release commit; the same SHA for the dry run and the release). CI builds the port as `com.ardia.browser`, refuses

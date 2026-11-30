@@ -30,7 +30,7 @@ pub fn profile_item_menu(
         .map(|color| {
             MenuItem::new(format!("profile-color:{}", color.key()), color.spec().name)
                 .swatch(Some(hsla(color.spec().swatch)))
-                .checked(color == current && found.theme.is_none())
+                .checked(color == current)
                 .msg(Msg::Store(Action::UpdateProfile {
                     profile: profile.clone(),
                     patch: ProfilePatch {
@@ -102,7 +102,17 @@ mod tests {
             Some(MenuEntry::Item(item)) if item.checked
         ));
         profile.icon = Some("🏠".into());
+        profile.theme = Some(Arc::new(ardia_theme::ProfileTheme::starting(
+            ProfileColor::Blue.spec().swatch,
+        )));
         Arc::make_mut(&mut state.profiles).insert(id.clone(), Arc::new(profile));
+        assert!(
+            matches!(
+                find(&profile_item_menu(&state, &id, None), &["Color", "Blue"]),
+                Some(MenuEntry::Item(item)) if item.checked
+            ),
+            "a profile with its own look still checks its colour, as the old menu did"
+        );
         assert_eq!(
             titles(&profile_item_menu(&state, &id, None))[1],
             "Change Icon…"

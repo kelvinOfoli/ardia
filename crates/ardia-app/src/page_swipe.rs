@@ -147,9 +147,15 @@ impl AppCoordinator {
         else {
             return false;
         };
-        engine
+        let taken = engine
             .page_view(view, PageViewQuery::TakeSwipes)
-            .unwrap_or(false)
+            .unwrap_or(false);
+        ardia_telemetry::counts::count(if taken {
+            "page_swipe_takes"
+        } else {
+            "page_swipe_takes_refused"
+        });
+        taken
     }
 
     pub(crate) fn page_tab_of(&self, candidates: &[u64]) -> Option<(u64, TabId)> {

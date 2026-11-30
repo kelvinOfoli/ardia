@@ -166,24 +166,35 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
             </li>
           ))}
           <li class="colophon" data-bench-land>
-            <p class="label colophon-title">The small print</p>
-            <p>
-              {bench.dated ? `${bench.machine}. ${bench.dated}.` : `${bench.machine}, ${bench.date}. ${bench.versions}.`}{bench.elsewhere && ` ${bench.elsewhere}.`}
-            </p>
-            <p>Every figure is a median, so one lucky run doesn’t count.</p>
-            <a
-              class="link label"
-              href={BENCH_METHOD}
-              rel="noopener"
-              data-track="github_clicked"
-              data-track-link="bench_method"
-              data-track-location="bench">How we measure</a
-            >
-            {!page && (
-              <a class="link label" href={`${base}/benchmarks/`}>
-                The benchmarks page
-              </a>
-            )}
+            <details class="colophon-fold">
+              <summary class="label colophon-title">
+                <span>The small print</span>
+                <svg class="chev" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                  <path d="M2.5 4.25 6 7.75l3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </summary>
+              <div class="colophon-body">
+                <p>
+                  {bench.dated ? `${bench.machine}. ${bench.dated}.` : `${bench.machine}, ${bench.date}. ${bench.versions}.`}{bench.elsewhere && ` ${bench.elsewhere}.`}
+                </p>
+                <p>Every figure is a median, so one lucky run doesn’t count.</p>
+                <div class="colophon-links">
+                  <a
+                    class="link label"
+                    href={BENCH_METHOD}
+                    rel="noopener"
+                    data-track="github_clicked"
+                    data-track-link="bench_method"
+                    data-track-location="bench">How we measure</a
+                  >
+                  {!page && (
+                    <a class="link label" href={`${base}/benchmarks/`}>
+                      The benchmarks page
+                    </a>
+                  )}
+                </div>
+              </div>
+            </details>
           </li>
         </ul>
       </div>
@@ -541,29 +552,59 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
   }
 
   .colophon {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: clamp(14px, 1.4vw, 20px) 2px;
+    grid-column: 1 / -1;
     border-top: 1.5px solid var(--ink);
-    font-size: 0.8rem;
+    border-bottom: 1px solid var(--rule);
+    font-size: 0.84rem;
     line-height: 1.45;
     color: var(--ink-2);
   }
   .colophon-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 44px;
+    padding: 8px 2px;
     color: var(--ink);
+    list-style: none;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .colophon-title::-webkit-details-marker {
+    display: none;
+  }
+  .colophon-title .chev {
+    flex: none;
+    transition: transform 160ms var(--ease-out);
+  }
+  .colophon-fold[open] .colophon-title .chev {
+    transform: rotate(180deg);
+  }
+  .colophon-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 2px 16px;
+    max-width: 60em;
+  }
+  .colophon-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    margin-top: 4px;
   }
   .colophon .link {
-    margin-top: auto;
-    align-self: flex-start;
     color: var(--ink);
     font-weight: 600;
   }
-  .colophon .link + .link {
-    margin-top: 0;
-  }
   .colophon .link::after {
     content: " →";
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .colophon-title .chev {
+      transition: none;
+    }
   }
 
   @media (prefers-reduced-motion: no-preference) {

@@ -283,3 +283,63 @@ fn the_tab_strip_cards_show_only_with_tabs_across_the_top(cx: &mut TestAppContex
     go(cx);
     assert!(shown(cx, window, "card:tabs.tabStripMode:classic"));
 }
+
+#[gpui::test]
+fn a_ctrl_tab_taken_in_shortcuts_says_so_and_can_be_given_back(cx: &mut TestAppContext) {
+    use crate::settings::rows::Pane;
+    use ardia_state::Action;
+    use ardia_state::settings::SettingsPatch;
+    let host = MockUiHost::fresh();
+    let handle = settings(cx, host.clone());
+    let window: gpui::AnyWindowHandle = handle.into();
+    let appearance = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |view, _, cx| {
+                view.go_to(Pane::Appearance, cx);
+                view.reveal("appearance.ctrlTab", cx);
+            })
+            .expect("open");
+        cx.run_until_parked();
+    };
+    appearance(cx);
+    assert!(shown(cx, window, "card:appearance.ctrlTab:recent"));
+    assert!(!shown(cx, window, "ctrl-tab-custom-note"));
+    handle
+        .update(cx, |view, _, cx| view.reveal("appearance.addressBar", cx))
+        .expect("open");
+    assert!(shown(cx, window, "address-bar-menu-note"));
+    let description = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, _| {
+                let row = crate::settings::rows::find("shortcuts.ctrlTab").expect("row");
+                crate::settings::panes::description(view, row).map(|d| d.to_string())
+            })
+            .expect("open")
+    };
+    assert_eq!(
+        description(cx).as_deref(),
+        Some("Goes to your recent tabs, with page previews.")
+    );
+    host.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set(
+            "shortcuts",
+            serde_json::json!({ "nextTab": ["\t", "control"] }),
+        ),
+        from_sync: false,
+    });
+    cx.run_until_parked();
+    appearance(cx);
+    assert!(shown(cx, window, "ctrl-tab-custom-note"));
+    assert_eq!(
+        description(cx).as_deref(),
+        Some("Set to your own shortcuts below.")
+    );
+    click(cx, window, "ctrl-tab-use");
+    assert!(
+        host.store().snapshot().settings.shortcuts.is_empty(),
+        "{:?}",
+        host.store().snapshot().settings.shortcuts
+    );
+    appearance(cx);
+    assert!(!shown(cx, window, "ctrl-tab-custom-note"));
+}

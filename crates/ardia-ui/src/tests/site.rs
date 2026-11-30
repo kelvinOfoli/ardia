@@ -503,3 +503,77 @@ fn a_menu_zoom_handed_to_the_window_zooms_once_and_shows_the_bubble(cx: &mut Tes
         "and the bubble shows, as for ⌘= in the window"
     );
 }
+
+#[gpui::test]
+fn the_toolbar_translate_button_toggles_and_opens_its_menu(cx: &mut TestAppContext) {
+    let (browser, tab) = web_browser(cx);
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "url-translate").is_none(),
+        "a page in your language has no translate button"
+    );
+    let offered = crate::site::model::TranslateView {
+        available: true,
+        source: Some("fr".into()),
+        translated: false,
+        never: false,
+        source_name: "French".into(),
+        target_name: "English".into(),
+    };
+    browser.host.set_site_panel(
+        tab.clone(),
+        SitePanel {
+            translate: offered.clone(),
+            ..SitePanel::default()
+        },
+    );
+    send(&browser, cx, Msg::UrlHover(true));
+    browser.redraw(cx);
+    browser.click(cx, "url-translate");
+    assert!(answers(&browser).contains(&SiteAnswer::ToggleTranslation));
+    let bounds = browser
+        .bounds(cx, "url-translate")
+        .expect("translate button");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(
+        bounds.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        bounds.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let menu = browser.view(cx, |view| view.ui.menu.clone());
+    assert!(matches!(
+        menu,
+        Some((
+            crate::msg::MenuTarget::Site(crate::site::menus::SiteMenu::Translate(ref on)),
+            _
+        )) if *on == tab
+    ));
+    send(&browser, cx, Msg::Menu(None));
+    send(&browser, cx, Msg::UrlHover(false));
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "url-translate").is_none(),
+        "it waits for the pointer while the page isn't translated"
+    );
+    browser.host.set_site_panel(
+        tab,
+        SitePanel {
+            translate: crate::site::model::TranslateView {
+                translated: true,
+                ..offered
+            },
+            ..SitePanel::default()
+        },
+    );
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "url-translate").is_some(),
+        "a translated page keeps its button so you can show the original"
+    );
+}

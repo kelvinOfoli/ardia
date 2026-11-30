@@ -12,37 +12,23 @@ import Contributors from "../components/Contributors.astro";
 import Sponsors from "../components/Sponsors.astro";
 import ComputerUse from "../components/ComputerUse.astro";
 import Footer from "../components/Footer.astro";
-import { DMG, DMG_SIZE, MIN_MACOS, REPO, VERSION } from "../data/release";
 import { HERO_POSTERS } from "../data/heroPoster";
 import { faqJsonLd } from "../data/faq";
+import { organizationJsonLd, softwareAppJsonLd } from "../data/jsonLd";
 
 const home = homeUrl(Astro.site);
 const description =
-  "A free, open-source Mac browser with Arc’s sidebar and Dia’s look, built on Chromium. Notarized by Apple, with uBlock Origin built in.";
+  "A free, open-source Chromium browser with Arc’s sidebar, Dia’s polish, built-in uBlock Origin, zero built-in AI, and the ardia CLI for your own agents. For Mac, Windows, Linux, iPhone and Android.";
 const jsonLd = [
-  {
-    "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    name: "Ardia",
-    description,
-    url: home,
-    image: new URL("og.png", home).href,
-    applicationCategory: "BrowserApplication",
-    operatingSystem: `${MIN_MACOS} or later, Apple Silicon`,
-    softwareVersion: VERSION,
-    downloadUrl: DMG,
-    fileSize: DMG_SIZE,
-    releaseNotes: new URL("release-notes/", home).href,
-    license: "https://www.gnu.org/licenses/gpl-3.0.html",
-    sameAs: [REPO],
-  },
+  softwareAppJsonLd(home, description),
+  organizationJsonLd(home),
   { "@context": "https://schema.org", "@type": "WebSite", name: "Ardia", url: home },
   faqJsonLd(),
 ];
 ---
 
 <Base
-  title="Ardia · a free Arc alternative for Mac, built on Chromium"
+  title="Ardia · a free Arc alternative on Chromium, with Dia’s polish"
   description={description}
   jsonLd={jsonLd}
 >
@@ -67,10 +53,10 @@ const jsonLd = [
     <ComputerUse />
     <Bench />
     <Voices />
-    <Faq />
     <Closing />
-    <Contributors />
     <Sponsors />
+    <Contributors />
+    <Faq />
   </main>
   <Footer />
 </Base>

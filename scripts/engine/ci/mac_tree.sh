@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# The Mac engine tree between CI runs, carried by the Actions cache (macOS runners have no sticky disks). The tree is
-# packed into part directories under <parts>, one cache entry each, as zstd'd pax tars that keep nanosecond mtimes and
-# modes:
+# The Mac engine tree between CI runs, carried as Actions artifacts (macOS runners have no sticky disks, and their Actions
+# cache is GitHub's own 10 GB one; artifact_store.py moves the parts). The tree is packed into part directories under
+# <parts>, one artifact each, named by its key, as zstd'd pax tars that keep nanosecond mtimes and modes:
 #   base-1 … base-6  the tree as the seed's first job left it, out/ aside, split into 3 GiB pieces
 #   overlay          every entry whose type, mode, size, mtime or link target differs from the base's listing
 #   out              out/Release_GN_arm64 with siso's state, its logs aside
 #   listing          every entry of the saved tree, so restore removes what was deleted since the base and checks the
 #                    tree it rebuilt is the one that was saved
-# <parts>/index.json names each part's cache key and SHA-256; the workflow saves it last, under the key
-# <prefix>-index-<run>, and restores the newest one, so a reader sees a whole saved set or the one before it.
+# <parts>/index.json names each part's key and SHA-256; the workflow uploads it last, as <prefix>-index-<run>, and
+# restores the newest one, so a reader sees a whole saved set or the one before it.
 #
 #   mac_tree.sh prefix --generation <g>                         print prefix=engine-mac-<g>-<xcode build>-<sdk>
 #   mac_tree.sh keys --parts <dir>                              print each part's cache key from index.json
@@ -19,8 +19,7 @@
 #                                                               write the parts and index.json; --base packs a new base
 #                                                               (the seed), --complete marks the tree buildable; the
 #                                                               index is signed (TRIPWIRE_KEY is required)
-# Old parts aren't deleted here: on Blacksmith runners they live in Blacksmith's cache, which GitHub's cache API
-# doesn't see, and its least-recently-used eviction drops parts no index uses once they are a week old.
+# Old parts aren't deleted here: base parts expire after 90 days and the others after 30.
 set -euo pipefail
 cmd=${1:-}; shift || true
 root="" parts="" prefix="" run="" commit="" generation="" new_base=0 complete=false

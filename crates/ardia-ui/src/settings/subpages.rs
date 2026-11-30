@@ -3565,7 +3565,12 @@ fn install_dialog(
                             .text_size(px(TypeSize::Body.points()))
                             .text_color(p.text_secondary)
                             .child("•")
-                            .child(div().flex_1().child(SharedString::from(warning.clone())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(SharedString::from(warning.clone())),
+                            )
                     })),
             )
             .into_any_element()

@@ -117,9 +117,21 @@ bounded() {
 }
 
 metal_toolchain() {
-  xcrun -f metal >/dev/null 2>&1 && xcrun metal --version >/dev/null 2>&1 && return 0
-  xcodebuild -downloadComponent MetalToolchain >&2
-  xcrun metal --version >/dev/null 2>&1 || { echo "tree.sh: the Metal toolchain didn't install for Xcode $(xcodebuild -version | awk '/Build version/ { print $3 }')" >&2; exit 1; }
+  xcrun metal --version >/dev/null 2>&1 && return 0
+  local attempt
+  for attempt in 1 2 3 4; do
+    xcodebuild -downloadComponent MetalToolchain >&2 && break
+    [ "$attempt" != 4 ] || { echo "tree.sh: Apple's catalog didn't serve the Metal toolchain after 4 tries" >&2; exit 1; }
+    sleep $((attempt * 20))
+  done
+  for attempt in 1 2 3 4 5 6; do
+    xcodebuild -showComponent MetalToolchain >&2 || true
+    xcrun metal --version >/dev/null 2>&1 && return 0
+    sleep 5
+  done
+  xcrun metal --version >&2 && return 0
+  echo "tree.sh: the Metal toolchain didn't mount for Xcode $(xcodebuild -version | awk '/Build version/ { print $3 }')" >&2
+  exit 1
 }
 [ "$platform" != mac-arm64 ] || case "$cmd" in seed | build | package) metal_toolchain ;; esac
 

@@ -195,6 +195,24 @@ class ReleaseEligibleTest(Scratch):
         self.assertEqual(self.check(self.engine("gpuici", complete="x ci-pr-4-1\n"), table=False).returncode, 1)
 
 
+class ArtifactTrustTest(unittest.TestCase):
+    def run_record(self, **changes):
+        run = {"event": "push", "head_branch": "main", "head_repository": {"id": 1}, "repository": {"id": 1},
+               "path": ".github/workflows/engine-ci.yml"}
+        run.update(changes)
+        return run
+
+    def test_only_main_pushes_dispatches_and_schedules_of_the_engine_workflows_are_trusted(self):
+        import artifact_store
+        self.assertTrue(artifact_store.trusted(self.run_record(), "main"))
+        self.assertTrue(artifact_store.trusted(self.run_record(event="workflow_dispatch",
+                                                               path=".github/workflows/engine-seed.yml"), "main"))
+        for bad in (dict(event="pull_request"), dict(event="pull_request_target"), dict(event="workflow_run"),
+                    dict(head_branch="feature"), dict(head_repository={"id": 2}), dict(head_repository=None),
+                    dict(path=".github/workflows/scratch.yml")):
+            self.assertFalse(artifact_store.trusted(self.run_record(**bad), "main"), bad)
+
+
 class SnapshotIndexTest(Scratch):
     def listing(self, root, *exclude):
         args = [CI / "snapshot_index.py", "list", "--root", root]

@@ -468,3 +468,32 @@ fn send_tab_and_your_devices_menus_read_like_the_old_ones() {
             .any(|t| t == "Your Devices")
     );
 }
+
+#[gpui::test]
+fn a_long_stall_reason_wraps_inside_the_section_instead_of_running_off_the_window(
+    cx: &mut TestAppContext,
+) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    let mut status = on(SyncState::Stalled);
+    status.engine.error = Some(
+        "sync's saved state is damaged, so sync is paused: sync-state.nns couldn't be read: /Users/someone/Library/Application Support/Ardia/sync-state.nns is 1099511627776 bytes, over the 2147483648 a sync file may be"
+            .into(),
+    );
+    host.set_sync_status(status);
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let row = visual.debug_bounds("sync-error").expect("the error row");
+    let text = visual
+        .debug_bounds("sync-error-text")
+        .expect("the error text");
+    assert!(
+        text.right() <= row.right() + gpui::px(0.5),
+        "the reason stays inside its row: {text:?} in {row:?}"
+    );
+    assert!(
+        text.size.height > gpui::px(crate::primitives::tokens::line_height::caption() * 1.5),
+        "the reason wraps onto more lines: {text:?}"
+    );
+}

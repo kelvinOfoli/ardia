@@ -31,8 +31,8 @@ test("the WebUI jobs are the Windows build, gated for outside pull requests, on 
   const blocks = jobBlocks(WORKFLOW);
   const job = blocks.webui;
   assert.ok(job, "windows.yml has a webui job");
-  assert.match(job, /\n    needs: \[gate, identity\]\n/);
-  assert.ok(job.includes("    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}\n"), "an unvouched pull request waits for vouch like the other builds");
+  assert.match(job, /\n    needs: \[gate, identity, desktop-ui\]\n/);
+  assert.ok(job.includes("    if: ${{ !cancelled() && needs.identity.result == 'success' && needs.desktop-ui.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}\n"), "an unvouched pull request waits for vouch like the other builds");
   assert.ok(job.includes("    runs-on: windows-latest\n"));
   assert.ok(job.includes("    permissions:\n      contents: write\n"), "the job's token can read the engine's release, as the x64 job's does");
   assert.ok(stepNamed(job, "Fetch the engine").includes("run: scripts/windows/fetch-engine.ps1 -Cpu $env:SLUG -Out"), "each job fetches the engine for its own CPU");
@@ -41,12 +41,12 @@ test("the WebUI jobs are the Windows build, gated for outside pull requests, on 
   assert.ok(job.includes("      SLUG: x64\n      TOUR: \"true\"\n"));
   const arm = blocks["webui-arm64"];
   assert.ok(arm, "windows.yml has a webui-arm64 job");
-  assert.match(arm, /\n    needs: \[gate, identity\]\n/);
+  assert.match(arm, /\n    needs: \[gate, identity, desktop-ui\]\n/);
   assert.ok(arm.includes("    runs-on: windows-11-arm\n"));
   assert.ok(arm.includes("      SLUG: arm64\n      TOUR: \"false\"\n"));
   assert.ok(arm.includes("    steps: *webui_steps\n"), "arm64 runs the same steps");
   assert.equal(arm.split("\n    if: ")[1].split("\n")[0], job.split("\n    if: ")[1].split("\n")[0], "arm64 is gated exactly like x64");
-  assert.deepEqual(Object.keys(jobBlocks(WORKFLOW.slice(WORKFLOW.indexOf("\njobs:\n")))), ["gate", "identity", "source", "webui", "webui-arm64"], "no React Native Windows job is left");
+  assert.deepEqual(Object.keys(jobBlocks(WORKFLOW.slice(WORKFLOW.indexOf("\njobs:\n")))), ["gate", "identity", "source", "desktop-ui", "webui", "webui-arm64"], "no React Native Windows job is left");
   assert.ok(!/assemble\.ps1|launch-smoke\.ps1|rebundle\.ps1|relaunch-check\.ps1/.test(WORKFLOW), "nothing builds or launches the React Native shell");
 });
 
@@ -64,7 +64,7 @@ test("the WebUI job builds the UI and the migrator, assembles a shippable build 
     "Check the shell layouts, the WebUI assembly and the installer's refusals",
     "Check the pilot's waits, log and types on PowerShell 7",
     "Check the pilot's waits, log and types on Windows PowerShell",
-    "Build the desktop UI for Windows",
+    "The desktop UI for Windows, built once on Linux",
     "Build the migrator",
     "Build the update verifier",
     "Fetch the engine",
@@ -79,7 +79,12 @@ test("the WebUI job builds the UI and the migrator, assembles a shippable build 
   assert.ok(at.every((index) => index > 0), "every WebUI step is there");
   assert.deepEqual([...at].sort((a, b) => a - b), at, "the steps run in order");
   assert.ok(stepNamed(job, "Check the shell layouts, the WebUI assembly and the installer's refusals").includes("run: scripts/windows/shell-layout.test.ps1"));
-  assert.ok(stepNamed(job, "Build the desktop UI for Windows").includes("run: pnpm -C apps/desktop build:win"));
+  const ui = jobBlocks(WORKFLOW)["desktop-ui"];
+  assert.ok(stepNamed(ui, "Build the desktop UI for Windows").includes("run: pnpm -C apps/desktop build:win"), "one Linux job builds the Windows UI for both CPUs");
+  assert.ok(ui.includes("name: desktop-ui-win\n          path: apps/desktop/dist/win\n"));
+  assert.equal(ui.split("\n    if: ")[1].split("\n")[0], "${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}", "an unvouched pull request's UI build waits for vouch too");
+  assert.ok(stepNamed(job, "The desktop UI for Windows, built once on Linux").includes("name: desktop-ui-win\n          path: apps/desktop/dist/win"), "each CPU assembles the UI the Linux job built");
+  assert.ok(!/pnpm install|pnpm -C apps\/desktop build/.test(steps(job).join("\n")), "no Windows job installs the packages or builds the UI");
   assert.ok(stepNamed(job, "Check the pilot's waits, log and types on PowerShell 7").includes("shell: pwsh\n"));
   assert.ok(stepNamed(job, "Check the pilot's waits, log and types on Windows PowerShell").includes("shell: powershell\n"));
   assert.match(stepNamed(job, "Build the migrator"), /cargo build --locked --release -p ardia-shell-migration --bin ardia-webui-migrate/);

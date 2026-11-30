@@ -1,0 +1,312 @@
+---
+import { base, homeUrl, pagePath } from "../../data/site";
+import Base from "../../layouts/Base.astro";
+import Header from "../../components/Header.astro";
+import DownloadButton from "../../components/DownloadButton.astro";
+import Closing from "../../components/Closing.astro";
+import Footer from "../../components/Footer.astro";
+import { ANDROID_APK, ANDROID_VERSION, TESTFLIGHT } from "../../data/release";
+import { aboutArdiaPage, breadcrumbs, faqPageJsonLd, howToJsonLd } from "../../data/jsonLd";
+
+const home = homeUrl(Astro.site);
+const url = new URL("guides/import-from-arc/", home).href;
+const title = "How to import Arc spaces, pinned tabs, passwords and themes · Ardia";
+const description =
+  "Step-by-step guide to exporting and importing your Arc spaces, pinned tabs, nested folders, favorites, split views, passwords, cookies, gradient themes, and Air Traffic Control rules into Ardia before December 22, 2026.";
+
+const steps = [
+  {
+    name: "Keep Arc installed until import finishes",
+    text: "Leave Arc in Applications and signed in so Ardia can read your local spaces, sidebar structure, bookmarks, history, themes, and Air Traffic Control rules directly on your Mac.",
+  },
+  {
+    name: "Install and launch Ardia",
+    text: "Download Ardia from ardia.dev/downloads/ or install with brew install ardia-browser/tap/ardia, then drag Ardia into Applications and open it.",
+  },
+  {
+    name: "Run Ardia › Import from Another Browser…",
+    text: "Choose Arc in the importer (available during onboarding or anytime from the menu bar). Pick every space you want to migrate.",
+  },
+  {
+    name: "Approve macOS Keychain access once",
+    text: "Click Allow when macOS asks to unlock Arc’s Safe Storage key so your saved passwords and signed-in session cookies transfer cleanly into Ardia.",
+  },
+  {
+    name: "Review your spaces, themes, and extensions",
+    text: "Each selected Arc space becomes its own Ardia profile with its icon, color, and gradient theme. Use the post-import extensions list to add your Chrome Web Store extensions back in seconds.",
+  },
+  {
+    name: "Turn on encrypted Sync and set Ardia as default",
+    text: "Set Ardia as your default browser in Settings › General, and enable end-to-end encrypted Sync through iCloud Drive or any folder to sync across your Macs and iPhone/Android apps.",
+  },
+];
+
+const mapping = [
+  { arc: "Spaces", ardia: "Profiles with matching names, icons, colors and gradient themes", note: "First selected space populates your initial profile; every extra space gets its own profile." },
+  { arc: "Pinned tabs", ardia: "Pinned sidebar rows with custom titles preserved", note: "Stays in the exact space/profile you organized." },
+  { arc: "Nested pinned folders", ardia: "Nested pinned groups", note: "Full folder hierarchy comes over intact." },
+  { arc: "Favorites", ardia: "Top sidebar tiles", note: "Pinned at the top of the sidebar for instant switching." },
+  { arc: "Split views", ardia: "Multi-pane splits", note: "Pinned and open splits up to three panes." },
+  { arc: "Air Traffic Control", ardia: "Link routing rules", note: "Preserves Arc’s exact rule order into matching profiles or Little Ardia." },
+  { arc: "Passwords & cookies", ardia: "Chromium password store & active sessions", note: "Stay signed in to your daily sites after approving Keychain once." },
+  { arc: "Gradient themes", ardia: "Per-profile OKLab gradient themes with grain", note: "Also importable anytime via Settings › Profiles › Theme › Import from Arc…" },
+  { arc: "Archived tabs", ardia: "Recently Cleaned", note: "Newest 100 archived tabs kept ready for a week." },
+  { arc: "Chrome extensions", ardia: "Post-import Chrome Web Store list", note: "Full Chrome Web Store compatibility, plus uBlock Origin already built in." },
+];
+
+const faq = [
+  {
+    question: "Can I import my Arc data after December 22, 2026?",
+    answer:
+      "Import before December 22, 2026 while Arc still opens and macOS can unlock your saved sessions cleanly. Once imported into Ardia, all of your data stays locally on your machine and in your own encrypted sync folder.",
+  },
+  {
+    question: "Does importing from Arc delete or modify my Arc profile?",
+    answer:
+      "No. Ardia reads your Arc data in read-only mode so your existing Arc setup stays completely untouched while you switch.",
+  },
+  {
+    question: "Can I make Ardia’s sidebar layout match Arc even more closely?",
+    answer:
+      "Yes. Ardia ships with Dia’s clean look by default and includes an Arc sidebar layout option right inside Settings, along with moving the address bar into the sidebar.",
+  },
+  {
+    question: "How do I bring my tabs and spaces to iPhone or Android?",
+    answer:
+      "Turn on encrypted Sync in Ardia desktop and install Ardia on iPhone/iPad (TestFlight) or Android (signed APK) to keep your spaces and tabs synced privately without an Ardia account.",
+  },
+];
+
+const jsonLd = [
+  aboutArdiaPage({ home, url, title, description }),
+  howToJsonLd({
+    name: "How to import spaces, pinned tabs, passwords, and themes from Arc to Ardia",
+    description,
+    url,
+    steps,
+  }),
+  faqPageJsonLd(faq),
+  breadcrumbs(home, ["Moving from Arc", new URL("arc/", home).href], ["Import from Arc guide", url]),
+];
+---
+
+<Base title={title} description={description} jsonLd={jsonLd}>
+  <Header home={`${base}/`} current="arc" />
+  <main id="main">
+    <section class="intro" aria-labelledby="guide-title">
+      <div class="wrap">
+        <p class="label kicker">Migration playbook · Before December 22, 2026</p>
+        <h1 class="poster" id="guide-title">Import everything from Arc in two minutes.</h1>
+        <p class="lede">
+          Keep every space, pinned tab, nested folder, favorite, split view, saved password, signed-in cookie, gradient theme,
+          and Air Traffic Control rule when moving from Arc to Ardia.
+        </p>
+        <div class="cta">
+          <DownloadButton location="arc_guide" />
+          <a class="link" href={pagePath("arc")}>Compare Arc alternatives →</a>
+          <a class="link" href={pagePath("vsDia")}>Ardia vs Dia →</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="steps-title">
+      <div class="wrap">
+        <h2 class="poster" id="steps-title">Step-by-step checklist</h2>
+        <ol class="steps">
+          {
+            steps.map((s) => (
+              <li>
+                <strong>{s.name}.</strong> {s.text}
+              </li>
+            ))
+          }
+        </ol>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="map-title">
+      <div class="wrap">
+        <h2 class="poster" id="map-title">Exact item-by-item mapping</h2>
+        <div class="table-wrap">
+          <table class="cmp">
+            <thead>
+              <tr>
+                <th scope="col">In Arc</th>
+                <th scope="col" class="us">In Ardia</th>
+                <th scope="col">Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              {
+                mapping.map((m) => (
+                  <tr>
+                    <th scope="row">{m.arc}</th>
+                    <td class="us">{m.ardia}</td>
+                    <td>{m.note}</td>
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="sync-title">
+      <div class="wrap">
+        <h2 class="poster" id="sync-title">Keep your desktop and phone synced</h2>
+        <p class="note">
+          Once your Arc spaces are in Ardia, turn on end-to-end encrypted Sync through iCloud Drive or any chosen folder. Pair
+          with Ardia’s mobile companion apps to replace Arc Search with on-device Browse for Me and Talk to Me.
+        </p>
+        <div class="mobile-actions">
+          <a class="link" href={TESTFLIGHT} rel="noopener" data-track="testflight_clicked" data-track-location="arc_guide">iPhone &amp; iPad on TestFlight →</a>
+          <a class="link" href={ANDROID_APK} rel="noopener" data-track="android_apk_clicked" data-track-location="arc_guide">Android APK (v{ANDROID_VERSION}) →</a>
+          <a class="link" href={pagePath("downloads")}>All platform downloads →</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="block last" aria-labelledby="faq-title">
+      <div class="wrap">
+        <h2 class="poster" id="faq-title">Migration questions</h2>
+        <dl class="rows">
+          {
+            faq.map((item) => (
+              <div class="row">
+                <dt>{item.question}</dt>
+                <dd>{item.answer}</dd>
+              </div>
+            ))
+          }
+        </dl>
+      </div>
+    </section>
+
+    <Closing />
+  </main>
+  <Footer />
+</Base>
+
+<style>
+  .intro {
+    padding: clamp(36px, 5vw, 80px) 0 clamp(16px, 2vw, 32px);
+  }
+  .intro h1 {
+    font-size: var(--t-mega);
+    margin-left: -0.04em;
+    max-width: 14em;
+  }
+  .lede {
+    margin-top: clamp(20px, 2.4vw, 32px);
+    max-width: 36em;
+    font-size: var(--t-lede);
+    color: var(--ink-2);
+  }
+  .cta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px 28px;
+    margin-top: 32px;
+  }
+  .cta .link {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .block {
+    margin-top: clamp(56px, 7vw, 104px);
+  }
+  .block h2 {
+    font-size: var(--t-h3);
+  }
+  .steps {
+    margin: clamp(20px, 2.4vw, 32px) 0 0;
+    max-width: 46rem;
+    border-top: 2px solid var(--ink);
+    padding: 16px 0 0 1.4em;
+  }
+  .steps li {
+    padding: 9px 0;
+    color: var(--ink-2);
+  }
+  .steps strong {
+    color: var(--ink);
+    font-weight: 620;
+  }
+  .table-wrap {
+    margin-top: 24px;
+    overflow-x: auto;
+    border-top: 2px solid var(--ink);
+  }
+  .cmp {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 560px;
+    font-size: var(--t-small);
+  }
+  .cmp th,
+  .cmp td {
+    text-align: left;
+    padding: 12px 16px 12px 0;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+  .cmp thead th {
+    font-family: var(--mono);
+    font-size: var(--t-label);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-3);
+  }
+  .cmp tbody th {
+    font-weight: 620;
+    color: var(--ink);
+  }
+  .cmp td {
+    color: var(--ink-2);
+  }
+  .cmp .us {
+    color: var(--forest-deep);
+    font-weight: 640;
+  }
+  .note {
+    margin-top: 16px;
+    max-width: 46rem;
+    color: var(--ink-2);
+  }
+  .mobile-actions {
+    margin-top: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 28px;
+  }
+  .rows {
+    margin: clamp(20px, 2.4vw, 32px) 0 0;
+    border-top: 2px solid var(--ink);
+    max-width: 60rem;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 8px var(--gutter);
+    padding: 16px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .row dt {
+    font-weight: 620;
+  }
+  .row dd {
+    margin: 0;
+    color: var(--ink-2);
+  }
+  .block.last {
+    margin-bottom: var(--section);
+  }
+  @media (max-width: 820px) {
+    .row {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

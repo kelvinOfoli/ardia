@@ -33,6 +33,7 @@ const OG_ALT =
     <title>{title}</title>
     <meta name="description" content={description} />
     {!noindex && <link rel="canonical" href={canonical} />}
+    <link rel="alternate" type="text/plain" title="LLMs" href={new URL(`${base}/llms.txt`, Astro.site)} />
     <meta name="theme-color" content={colour("Paper").toLowerCase()} />
     <meta name="color-scheme" content="light" />
     <link rel="icon" href={`${base}/favicon.ico`} sizes="48x48" />
@@ -68,6 +69,7 @@ const OG_ALT =
       import "../scripts/analytics";
       import "../scripts/send-to-mac";
       import "../scripts/lightbox";
+      import "../scripts/liquidGlass";
     </script>
   </body>
 </html>
