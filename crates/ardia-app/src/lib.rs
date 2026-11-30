@@ -135,6 +135,7 @@ pub mod scripting;
 pub mod scroll_bars;
 pub mod scroll_zoom;
 pub mod secrets;
+pub mod selection_search;
 pub mod settings_data;
 pub mod settings_services;
 pub mod shared_folders;
