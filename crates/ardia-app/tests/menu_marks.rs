@@ -188,7 +188,7 @@ fn titles_follow_the_active_tab() {
 
     h.app
         .dispatch_action(Action::SetPin {
-            tab: tab.clone(),
+            tab,
             pin: Some(TabPin::Row),
         })
         .unwrap();
