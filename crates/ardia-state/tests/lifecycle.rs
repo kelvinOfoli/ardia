@@ -1542,7 +1542,7 @@ fn next_tab_and_numbered_tabs_count_a_split_as_one_row() {
 }
 
 #[test]
-fn next_tab_stops_on_the_loaded_pane_of_a_split_not_a_sleeping_one() {
+fn next_tab_stops_on_the_newest_pane_of_a_split_even_a_sleeping_one() {
     let mut w = World::new();
     let win = w.open();
     let first = w.order(&win)[0].clone();
@@ -1564,7 +1564,11 @@ fn next_tab_stops_on_the_loaded_pane_of_a_split_not_a_sleeping_one() {
         window: win.clone(),
         delta: 1,
     });
-    assert_eq!(w.active(&win), a, "the loaded pane is the stop");
+    assert_eq!(
+        w.active(&win),
+        b,
+        "the newest pane is the stop, as a click on the row would pick"
+    );
     check_invariants(&w.state);
 }
 
@@ -1613,7 +1617,7 @@ fn a_tile_split_with_a_regular_tab_keeps_two_shortcut_stops() {
 }
 
 #[test]
-fn next_tab_passes_a_split_whose_panes_both_sleep() {
+fn next_tab_stops_on_a_split_whose_panes_both_sleep() {
     let mut w = World::new();
     let win = w.open();
     let first = w.order(&win)[0].clone();
@@ -1637,27 +1641,33 @@ fn next_tab_passes_a_split_whose_panes_both_sleep() {
     });
     assert_eq!(
         w.active(&win),
-        c,
-        "a split with no awake pane is not a stop"
+        b,
+        "a split with no awake pane is still a stop"
     );
-    assert!(w.state.tabs[&a].page.is_asleep() && w.state.tabs[&b].page.is_asleep());
+    assert_ne!(w.active(&win), c);
     check_invariants(&w.state);
 }
 
 #[test]
-fn next_tab_passes_a_sleeping_tab() {
+fn next_tab_stops_on_a_sleeping_tab() {
     let mut w = World::new();
     let win = w.open();
     let first = w.order(&win)[0].clone();
     let a = w.open_tab(&win, "a.com");
-    let b = w.open_tab(&win, "b.com");
+    w.open_tab(&win, "b.com");
     w.act(Action::ActivateTab { tab: first });
-    w.act(Action::SleepTabs { tabs: vec![a] });
+    w.act(Action::SleepTabs {
+        tabs: vec![a.clone()],
+    });
     w.act(Action::CycleTab {
         window: win.clone(),
         delta: 1,
     });
-    assert_eq!(w.active(&win), b, "a sleeping tab is not a stop");
+    assert_eq!(
+        w.active(&win),
+        a,
+        "a sleeping tab is a stop, as in its sidebar row"
+    );
     check_invariants(&w.state);
 }
 

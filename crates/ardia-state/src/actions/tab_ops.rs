@@ -1051,14 +1051,11 @@ impl Tx<'_> {
     pub(super) fn cycle(&mut self, window: &WindowId, delta: i32) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         let active = w.active_tab().cloned();
-        let eligible = |t: &Tab| {
-            Some(&t.id) == active.as_ref()
-                || (!t.page.is_asleep() && !crate::pin_share::is_page_unloaded(self.s, &t.id))
-        };
+        let eligible = |_: &Tab| true;
         let rows: Vec<TabId> = self
             .numbered_tabs(window, &eligible)
             .into_iter()
-            .filter(|t| self.s.tabs.get(t).is_some_and(|t| eligible(t)))
+            .filter(|t| self.s.tabs.contains_key(t))
             .collect();
         let owners = self.collapsed_owners(window);
         let newest = |group: &GroupId| {
