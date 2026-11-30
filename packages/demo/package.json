@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1 --port 5191 --strictPort",
     "build": "vite build",
     "preview": "vite preview",
-    "test:shims": "node --test scripts/web-shims.test.mjs scripts/scaled-assets.test.mjs scripts/scaled-assets-plugin.test.mjs",
+    "test": "node --test scripts/web-shims.test.mjs scripts/scaled-assets.test.mjs scripts/scaled-assets-plugin.test.mjs",
     "typecheck": "tsrs -p . && node scripts/icons/check.mjs",
     "icons": "node scripts/icons/regenerate.mjs"
   },
