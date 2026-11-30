@@ -417,6 +417,7 @@ impl Render for QuickPickView {
             None,
             &p,
             content.into_any_element(),
+            false,
             cx.listener(|view, _, _, cx| view.cancel(cx)),
         )
     }

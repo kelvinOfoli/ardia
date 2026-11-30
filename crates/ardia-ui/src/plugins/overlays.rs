@@ -344,6 +344,7 @@ impl PluginLayer {
             Some(px(overlay::COMMAND_HEIGHT).into()),
             &p,
             content.into_any_element(),
+            false,
             move |_, _, _| close(),
         )
     }

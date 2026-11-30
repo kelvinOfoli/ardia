@@ -684,7 +684,8 @@ fn sheet_frame(
         .justify_center()
         .occlude()
         .on_click(cx.listener(|layer, _, _, cx| layer.close(cx)))
-        .child(
+        .child(crate::primitives::sheets::SheetFocus::new(
+            SharedString::from(format!("{id}-sheet")),
             crate::primitives::sheets::panel_surface(
                 p,
                 radius::sheet(),
@@ -697,7 +698,7 @@ fn sheet_frame(
             .p(px(space::XXL))
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(body),
-        )
+        ))
         .into_any_element()
 }
 

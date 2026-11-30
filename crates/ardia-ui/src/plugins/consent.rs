@@ -343,6 +343,7 @@ impl Render for ConsentView {
             Some(gpui::relative(dialog::SHEET_MAX_HEIGHT).into()),
             &p,
             content.into_any_element(),
+            false,
             |_, _, _| {},
         )
     }

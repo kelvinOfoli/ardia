@@ -160,6 +160,7 @@ impl Render for InputBoxView {
             None,
             &p,
             content.into_any_element(),
+            true,
             cx.listener(|view, _, _, cx| view.settle(None, cx)),
         )
     }

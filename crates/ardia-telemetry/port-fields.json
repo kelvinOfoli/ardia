@@ -180,6 +180,8 @@
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
   "usage_counts.launch_history_restored": "Tabs whose saved Back history the engine took back when the app started and their page first loaded (also when a sleeping profile wakes)",
   "usage_counts.launch_history_missing": "Tabs with a web page that found no usable saved Back history under their own id when the app started and their page first loaded (also when a sleeping profile wakes)",
+  "usage_counts.sheet_button_key_presses": "Times Space or Return pressed the button that had the keyboard focus",
+  "usage_counts.sheet_tab_moves": "Times Tab or Shift-Tab moved the keyboard between a sheet's fields and buttons",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
   "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar",
   "usage_counts.config_settings_kept_your_choice": "Config folder changes that left a setting chosen in Settings alone because config.json's settings hadn't changed since they were last applied",

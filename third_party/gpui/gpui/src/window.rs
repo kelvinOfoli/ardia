@@ -3366,6 +3366,33 @@ impl Window {
         }
     }
 
+    /// Move focus to the next tab stop inside `scope`, wrapping around within it.
+    pub fn focus_next_in(&mut self, scope: &FocusHandle, cx: &mut App) {
+        self.focus_in_scope(scope, false, cx)
+    }
+
+    /// Move focus to the previous tab stop inside `scope`, wrapping around within it.
+    pub fn focus_prev_in(&mut self, scope: &FocusHandle, cx: &mut App) {
+        self.focus_in_scope(scope, true, cx)
+    }
+
+    fn focus_in_scope(&mut self, scope: &FocusHandle, back: bool, cx: &mut App) {
+        if !self.focus_enabled {
+            return;
+        }
+        let frame = &mut self.rendered_frame;
+        let tree = &frame.dispatch_tree;
+        let inside = |handle: &FocusHandle| tree.focus_contains(scope.id, handle.id);
+        let target = if back {
+            frame.tab_stops.prev_where(self.focus.as_ref(), inside)
+        } else {
+            frame.tab_stops.next_where(self.focus.as_ref(), inside)
+        };
+        if let Some(handle) = target {
+            self.focus(&handle, cx)
+        }
+    }
+
     /// Accessor for the text system.
     pub fn text_system(&self) -> &Rc<WindowTextSystem> {
         &self.text_system

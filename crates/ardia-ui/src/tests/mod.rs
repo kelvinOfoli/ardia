@@ -68,6 +68,7 @@ mod settings_extras;
 mod settings_profiles;
 mod settings_subpages;
 pub(crate) mod sharing;
+mod sheet_keys;
 mod shortcut_keywords;
 mod sidebar_edges;
 mod sidebar_holds;

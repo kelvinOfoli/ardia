@@ -532,6 +532,21 @@ impl RenderOnce for HistoryPage {
             ui: ui.clone(),
             p,
         };
+        let clearing = {
+            let ui = ui.read(cx);
+            ui.clear.is_some().then(|| ui.dialog_focus.clone())
+        };
+        if let Some(focus) = clearing {
+            crate::primitives::sheets::sheet_focus(
+                &ElementId::Name(SharedString::from(format!(
+                    "clear-data-dialog:{}",
+                    self.tab
+                ))),
+                Some(&focus),
+                window,
+                cx,
+            );
+        }
         let state = ui.read(cx);
         let selected = state.selection.selected.len();
         let actions = if selected > 0 {

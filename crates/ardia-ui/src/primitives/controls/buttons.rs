@@ -1388,6 +1388,8 @@ impl RenderOnce for PushButton {
         let look = push_look(&self.p, kind);
         let link = kind == ButtonKind::Link;
         let swaps = look.border;
+        let focus = keyboard_focus(&self.id, enabled, window, cx);
+        let ring = focus.is_focused(window);
         let (element, shown) = interactive(
             self.id,
             enabled.then_some(CONTROL_PRESS_SCALE),
@@ -1446,12 +1448,64 @@ impl RenderOnce for PushButton {
             .when(look.border, |this| {
                 this.child(border_layer(self.p.control_border, BORDER_WIDTH, corner))
             });
-        clicks(element, self.on_click.filter(|_| enabled), Some(self.label))
+        let on_click = self.on_click.filter(|_| enabled);
+        let pressable = on_click.is_some();
+        clicks(element, on_click, Some(self.label))
+            .track_focus(&focus)
+            .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+                if presses_focused_button(&event.keystroke) {
+                    cx.stop_propagation();
+                    if pressable && !event.is_held {
+                        ardia_telemetry::counts::count("sheet_button_key_presses");
+                    }
+                }
+            })
             .aria_disabled(!enabled)
             .flex_none()
+            .relative()
             .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
             .child(press_scaled(body, shown.scale))
+            .when(ring, |this| {
+                this.child(focus_ring(self.p.form_accent, corner, link))
+            })
     }
+}
+
+pub const FOCUS_RING_WIDTH: f32 = 3.0;
+pub const FOCUS_RING_ALPHA: f32 = 0.5;
+
+fn keyboard_focus(
+    id: &ElementId,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::FocusHandle {
+    let key = ElementId::NamedChild(Arc::new(id.clone()), "keyboard-focus".into());
+    window
+        .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone()
+        .tab_stop(enabled)
+}
+
+pub fn presses_focused_button(keystroke: &gpui::Keystroke) -> bool {
+    let m = keystroke.modifiers;
+    matches!(keystroke.key.as_str(), "space" | "enter")
+        && !(m.platform || m.control || m.alt || m.function)
+}
+
+fn focus_ring(accent: Hsla, corner: f32, link: bool) -> Div {
+    let outset = if link { 0.0 } else { FOCUS_RING_WIDTH };
+    div()
+        .debug_selector(|| "focus-ring".into())
+        .absolute()
+        .top(px(-outset))
+        .left(px(-outset))
+        .right(px(-outset))
+        .bottom(px(-outset))
+        .rounded(px(corner + outset))
+        .border(px(FOCUS_RING_WIDTH))
+        .border_color(accent.opacity(FOCUS_RING_ALPHA))
 }
 
 pub const KEY_CAP_HEIGHT: f32 = 24.0;

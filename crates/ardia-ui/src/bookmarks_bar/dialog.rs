@@ -980,6 +980,7 @@ pub fn render(
             .child(title),
     )
     .children(body);
+    let panel = crate::primitives::sheets::SheetFocus::new("bookmark-dialog", panel);
     let dismiss = ctx.clone();
     let dismiss_placed = placed;
     let backdrop = div()

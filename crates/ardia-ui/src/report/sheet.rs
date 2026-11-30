@@ -820,7 +820,8 @@ impl Render for ReportSheetView {
         };
         let max_height = sheet_max_height(crate::scale::points(window.viewport_size().height));
         let host = Arc::clone(&self.host);
-        deferred(
+        deferred(crate::primitives::sheets::SheetFocus::new(
+            "report-scrim",
             div()
                 .id("report-scrim")
                 .absolute()
@@ -861,7 +862,7 @@ impl Render for ReportSheetView {
                         |d, t| d.opacity(t),
                     ),
                 ),
-        )
+        ))
         .with_priority(3)
         .into_any_element()
     }

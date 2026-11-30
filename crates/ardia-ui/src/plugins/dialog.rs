@@ -6,7 +6,7 @@ use gpui::{
 
 use super::tokens::dialog;
 use crate::look::Palette;
-use crate::primitives::sheets::panel_surface;
+use crate::primitives::sheets::{SheetFocus, panel_surface};
 use crate::scale::px;
 
 pub fn dialog_frame(
@@ -16,6 +16,7 @@ pub fn dialog_frame(
     max_height: Option<gpui::Length>,
     p: &Palette,
     content: AnyElement,
+    sheet_keys: bool,
     on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let surface = panel_surface(p, radius::sheet(), shadow::DIALOG)
@@ -30,6 +31,11 @@ pub fn dialog_frame(
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(content);
+    let surface = if sheet_keys {
+        SheetFocus::new(SharedString::new_static(id), surface).into_any_element()
+    } else {
+        surface.into_any_element()
+    };
     deferred(
         div()
             .absolute()
