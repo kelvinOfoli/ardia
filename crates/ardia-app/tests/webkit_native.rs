@@ -34,6 +34,19 @@ mod macos {
 <script>setTimeout(() => window.open("/popup"), 50);</script>
 </body></html>"#;
 
+    const PICKER: &str = include_str!("../assets/content_blocker/element_picker.js");
+
+    fn picker_page() -> String {
+        let nested = |depth: usize, inner: &str| {
+            format!("{}{inner}{}", "<div>".repeat(depth), "</div>".repeat(depth))
+        };
+        format!(
+            "<!doctype html><title>picker</title><body style=\"margin:0\"><main><div id=\"plain\">plain id</div><div class=\"card\">first card</div>{}{}<p>tail</p></main></body>",
+            nested(14, "<span class=\"leaf-x\">deep leaf</span>"),
+            nested(14, "<span>deep anonymous</span>"),
+        )
+    }
+
     struct Server {
         port: u16,
         requests: Arc<Mutex<HashSet<String>>>,
@@ -104,6 +117,7 @@ mod macos {
                 "",
                 b"<title>popper</title><script>window.open(\"/popup\");</script>".to_vec(),
             ),
+            "/picker" => ("200 OK", "text/html", "", picker_page().into_bytes()),
             "/popup" | "/allowed-popup" => ("200 OK", "text/html", "", b"<title>popup</title>".to_vec()),
             "/cookie-popper" => (
                 "200 OK",
@@ -248,6 +262,61 @@ mod macos {
                 _ => None,
             })
         })
+    }
+
+    fn pick_rule(tab: &TabId, text: &str) -> Option<Value> {
+        let script = format!(
+            r#"const el = [...document.querySelectorAll("main *")].find((n) => n.childElementCount === 0 && n.textContent === {text});
+const box = el.getBoundingClientRect();
+const x = box.left + 4;
+const y = box.top + box.height / 2;
+const picker = window[Symbol.for("ardia.elementPicker")];
+picker.start([x, y]).then((r) => {{
+  const found = r && r.selector ? [...document.querySelectorAll(r.selector)] : [];
+  if (r && r.selector) picker.unhide([r.selector]);
+  post("result", JSON.stringify({{ selector: (r && r.selector) || null, refused: !!(r && r.refused), matches: found.length, own: found.includes(el) }}));
+}});
+document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }}));"#,
+            text = serde_json::to_string(text).ok()?,
+        );
+        evaluated_on(tab, &script).and_then(|json| serde_json::from_str(&json).ok())
+    }
+
+    fn picked_rules_find_only_the_picked_element(run: &mut Run, tab: &TabId) {
+        let installed = evaluated_on(tab, &format!("{PICKER}\npost(\"result\", \"1\")"));
+        if installed.as_deref() != Some("1") {
+            run.check("the element picker installs in the page", false);
+            return;
+        }
+        for text in ["plain id", "first card", "deep leaf", "deep anonymous"] {
+            let picked = pick_rule(tab, text);
+            let only = picked.as_ref().is_some_and(|p| {
+                p["matches"] == 1 && p["own"] == true && p["selector"].is_string()
+            });
+            if !only {
+                eprintln!("picked {text}: {picked:?}");
+            }
+            run.check(
+                &format!("Hide Element's rule for \"{text}\" finds only the picked element"),
+                only,
+            );
+        }
+    }
+
+    fn evaluated_on(tab: &TabId, script: &str) -> Option<String> {
+        let answer: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
+        let slot = answer.clone();
+        page::evaluate(
+            tab,
+            script,
+            Box::new(move |value| {
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(value);
+                }
+            }),
+        );
+        wait(5, || answer.lock().is_ok_and(|a| a.is_some()));
+        answer.lock().ok().and_then(|a| a.clone()).flatten()
     }
 
     fn titled<'a>(seen: &'a Seen, title: &'static str) -> impl FnMut() -> bool + 'a {
@@ -702,6 +771,13 @@ mod macos {
         page::set_visible(&tab, false);
         page::set_visible(&tab, true);
         page::focus(&tab);
+
+        page::load(&tab, &format!("{base}/picker"));
+        if wait(10, titled(&seen, "picker")) {
+            picked_rules_find_only_the_picked_element(&mut run, &tab);
+        } else {
+            run.check("the picker page loads", false);
+        }
 
         page::load(&tab, &format!("{base}/hsts"));
         run.check(

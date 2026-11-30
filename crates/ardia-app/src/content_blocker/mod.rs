@@ -1236,6 +1236,14 @@ impl AppCoordinator {
             .unwrap_or(false);
         if refused {
             ardia_telemetry::counts::count("element_picks_refused");
+            if result
+                .as_ref()
+                .and_then(|r| r.get("notUnique"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                ardia_telemetry::counts::count("element_picks_not_unique");
+            }
         } else if offered.is_some() && !confirmed {
             ardia_telemetry::counts::count("element_picks_unconfirmed");
         }
