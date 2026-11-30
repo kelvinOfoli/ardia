@@ -27,6 +27,7 @@ impl Global for NativeOwners {}
 pub struct NativeViews {
     slots: HashMap<(TabId, bool), usize>,
     retired_seen: u64,
+    refused: std::collections::HashSet<usize>,
 }
 
 const RETIRED_KEPT: usize = 1024;
@@ -199,11 +200,14 @@ impl NativeViews {
         let view = match unsafe { NativeView::new(raw, window, cx) } {
             Ok(view) => view,
             Err(error) => {
-                log::debug!("tab {tab} has no native view here: {error}");
-                ardia_telemetry::counts::count("page_views_refused_by_window");
+                if self.refused.insert(pointer) {
+                    log::debug!("tab {tab} has no native view here: {error}");
+                    ardia_telemetry::counts::count("page_views_refused_by_window");
+                }
                 return None;
             }
         };
+        self.refused.remove(&pointer);
         view.reserve_action::<RunReservedCommand>();
         view.set_background(background, cx);
         cx.default_global::<NativeOwners>().views.insert(
@@ -295,6 +299,7 @@ impl NativeViews {
         if retired.is_empty() {
             return Vec::new();
         }
+        self.refused.retain(|pointer| !retired.contains(pointer));
         let gone: Vec<usize> = self
             .slots
             .values()
