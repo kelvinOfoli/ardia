@@ -184,6 +184,7 @@ source_set("ardia") {
     "//components/device_reauth",
     "//components/download/content/public",
     "//components/download/public/common:public",
+    "//components/dom_distiller/core",
     "//components/favicon/core",
     "//components/favicon_base",
     "//components/history/core/browser",
