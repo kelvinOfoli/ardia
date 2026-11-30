@@ -18,7 +18,6 @@ const RELEASE_PATH_UNTIL_NIGHTLY_2 = new Set([
   ".github/release/signing.sh",
   ".github/workflows/ios-release.yml",
   ".github/workflows/release.yml",
-  ".github/workflows/windows.yml",
   "apps/phone/scripts/release-ios",
   "infra/site/deploy.sh",
   "scripts/build-gpui-macos.sh",
