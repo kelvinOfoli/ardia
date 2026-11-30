@@ -31,7 +31,9 @@ use crate::primitives::favicon::{favicon_of, render_favicon};
 use crate::primitives::glass::GlassState;
 use crate::primitives::glass_states::{GlassBacking, GlassStates, stateful_glass_in};
 use crate::primitives::icons::{Icon, icon};
-use crate::primitives::text_input::{AcceptCompletion, Backspace, InputStyle};
+use crate::primitives::text_input::{
+    AcceptCompletion, Backspace, InputStyle, NextLine, PreviousLine,
+};
 use crate::primitives::theme_bridge::hsla;
 use crate::window::chrome::Chrome;
 use crate::window::layout::{ARC_FIELD_GAP, ARC_FIELD_ROW, Rect};
@@ -1031,6 +1033,8 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
     let keys = c.emit.clone();
     let tab_emit = c.emit.clone();
     let leave_emit = c.emit.clone();
+    let next_emit = c.emit.clone();
+    let previous_emit = c.emit.clone();
     let leaves_scope = panel.scope.is_some() && panel.typed().is_empty();
     let look = super::motion::look();
     let live = look.as_ref().is_none_or(|look| look.live);
@@ -1064,6 +1068,14 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
                 .capture_action(move |_: &AcceptCompletion, window, cx| {
                     cx.stop_propagation();
                     tab_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Tab)), window, cx);
+                })
+                .capture_action(move |_: &NextLine, window, cx| {
+                    cx.stop_propagation();
+                    next_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Next)), window, cx);
+                })
+                .capture_action(move |_: &PreviousLine, window, cx| {
+                    cx.stop_propagation();
+                    previous_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Previous)), window, cx);
                 })
                 .capture_action(move |_: &Backspace, window, cx| {
                     if leaves_scope {

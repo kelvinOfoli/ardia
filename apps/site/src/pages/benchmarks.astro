@@ -70,7 +70,7 @@ const jsonLd = [
 <Base title={`Mac browser & agent benchmarks · ${versus}`} description={description} jsonLd={jsonLd}>
   <Header home={`${base}/`} current="benchmarks" />
   <main id="main">
-    <section class="bench-bar paint" data-paint="noon" aria-label="Quick actions">
+    <section class="bench-bar" aria-label="Quick actions">
       <div class="wrap bar-row">
         <div class="bar-cta">
           <DownloadButton location="benchmarks" />
@@ -148,9 +148,8 @@ const jsonLd = [
 
 <style>
   .bench-bar {
-    --bg: #f3e9d6;
-    --wash: linear-gradient(180deg, #f3e9d6 0%, #f3e9d6 100%);
-    padding: clamp(28px, 3vw, 44px) 0 0;
+    background: #f3e9d6;
+    padding: clamp(24px, 2.8vw, 38px) 0 0;
   }
   .bar-row {
     display: flex;
@@ -158,6 +157,8 @@ const jsonLd = [
     align-items: center;
     justify-content: space-between;
     gap: 16px 28px;
+    padding-bottom: clamp(20px, 2.4vw, 28px);
+    border-bottom: 1px solid var(--rule);
   }
   .bar-links {
     display: flex;

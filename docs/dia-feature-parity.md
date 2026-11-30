@@ -793,6 +793,13 @@ typed (Dia), ⌃↩ adds www. and .com, ⌃⇧↩ the same in a new window (new)
 **In a page** (the page's own, unchanged): Esc stops loading, Space / ⇧Space and ⌘↑ / ⌘↓ scroll, Tab / ⇧Tab move
 between links, and in text fields ⌥← / ⌥→, ⌥⌫, ⌘← / ⌘→ and ⌘A / ⌘C / ⌘V / ⌘X / ⌘Z stay the field's.
 
+**In Ardia's own text fields** (GPUI, 2026-11-30, #5171; command bar, find, renames, settings, search boxes, dialogs): AppKit's
+standard bindings as `NSTextField` had them. ⌥⌫ / ⌥⌦ / ⌘⌫ / ⌘⌦, ⌥← / ⌥→ / ⌘← / ⌘→ / ⌘↑ / ⌘↓ / ⌥↑ / ⌥↓ with and without ⇧,
+⇧↑ / ⇧↓ (to the start or end of a one-line field), ⌃A / E / F / B / N / P / D / H / K / Y / T, undo that selects a restored word,
+and words that break at `.` and `:` like Safari's address bar (`https://example.com/path` deletes `path`, `com/`, `example.`).
+A key the keymap doesn't bind falls back to the text command the input method or `DefaultKeyBinding.dict` gives it.
+No new telemetry: no existing event covers these keys.
+
 **Mouse** (checked with CDP clicks on a link): ⌘-click → background tab, ⇧⌘-click → foreground tab, ⇧-click →
 Peek for http(s) links without a `download` attribute (Settings › Tabs › "Peek a link with"; with ⌥-click chosen there, or Off, ⇧-click opens a new window, a private one from a
 private window), middle-click → background tab, ⌥-click → download (Peek, or split, when chosen in Settings › Tabs › Links; one at a time), ⌥⌘-click (Chrome's) and ⌥⇧-click → split

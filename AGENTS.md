@@ -26,8 +26,10 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   `ARDIA_DATA_DIR`. When several agents edit one checkout, none of them waits for another's edit to settle: it
   builds and tests in a scratch copy (`rsync -a --no-times --checksum`; plain `rsync -a` keeps old mtimes, and
   cargo then builds a stale file), with others' half-done files swapped for the last good version,
-  then keeps its real edits in the shared tree. Agents left waiting were killed mid-run. Keep total build jobs
-  under about 2× the cores, and send the overflow to an idle Mac.
+  then keeps its real edits in the shared tree. Agents left waiting were killed mid-run. Run every cargo
+  build, test, clippy and app build through `scripts/agent/run` (`--check` before a push): each Mac has two build slots at half its cores and a
+  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots finished a build-and-test
+  batch in 708 s against 1071 s for one at all cores, without swapping, #5293), and what can't get a slot within 60 s runs on CI.
   Every brief names the machine to run on (never just "locally"), the files the agent owns and the files others own,
   whether it commits or pushes, its own `CARGO_TARGET_DIR` (never one shared across trees: cargo maps every tree to
   the same artifact slots and silently builds another agent's code), and whether its output belongs in the public
@@ -162,6 +164,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
     until it's short of resources (or goes on battery) while another plugged-in machine has room or a shorter queue;
     then move. `scripts/agent/pick-host [min_free_gb]` picks the least-loaded plugged-in Mac with that much disk;
     a Rust build wants about 40 GB free.
+  - **Never wait on a busy Mac.** If local is blocked (every cargo slot busy for 60 s, on battery, under 30 GB free, or
+    the Mac unreachable), run it on CI: `scripts/agent/run` does that by itself (`--ci` forces it, `--artifact` brings a
+    build back) on the Agent check workflow, which only reads caches, and a passing CI `gpui-checks` run counts for the push guard.
   - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
     but anything of yours that makes their Ardia lag stops at once and moves to `mbp2` or `mini`.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded
@@ -204,7 +209,7 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
 - **Use Dia as reference.** You may take screenshots, read its app bundle and interact with it.
 - **The owner's real browser data is fair game for debugging.** Read the owner's Ardia, Dia and other browser
   profiles when they help reproduce a bug. Copy what you need into a scratch dir and point a hidden instance's
-  `ARDIA_DATA_DIR` at the copy; never write to the live profile or open it in a running app.
+  `ARDIA_DATA_DIR` at the copy; never write to the live profile or open it in a running app. `/tmp/webui-real-profile-copy` is the owner's own copy: never write to, rename, move or delete it, even when a test that reads it fails.
 - **AI only through the plugin.** This is the owner's decision. The base browser has no AI feature and runs no AI
   code. AI ships as a first-party plugin on the plugin host (#2462, #2463), off until the user enables it, and
   whatever it needs from the browser becomes a public extension point any plugin can use, never a private hook.
@@ -332,13 +337,13 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
 - **Build the whole app before you push native code.** A Swift, Kotlin or Objective-C change is built in the full
   app target (the iPhone app for `packages/phone/ios`, the Android app for `packages/phone/android`), not only the
   test target, before the push: a file the tests don't compile still breaks CI.
-  A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before the push. When the build lock is busy, run
-  `cargo clippy -p <each touched crate> --all-targets -- -D warnings` in your own target dir, then `scripts/gpui-checks.sh --record`.
+  A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before the push. It takes a check slot, or runs on CI
+  when the Mac is busy; `GPUI_CHECKS_CI=1` sends it to CI for a test that fails only from this Mac's load (FSEvents).
   `scripts/agent/guard-git` blocks a Rust push until a passing run covered the same Rust changes (against the merge base
   with origin/main, so merging main needs no re-run) and the touched crates' tests.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
-  builds, and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
+  builds (in a build slot, like cargo), and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
   `scripts/agent/locked <pod|chromium> -- <command>` (usage in the script); its lock dies with its holder.
 - **Never wait open-ended.** Every wait has a deadline under the Bash tool's 10-minute limit and fails
   fast when the thing it waits on dies: `scripts/agent/await --pid <pid> -- <test>` instead of

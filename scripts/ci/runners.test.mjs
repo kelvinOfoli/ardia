@@ -19,7 +19,8 @@ function runnerLabels(text) {
   const labels = [];
   for (const [, value] of text.matchAll(/^\s+runs-on: (.+)$/gm)) {
     if (value === "${{ matrix.runner }}") continue;
-    labels.push(value.trim());
+    const chosen = [...value.matchAll(/(?:&&|\|\|)\s*'([^']+)'/g)].map(([, label]) => label);
+    labels.push(...(value.trim().startsWith("${{") && chosen.length ? chosen : [value.trim()]));
   }
   for (const [, value] of text.matchAll(/\brunner: ([a-z0-9.-]+)/g)) labels.push(value);
   return labels;
@@ -34,6 +35,12 @@ test("every job runs on Blacksmith, except Windows, which stays on GitHub", () =
     }
   }
   assert.ok(seen.has("blacksmith-2vcpu-ubuntu-2404") && seen.has("blacksmith-12vcpu-macos-27") && seen.has("windows-11-arm"), "the scan finds the workflows' labels");
+});
+
+test("a runner chosen by an expression is read as each label it can pick", () => {
+  assert.deepEqual(runnerLabels("    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || 'blacksmith-12vcpu-macos-27' }}\n"), ["blacksmith-8vcpu-ubuntu-2404", "blacksmith-12vcpu-macos-27"]);
+  assert.deepEqual(runnerLabels("    runs-on: ${{ inputs.runner == 'mac' && 'macos-latest' || 'blacksmith-2vcpu-ubuntu-2404' }}\n"), ["macos-latest", "blacksmith-2vcpu-ubuntu-2404"]);
+  assert.deepEqual(runnerLabels("    runs-on: ${{ inputs.runner }}\n"), ["${{ inputs.runner }}"]);
 });
 
 test("a matrix runner names its label in the matrix", () => {

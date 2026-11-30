@@ -321,6 +321,68 @@ impl Shell {
                     log::debug!("synthetic input for {window} has no GPUI window");
                     return;
                 };
+                if steps
+                    .iter()
+                    .any(crate::synthetic_input::Step::goes_through_appkit_text_input)
+                {
+                    let number = handle
+                        .update(cx, |_, window, _| {
+                            crate::mouse_shortcuts::window_number_of(window)
+                        })
+                        .ok()
+                        .flatten();
+                    let Some(number) = number else {
+                        log::debug!("synthetic input for {window} has no native window");
+                        return;
+                    };
+                    let carried = crate::counted::carried();
+                    cx.spawn(async move |cx| {
+                        let _counting = carried.enter();
+                        let mut focus_may_have_moved = false;
+                        for step in steps {
+                            let is_text =
+                                matches!(step, crate::synthetic_input::Step::NativeText(_));
+                            if is_text && focus_may_have_moved {
+                                let (drawn, frame) = futures::channel::oneshot::channel();
+                                let asked = handle.update(cx, |_, window, _| {
+                                    window.on_next_frame(move |_, _| {
+                                        let _ = drawn.send(());
+                                    });
+                                    window.refresh();
+                                });
+                                if asked.is_ok() {
+                                    let give_up = cx
+                                        .background_executor()
+                                        .timer(std::time::Duration::from_millis(250));
+                                    let _ = futures::future::select(frame, Box::pin(give_up)).await;
+                                }
+                            }
+                            focus_may_have_moved = !is_text;
+                            if step.goes_through_appkit_text_input() || step.native().is_some() {
+                                if let Some(scroll) = step.native() {
+                                    crate::synthetic_input::post_native_scrolls(number, &[scroll]);
+                                } else {
+                                    crate::synthetic_input::deliver_through_appkit(number, &step);
+                                }
+                                continue;
+                            }
+                            let delivered = handle.update(cx, |_, window, cx| match step {
+                                crate::synthetic_input::Step::KeyDown(keystroke) => {
+                                    window.dispatch_keystroke(keystroke, cx);
+                                }
+                                other => {
+                                    window.dispatch_event(other.into_platform_input(), cx);
+                                }
+                            });
+                            if delivered.is_err() {
+                                return;
+                            }
+                        }
+                        let _ = handle.update(cx, |_, window, _| window.refresh());
+                    })
+                    .detach();
+                    return;
+                }
                 let (native, steps): (Vec<_>, Vec<_>) =
                     steps.into_iter().partition(|step| step.native().is_some());
                 let delivered = handle.update(cx, |_, window, cx| {

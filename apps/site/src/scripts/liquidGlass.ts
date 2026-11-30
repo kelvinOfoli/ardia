@@ -1,4 +1,4 @@
-type GlassMode = "dark" | "light" | "popover";
+type GlassMode = "dark" | "light" | "popover" | "popover-light";
 
 type GlassPreset = {
   refract: number;
@@ -19,23 +19,23 @@ type GlassPreset = {
 const CLEAR_PRESET: GlassPreset = {
   refract: 42,
   height: 32,
-  aberr: 12,
+  aberr: 10,
   rim: 0.0,
   zoom: 1.07,
-  faceOpacity: 0.22,
+  faceOpacity: 0.24,
   faceMaxLumaComp: 0.14,
   faceCm: [
-    [1.04, 0, 0, 0.07],
-    [0, 1.04, 0, 0.07],
-    [0, 0, 1.06, 0.085],
+    [1.03, 0, 0, 0.055],
+    [0, 1.03, 0, 0.055],
+    [0, 0, 1.05, 0.07],
   ],
   bleedCm: [
-    [1.08, 0, 0, 0.05],
-    [0, 1.08, 0, 0.05],
-    [0, 0, 1.12, 0.065],
+    [1.04, 0, 0, 0.015],
+    [0, 1.04, 0, 0.015],
+    [0, 0, 1.06, 0.02],
   ],
-  edgeBleedOpacity: 0.22,
-  ringShadowOpacity: 0.08,
+  edgeBleedOpacity: 0.08,
+  ringShadowOpacity: 0.06,
   rimBias: 0.0,
   rimAdd: 0.0,
 };
@@ -45,15 +45,29 @@ const PRESETS: Record<GlassMode, GlassPreset> = {
   light: CLEAR_PRESET,
   popover: {
     ...CLEAR_PRESET,
-    zoom: 1.08,
-    faceOpacity: 0.26,
-    faceMaxLumaComp: 0.22,
+    zoom: 1.04,
+    faceOpacity: 0.68,
+    faceMaxLumaComp: 0.35,
     faceCm: [
-      [0.46, 0, 0, 0.015],
-      [0, 0.48, 0, 0.02],
-      [0, 0, 0.58, 0.03],
+      [0.34, 0, 0, 0.015],
+      [0, 0.38, 0, 0.024],
+      [0, 0, 0.54, 0.055],
     ],
-    ringShadowOpacity: 0.18,
+    edgeBleedOpacity: 0.04,
+    ringShadowOpacity: 0.14,
+  },
+  "popover-light": {
+    ...CLEAR_PRESET,
+    zoom: 1.04,
+    faceOpacity: 0.72,
+    faceMaxLumaComp: 0.04,
+    faceCm: [
+      [0.32, 0, 0, 0.64],
+      [0, 0.32, 0, 0.63],
+      [0, 0, 0.32, 0.61],
+    ],
+    edgeBleedOpacity: 0.04,
+    ringShadowOpacity: 0.08,
   },
 };
 
@@ -722,7 +736,7 @@ function paintStaticBackgroundsInDoc(
 
   if (includeAllSections) {
     for (const sec of scene.sections) {
-      if (host && (sec === host || sec.contains(host))) continue;
+      if (host && sec === host) continue;
       if (leaveHeroTransparent && sec === scene.meadowHost) continue;
       paintElementBackgroundInDoc(ctx, sec, originDocX, originDocY, regionW, regionH, onImageReady);
     }
@@ -1117,7 +1131,7 @@ class QuartzGlPipeline {
     gl.uniform1f(this.U.uOuterRefractionHeight, Math.max(4 * dpr, bevelH * 0.34));
     gl.uniform1f(this.U.uRefractionThreshold0, -Math.max(4 * dpr, bevelH * 0.3));
     gl.uniform1f(this.U.uRefractionThreshold1, -0.5 * dpr);
-    gl.uniform1f(this.U.uRefractionOpacity, 0.34);
+    gl.uniform1f(this.U.uRefractionOpacity, 0.24);
 
     gl.uniform1f(this.U.uEdgeBleedAmount, refractAmt * 1.15);
     gl.uniform1f(this.U.uEdgeBleedHeight, bevelH * 0.65);
@@ -1447,7 +1461,20 @@ class QuartzGlPipeline {
     }
     this.snapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     paintStaticBackgroundsInDoc(this.snapCtx, host, originDocX, originDocY, texCssW, texCssH, scene, includeAllSections, false, onImageReady);
-
+    if (includeAllSections && scene.meadowCanvas && scene.meadowCanvas.width > 0 && scene.meadowCanvas.height > 0) {
+      const mr = scene.meadowCanvas.getBoundingClientRect();
+      const mDocX = mr.left + window.scrollX;
+      const mDocY = mr.top + window.scrollY;
+      if (mr.width > 0 && mr.height > 0 && mDocX + mr.width > originDocX && mDocX < originDocX + texCssW && mDocY + mr.height > originDocY && mDocY < originDocY + texCssH) {
+        if (mode === "popover") {
+          this.snapCtx.fillStyle = "#192440";
+          this.snapCtx.fillRect(mDocX - originDocX, mDocY - originDocY, mr.width, mr.height);
+        }
+        try {
+          this.snapCtx.drawImage(scene.meadowCanvas, mDocX - originDocX, mDocY - originDocY, mr.width, mr.height);
+        } catch {}
+      }
+    }
     this.uploadSnapCanvas();
     return this.renderQuad(
       rect,
@@ -1554,8 +1581,14 @@ export function initLiquidGlass() {
       }
       if (!entry.visible && !entry.isInfoCard) continue;
       entry.dirty = false;
-      const ok = sharedPipeline.drawSingle(entry.host, entry.mode, scene, entry.canvas, entry.isInfoCard, markAllDirty);
-      if (ok) entry.host.setAttribute("data-lg-ready", "");
+      const popRoot = entry.isInfoCard ? entry.host.closest<HTMLElement>("[popover][data-liquid-glass]") : null;
+      const isLightPop = Boolean(popRoot && popRoot.dataset.lgTone === "light");
+      const effectiveMode: GlassMode = isLightPop ? "popover-light" : entry.mode;
+      const ok = sharedPipeline.drawSingle(entry.host, effectiveMode, scene, entry.canvas, entry.isInfoCard, markAllDirty);
+      if (ok) {
+        if (entry.isInfoCard) entry.host.dataset.lgTone = isLightPop ? "light" : "dark";
+        entry.host.setAttribute("data-lg-ready", "");
+      }
     }
   };
 
@@ -1655,6 +1688,8 @@ export function initLiquidGlass() {
       if (entry.isPopoverRoot && entry.host.matches(":popover-open")) {
         entry.dirty = true;
         anyOpen = true;
+      } else if (entry.isInfoCard && entry.host.closest("[popover]:popover-open")) {
+        entry.dirty = true;
       }
     }
     if (anyOpen) schedule();
@@ -1825,6 +1860,36 @@ export function initLiquidGlass() {
   for (const wrap of document.querySelectorAll("[data-donate-info]")) {
     infoObserver.observe(wrap, { attributes: true, attributeFilter: ["data-open"] });
   }
+
+  const toneObserver = new MutationObserver((records) => {
+    let wake = false;
+    for (const record of records) {
+      const target = record.target as Element;
+      for (const entry of entries) {
+        if (entry.isInfoCard && target.contains(entry.host)) {
+          entry.dirty = true;
+          wake = true;
+        }
+      }
+    }
+    if (wake) schedule();
+  });
+  for (const pop of popoverEntries) {
+    toneObserver.observe(pop.host, { attributes: true, attributeFilter: ["data-lg-tone"] });
+  }
+
+  const floorObserver = new MutationObserver(() => {
+    for (const entry of entries) {
+      if (entry.isPopoverRoot && entry.host.matches(":popover-open")) {
+        renderPopoverEntry(entry, null);
+      } else if (entry.host.closest(".donate")) {
+        entry.visible = true;
+        entry.dirty = true;
+      }
+    }
+    schedule();
+  });
+  floorObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-donate-floor"] });
 
   document.addEventListener(
     "change",

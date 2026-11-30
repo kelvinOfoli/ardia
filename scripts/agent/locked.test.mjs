@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -153,4 +153,78 @@ test("a lock record path taken by a directory is left alone, and the nested call
   assert.match(nested.stdout, /nested=75/);
   assert.deepEqual(readdirSync(join(root, "ac-pod.held")), []);
   assert.deepEqual(readdirSync(root).filter((name) => name.startsWith("ac-pod.held.")), []);
+});
+
+async function holdCargoSlot({ root, env, cleanup }, name, args = []) {
+  const ready = join(root, `${name}.ready`);
+  const gate = join(root, `${name}.gate`);
+  assert.equal(spawnSync("mkfifo", [gate]).status, 0);
+  const holder = spawn(locked, ["cargo", ...args, "--wait", "10", "--as", name, "--", "bash", "-c", `echo "$CARGO_BUILD_JOBS $AC_LOCKED_CARGO_SLOT" > "${ready}"; read -r _ < "${gate}"`], { env, stdio: "ignore", detached: true });
+  const exited = new Promise((resolve) => holder.once("exit", (code, signal) => resolve(code ?? signal)));
+  const release = async () => {
+    if (holder.exitCode === null && holder.signalCode === null) {
+      try {
+        openGate(gate);
+      } catch {
+        signalGroup(holder.pid, "SIGTERM");
+      }
+    }
+    return exited;
+  };
+  cleanup(release);
+  await until(() => existsSync(ready) && readFileSync(ready, "utf8").trim() !== "", 10_000, `${name} to take a cargo slot`);
+  return { release, slot: readFileSync(ready, "utf8").trim() };
+}
+
+function cargoEnv(env) {
+  const out = { ...env, AC_CARGO_BUILD_SLOTS: "2", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "" };
+  for (const name of ["AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY"]) delete out[name];
+  return out;
+}
+
+test("cargo slots: two builds run at once at half the cores, a third gives up with 75 and names the holders", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const lock = lockRoot(t);
+  lock.env = cargoEnv(lock.env);
+  const cores = Number(spawnSync("bash", ["-c", "sysctl -n hw.ncpu 2>/dev/null || nproc"], { encoding: "utf8" }).stdout.trim());
+  const half = String(Math.max(1, Math.floor(cores / 2)));
+  const first = await holdCargoSlot(lock, "one");
+  const second = await holdCargoSlot(lock, "two");
+  assert.deepEqual([first.slot, second.slot].sort(), [`${half} cargo-build-1`, `${half} cargo-build-2`]);
+  const who = spawnSync(locked, ["cargo", "--who"], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(who.status, 0, who.stderr);
+  assert.match(who.stdout, /cargo-build-1 .* by one /);
+  assert.match(who.stdout, /cargo-check-1 .* free/);
+  const third = spawnSync(locked, ["cargo", "--wait", "1", "--", "echo", "RAN"], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(third.status, 75, third.stderr);
+  assert.equal(third.stdout.includes("RAN"), false);
+  assert.match(third.stderr, /by two /);
+  const check = spawnSync(locked, ["cargo", "--check", "--wait", "1", "--", "bash", "-c", 'echo "$AC_LOCKED_CARGO_SLOT"'], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(check.status, 0, check.stderr);
+  assert.equal(check.stdout.trim(), "cargo-check-1", "a check never queues behind builds");
+  assert.equal(await first.release(), 0);
+  assert.equal(await second.release(), 0);
+});
+
+test("cargo slots: a nested call runs straight through, and a command's own exit 75 isn't mistaken for a busy slot", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const started = join(root, "started");
+  const nested = spawnSync(locked, ["cargo", "--wait", "5", "--", locked, "cargo", "--wait", "1", "--", "bash", "-c", 'echo "$AC_LOCKED_CARGO_SLOT"; exit 75'], {
+    env: { ...cargoEnv(env), AC_LOCKED_STARTED: started },
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  assert.equal(nested.status, 75, nested.stderr);
+  assert.equal(nested.stdout.trim(), "cargo-build-1", "ran once, in the outer call's slot");
+  assert.equal(existsSync(started), true, "the caller learns the command started");
+});
+
+test("cargo slots: a check falls back to a free build slot when the check slot is busy", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const lock = lockRoot(t);
+  lock.env = cargoEnv(lock.env);
+  const held = await holdCargoSlot(lock, "checker", ["--check"]);
+  assert.match(held.slot, /cargo-check-1$/);
+  const second = spawnSync(locked, ["cargo", "--check", "--wait", "1", "--", "bash", "-c", 'echo "$AC_LOCKED_CARGO_SLOT"'], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout.trim(), "cargo-build-1");
+  assert.equal(await held.release(), 0);
 });

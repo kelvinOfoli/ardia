@@ -49,6 +49,8 @@
 # writes it again only after it succeeds (a plain one only if nothing native changed meanwhile).
 # Prints the errors (a failed build script with its last 30 lines), the warnings count, the result, the time and
 # `app: <path>` on its own line (scripts/agent/train reads it). The full log: <derived data>/build-app.log.
+# The Rust framework build and xcodebuild run in a build-lane cargo slot (scripts/agent/locked cargo), and xcodebuild
+# gets -jobs at the slot's share of the cores, so app builds and cargo builds share one budget per Mac.
 # Run it with run_in_background. Exits 0 when built (or nothing to build), 1 when the build failed, 75 when a lock
 # stayed busy.
 set -uo pipefail
@@ -100,6 +102,8 @@ stamp_file="$dd/.ac-native-stamp-Debug"
 app_file="$dd/.ac-app-Debug"
 kind_file="$dd/.ac-kind-Debug"
 mkdir -p "$dd"
+slot_jobs_last='n=$#; exec "${@:1:n-1}" -jobs "${CARGO_BUILD_JOBS:-$(sysctl -n hw.ncpu)}" "${@:n}"'
+in_build_slot() { "$repo/scripts/agent/locked" cargo --wait "$wait" --as "$name" -- "$@"; }
 judge_engine() {
   ARDIACORE_ENGINE_MATCH=$("$repo/packages/ardiacore/scripts/engine-match.sh" resolve "$repo" "${AC_ENGINE_RECORD:?build-app lost the engine record it read before taking its lock}") || return 1
   export ARDIACORE_ENGINE_MATCH
@@ -206,13 +210,13 @@ slot="" built_stamp=$stamp
 if [[ $mode == plain ]]; then
   echo "build-app: $config into ${dd#"$repo"/} (log: ${log#"$repo"/})"
   : >"$log"
-  if ! "$cache_tool" xcframework --repo "$repo" >>"$log" 2>&1; then
+  if ! in_build_slot "$cache_tool" xcframework --repo "$repo" >>"$log" 2>&1; then
     echo "build-app: couldn't build ArdiaCoreRS.xcframework (packages/core-rs/scripts/build-xcframework.sh; log: ${log#"$repo"/})" >&2
     exit 1
   fi
   (
     cd "$app_dir" &&
-      "$repo/scripts/agent/locked" xcodebuild --wait "$wait" --as "$name" -- \
+      in_build_slot bash -c "$slot_jobs_last" _ "$repo/scripts/agent/locked" xcodebuild --wait "$wait" --as "$name" -- \
         xcodebuild -workspace macos/Ardia.xcworkspace -scheme Ardia-macOS -derivedDataPath "$dd" \
         -destination 'platform=macOS,arch=arm64' ARCHS=arm64 -configuration "$config" -hideShellScriptEnvironment \
         ${settings[@]+"${settings[@]}"} build
@@ -254,7 +258,7 @@ else
     fi
     (
       cd "$app_dir" &&
-        "$repo/scripts/agent/locked" xcodebuild --wait "$try_wait" --as "$name" -- \
+        in_build_slot bash -c "$slot_jobs_last" _ "$repo/scripts/agent/locked" xcodebuild --wait "$try_wait" --as "$name" -- \
           "$cache_tool" slot-run --repo "$repo" --slot "$slot" --stamp "${stamp:-none}" --config "$config" --out "$prebuilt_out" \
           "${slot_args[@]}" -- \
           -workspace macos/Ardia.xcworkspace -scheme Ardia-macOS -derivedDataPath "$slot_dd" \

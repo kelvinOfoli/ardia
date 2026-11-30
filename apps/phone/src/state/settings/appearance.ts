@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { Appearance, useColorScheme } from "react-native";
 import { create } from "zustand";
 import { appearanceSummary, appliedDark, chromeStyle, macLookOf, preferredScheme, type ChromeStyle, type PreferredScheme } from "../../lib/appearance";
@@ -9,7 +8,7 @@ import { useReduceTransparency } from "../app/systemLook";
 import { syncData, useSync } from "../sync/store";
 import { shownProfile } from "../sync/syncRules";
 import { currentPreferences, usePreferences } from "./store";
-import { currentCustomTheme, useCustomTheme, useThemeDraft } from "./themeDraft";
+import { currentCustomTheme, useThemeDraft } from "./themeDraft";
 import { syncOffered } from "../../platform/system";
 
 export const useAppearanceDesign = create<{ design: Design }>()(() => ({ design: "original" }));
@@ -20,14 +19,6 @@ export const notePageDark = (dark: boolean) => usePageDark.setState({ dark });
 
 export const useMacLook = () => useSync((s) => macLookOf(s.status.isEnabled, s.view.look));
 
-function useActiveCustomLook(): CustomLook | null {
-  const choice = usePreferences((p) => p.colorChoice);
-  const theme = useCustomTheme();
-  const enabled = useSync((s) => s.status.isEnabled);
-  const profile = useSync((s) => shownProfile(s.view, s.status));
-  return useMemo(() => activeCustomLook(choice, theme, enabled, profile), [choice, theme, enabled, profile]);
-}
-
 function currentActiveCustomLook(theme = currentCustomTheme()): CustomLook | null {
   const { status, view } = syncData();
   return activeCustomLook(currentPreferences().colorChoice, theme, status.isEnabled, shownProfile(view, status));
@@ -35,11 +26,28 @@ function currentActiveCustomLook(theme = currentCustomTheme()): CustomLook | nul
 
 const schemeFor = (design: Design, preferred: PreferredScheme, custom: CustomLook | null): PreferredScheme => (design === "material" ? preferred : themedScheme(custom, preferred));
 
+const usePreferredSchemeNow = create<{ scheme: PreferredScheme }>()(() => ({ scheme: null }));
+
+let followsPreferredScheme = false;
+
+const refreshPreferredScheme = () => {
+  const scheme = currentPreferredScheme();
+  if (usePreferredSchemeNow.getState().scheme !== scheme) usePreferredSchemeNow.setState({ scheme });
+};
+
+function followPreferredScheme() {
+  if (followsPreferredScheme) return;
+  followsPreferredScheme = true;
+  refreshPreferredScheme();
+  useAppearanceDesign.subscribe(refreshPreferredScheme);
+  usePreferences.subscribe(refreshPreferredScheme);
+  useSync.subscribe(refreshPreferredScheme);
+  useThemeDraft.subscribe(refreshPreferredScheme);
+}
+
 export function usePreferredScheme(): PreferredScheme {
-  const design = useAppearanceDesign((s) => s.design);
-  const choice = usePreferences((p) => p.schemeChoice);
-  const custom = useActiveCustomLook();
-  return schemeFor(design, preferredScheme(design, choice, useMacLook()), custom);
+  followPreferredScheme();
+  return usePreferredSchemeNow((s) => s.scheme);
 }
 
 function currentChosenScheme(): PreferredScheme {

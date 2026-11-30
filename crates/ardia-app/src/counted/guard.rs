@@ -118,6 +118,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     ("shared_folders.rs start thread", "per-event"),
     ("shell.rs apply executor", "token-captured"),
+    ("shell.rs apply executor", "token-captured"),
     ("shell.rs ask_about_downloads executor", "token-captured"),
     ("shell.rs install executor", "per-event"),
     ("shell.rs install executor", "token-captured"),

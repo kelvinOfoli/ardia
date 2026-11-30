@@ -471,6 +471,55 @@ test("a record from before change sets is ignored", () => {
   assert.equal(push(rustTree), "blocked");
 });
 
+const ciRecordOf = (directory) => join(rustGit(directory, "rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci");
+const fakeGhBin = join(rust, "gh-bin");
+const fakeGhRun = join(rust, "gh-run.json");
+mkdirSync(fakeGhBin, { recursive: true });
+writeFileSync(join(fakeGhBin, "gh"), '#!/bin/sh\necho "$*" >> "$FAKE_GH_LOG"\ncase "$*" in *actions/runs/4242*) cat "$FAKE_GH_RUN" ;; *) exit 1 ;; esac\n');
+chmodSync(join(fakeGhBin, "gh"), 0o755);
+
+function ciRun(sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main" } = {}) {
+  writeFileSync(fakeGhRun, JSON.stringify({
+    path,
+    event: "workflow_dispatch",
+    conclusion,
+    head_branch: branch,
+    display_title: `agent-check ${sha} slottest-1-2: scripts/gpui-checks.sh --crates all ${steps}`,
+  }));
+}
+
+const pushWithGh = (directory) =>
+  push(directory, "git push", { extraEnv: { PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_RUN: fakeGhRun, FAKE_GH_LOG: join(rust, "gh.log") } });
+
+test("a passing Agent check run on CI lets the push through only for the Rust change it checked", () => {
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn before_ci() {}\n");
+  const earlier = rustGit(rustTree, "rev-parse", "HEAD");
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn on_ci() {}\n");
+  const pushed = rustGit(rustTree, "rev-parse", "HEAD");
+  assert.equal(pushWithGh(rustTree), "blocked", "no CI record yet");
+  writeFileSync(ciRecordOf(rustTree), "run 4242\n");
+  ciRun(earlier);
+  assert.equal(pushWithGh(rustTree), "blocked", "a run for a different Rust change");
+  ciRun(pushed, { conclusion: "failure" });
+  assert.equal(pushWithGh(rustTree), "blocked", "a failed run");
+  ciRun(pushed, { path: ".github/workflows/gpui.yml" });
+  assert.equal(pushWithGh(rustTree), "blocked", "a run of another workflow");
+  ciRun(pushed, { branch: "agent-check/slottest" });
+  assert.equal(pushWithGh(rustTree), "blocked", "a workflow taken from a branch, not main");
+  ciRun(pushed, { steps: "fmt test" });
+  assert.equal(pushWithGh(rustTree), "blocked", "a run without clippy");
+  ciRun(pushed);
+  assert.equal(pushWithGh(rustTree), "allowed");
+  assert.match(readFileSync(join(rust, "gh.log"), "utf8"), /actions\/runs\/4242/);
+});
+
+test("a CI record that GitHub can't confirm doesn't count", () => {
+  commitFile(rustTree, "crates/ardia-ui/src/lib.rs", "pub fn unconfirmed() {}\n");
+  writeFileSync(ciRecordOf(rustTree), "run 777\n");
+  ciRun(rustGit(rustTree, "rev-parse", "HEAD"));
+  assert.equal(pushWithGh(rustTree), "blocked");
+});
+
 test("pushes outside a repository with gpui-checks are never judged", () => {
   assert.equal(push(clone, "git push"), "allowed");
 });

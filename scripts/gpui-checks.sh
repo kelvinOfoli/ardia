@@ -4,9 +4,15 @@
 #   scripts/gpui-checks.sh [options] [fmt|clippy|test|schema|bundle]...   the steps (default: fmt clippy test schema bundle)
 #
 #   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed)
-#   --crates a,b     test only these crates
+#   --crates a,b     test only these crates (`all` for every crate, `none` for none)
 #   --record         after your own `cargo clippy ... -D warnings`: run fmt and the touched crates' tests, then record
 #   --inputs         print the paths the push guard treats as Rust
+#   --print-touched  print the touched crates as a --crates value
+#
+# On a Mac outside CI the run goes through scripts/agent/run: a free cargo slot here (the check lane, or the build lane
+# when bundle is a step), else the Agent check workflow on CI, whose passing run the push guard accepts. With
+# GPUI_CHECKS_OUT set it stays local. GPUI_CHECKS_CI=1 sends it straight to CI (a test that fails only because of this
+# Mac, such as FSEvents under load). GPUI_CHECKS_HERE=1 runs it in this shell without a slot.
 #
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
@@ -65,11 +71,38 @@ checked_inputs() {
   own_changes "$base" "$tree"
 }
 
+if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && [ "$(uname -s)" = Darwin ] && [ -x "$repo/scripts/agent/run" ]; then
+  case " $* " in
+    *" --inputs "* | *" --print-touched "*) ;;
+    *)
+      lane=(--check)
+      case " $* " in
+        *" bundle "* | *" --record "*) ;;
+        *)
+          named=0
+          for arg in "$@"; do case "$arg" in fmt | clippy | test | schema) named=1 ;; esac; done
+          [ "$named" = 1 ] || lane=()
+          ;;
+      esac
+      case " $* " in *" bundle "*) lane=() ;; esac
+      where=()
+      [ -n "${GPUI_CHECKS_CI:-}" ] && where=(--ci)
+      [ -n "${GPUI_CHECKS_OUT:-}" ] && where=(--local)
+      GPUI_CHECKS_HERE=1 exec "$repo/scripts/agent/run" ${lane[@]+"${lane[@]}"} ${where[@]+"${where[@]}"} -- "$repo/scripts/gpui-checks.sh" "$@"
+      ;;
+  esac
+fi
+
 record=0
 scope=all
 while [ $# -gt 0 ]; do
   case "$1" in
     --inputs) printf '%s\n' "${rust_inputs[@]}"; exit 0 ;;
+    --print-touched)
+      touched="$(touched_crates | paste -sd, -)"
+      if [ "$touched" = all ]; then echo all; elif [ -z "$touched" ]; then echo none; else echo "$touched"; fi
+      exit 0
+      ;;
     --record) record=1; shift ;;
     --touched) scope=touched; shift ;;
     --crates)
@@ -94,6 +127,7 @@ if [ "$scope" = touched ]; then
   scope="${scope% }"
   echo "==> touched crates: ${scope:-none}"
 fi
+if [ "$scope" = none ]; then scope=""; fi
 if [ "$scope" = all ]; then tested=("${all_crates[@]}"); else read -r -a tested <<<"$scope" || true; fi
 
 marker=""

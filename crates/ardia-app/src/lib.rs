@@ -109,6 +109,7 @@ pub mod plugins;
 pub mod pointer_hold;
 pub mod policy;
 pub mod power_up;
+pub mod private_pasteboard;
 pub mod profile_sync;
 pub mod profiling;
 pub mod program_control;

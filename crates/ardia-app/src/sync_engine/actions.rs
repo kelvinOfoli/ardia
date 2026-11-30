@@ -13,7 +13,6 @@ pub const CHOOSE_MESSAGE: &str = "Choose a folder that syncs between your Macs, 
 pub const CLOUD_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preferences.AppleIDPrefPane";
 pub const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
-pub const TEST_PASTEBOARD: &str = "com.ardia.sync.test";
 
 #[cfg(test)]
 thread_local! {
@@ -46,15 +45,6 @@ fn kit_device() -> String {
     } else {
         name
     }
-}
-
-pub fn pasteboard_name() -> Option<String> {
-    if let Ok(name) = std::env::var("ARDIA_TEST_PASTEBOARD")
-        && !name.trim().is_empty()
-    {
-        return Some(name);
-    }
-    owner_check::background().then(|| TEST_PASTEBOARD.to_owned())
 }
 
 pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
@@ -401,12 +391,7 @@ pub mod platform {
 
     fn pasteboard() -> Option<Retained<AnyObject>> {
         let class = AnyClass::get(c"NSPasteboard")?;
-        unsafe {
-            match super::pasteboard_name() {
-                Some(name) => msg_send![class, pasteboardWithName: &*ns(&name)],
-                None => msg_send![class, generalPasteboard],
-            }
-        }
+        unsafe { msg_send![class, generalPasteboard] }
     }
 
     pub fn copy_concealed(engine: &SyncEngine, text: &str) -> bool {

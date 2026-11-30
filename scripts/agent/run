@@ -1,0 +1,232 @@
+#!/bin/bash
+# Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on CI. It never waits on a busy Mac.
+#
+#   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH] [--runner macos|ubuntu]
+#                     [--timeout SECS] -- <command> [args…]
+#   scripts/agent/run -h | --help
+#
+# Local first: the command runs under `scripts/agent/locked cargo` (--check for fmt, clippy and test runs before a push)
+# if a slot frees up within --wait seconds (default 60) and this Mac is on AC power with at least AC_RUN_MIN_FREE_GB
+# (default 30) free beside the checkout. Otherwise it goes to CI: the working tree (tracked changes and new files that
+# aren't ignored, secrets-like names and files over 5 MB left out) is committed as a snapshot, pushed to
+# agent-check/<nonce>, and the Agent check workflow (.github/workflows/agent-check.yml, dispatched on main so the
+# workflow is main's) runs the command from the repository root on a Blacksmith Mac (--runner ubuntu for Linux). That
+# run only reads the GPUI crates cache, never writes one, and deletes the branch when it ends.
+#   --local          never go to CI: wait for a slot up to --wait (default 500 with --local).
+#   --ci             go straight to CI.
+#   --artifact PATH  a repository-relative file or folder the command makes; a CI run sends it back to the same path.
+#   --timeout SECS   how long to wait for the CI run (default 5400). Run this with run_in_background.
+# A passing `scripts/gpui-checks.sh` run on CI that includes fmt and clippy is recorded in the git dir's
+# gpui-checks-ci; scripts/agent/guard-git checks that record against GitHub (the run, its workflow, its commit's Rust
+# files) before it lets a Rust push through. `--touched` is resolved here into the crate list, so the record names the
+# crates it tested. Exits with the command's status; 75 when neither a slot nor CI could take it.
+set -uo pipefail
+
+help() {
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+  exit 0
+}
+usage() {
+  sed -n '4,6p' "$0" | sed 's/^# *//' >&2
+  exit 64
+}
+say() { printf 'run: %s\n' "$*" >&2; }
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos timeout=5400
+while [[ $# -gt 0 && "$1" != "--" ]]; do
+  case "$1" in
+    -h | --help) help ;;
+    --check) check=1; shift ;;
+    --local) mode=local; shift ;;
+    --ci) mode=ci; shift ;;
+    --wait | --as | --artifact | --runner | --timeout)
+      [[ $# -ge 2 ]] || { say "$1 needs a value"; usage; }
+      case "$1" in
+        --wait) wait=$2 ;;
+        --as) as=$2 ;;
+        --artifact) artifact=$2 ;;
+        --runner) runner=$2 ;;
+        --timeout) timeout=$2 ;;
+      esac
+      shift 2
+      ;;
+    *) say "unknown option $1"; usage ;;
+  esac
+done
+[[ "${1:-}" == "--" ]] && shift
+[[ $# -gt 0 ]] || usage
+[[ -z "$wait" ]] && { [[ $mode == local ]] && wait=500 || wait=60; }
+[[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
+[[ $runner == macos || $runner == ubuntu ]] || { say "--runner is macos or ubuntu"; usage; }
+if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
+  say "--artifact takes a path inside the repository"
+  usage
+fi
+
+on_battery() { command -v pmset >/dev/null 2>&1 && pmset -g batt 2>/dev/null | awk 'NR == 1 && /Battery Power/ { found = 1 } END { exit !found }'; }
+free_gb() { df -Pk "${CARGO_TARGET_DIR:-$PWD}" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }'; }
+
+blocked=""
+[[ $mode == ci ]] && blocked="--ci"
+if [[ $mode == auto ]]; then
+  if on_battery; then
+    blocked="this Mac is on battery"
+  elif free=$(free_gb) && [[ -n "$free" ]] && ((free < ${AC_RUN_MIN_FREE_GB:-30})); then
+    blocked="only ${free} GB free beside the checkout"
+  fi
+fi
+
+lane=()
+((check == 1)) && lane=(--check)
+if [[ $mode != ci && -z "$blocked" ]]; then
+  marks=$(mktemp -d "${TMPDIR:-/tmp}/agent-run.XXXXXX") || exit 1
+  AC_LOCKED_STARTED="$marks/started" "$here/locked" cargo ${lane[@]+"${lane[@]}"} --wait "$wait" ${as:+--as "$as"} -- "$@"
+  status=$?
+  started=0
+  [[ -e "$marks/started" ]] && started=1
+  rm -f "$marks/started"
+  rmdir "$marks" 2>/dev/null
+  if [[ $started == 1 || $status != 75 || $mode == local ]]; then exit $status; fi
+  blocked="every cargo slot here stayed busy for ${wait}s"
+fi
+
+if ! gh auth status >/dev/null 2>&1; then
+  if [[ $mode == ci ]]; then
+    say "gh isn't signed in here, so CI can't take it; run it from a Mac where gh works"
+    exit 75
+  fi
+  say "$blocked, and gh isn't signed in here, so CI can't take it; waiting for a slot here instead"
+  exec "$here/locked" cargo ${lane[@]+"${lane[@]}"} --wait 500 ${as:+--as "$as"} -- "$@"
+fi
+top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "CI needs a git checkout; $blocked"; exit 75; }
+cd "$top" || exit 75
+say "$blocked; sending it to CI"
+
+[[ "$1" == "$top/"* ]] && set -- "${1#"$top/"}" "${@:2}"
+if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
+  args=()
+  for arg in "$@"; do
+    if [[ $arg == --touched ]]; then
+      args+=(--crates "$("$top/scripts/gpui-checks.sh" --print-touched)")
+    else
+      args+=("$arg")
+    fi
+  done
+  set -- "${args[@]}"
+fi
+command_line=$(printf '%q ' "$@")
+command_line=${command_line% }
+
+index=$(mktemp "${TMPDIR:-/tmp}/agent-run-index.XXXXXX") || exit 1
+cleanup_index() { rm -f "$index"; }
+trap cleanup_index EXIT
+cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
+GIT_INDEX_FILE="$index" git add -u >/dev/null 2>&1
+skipped=()
+while IFS= read -r -d '' path; do
+  name=${path##*/}
+  size=$(stat -f %z "$path" 2>/dev/null || stat -c %s "$path" 2>/dev/null || echo 0)
+  case "$name" in
+    .env | .env.* | *.pem | *.p12 | *.p8 | *.key | *.mobileprovision | *credential* | *secret* | id_rsa* | id_ed25519*)
+      skipped+=("$path (secret-like name)")
+      continue
+      ;;
+  esac
+  if ((size > 5242880)); then
+    skipped+=("$path (over 5 MB)")
+    continue
+  fi
+  GIT_INDEX_FILE="$index" git add -- "$path" >/dev/null 2>&1
+done < <(git ls-files -z -o --exclude-standard)
+for path in ${skipped[@]+"${skipped[@]}"}; do say "left out of the snapshot: $path"; done
+tree=$(GIT_INDEX_FILE="$index" git write-tree) || { say "couldn't snapshot the working tree"; exit 75; }
+head=$(git rev-parse HEAD)
+if [[ "$tree" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
+  commit=$head
+else
+  commit=$(git -c user.name=agent-check -c user.email=agent-check@users.noreply.github.com commit-tree "$tree" -p "$head" -m "agent-check snapshot of $(git rev-parse --short HEAD) with local changes") || exit 75
+fi
+
+who=$(printf '%s' "${as:-agent}" | tr -c 'A-Za-z0-9._-' - | cut -c1-24)
+nonce="$who-$(date +%s)-$RANDOM"
+branch="agent-check/$nonce"
+if ! git push -q --no-verify origin "$commit:refs/heads/$branch" 2>/dev/null; then
+  say "couldn't push $branch to origin; CI can't take it"
+  exit 75
+fi
+delete_branch() { git push -q --no-verify origin --delete "$branch" >/dev/null 2>&1 || true; }
+
+dispatch=$(gh api -X POST "repos/{owner}/{repo}/actions/workflows/agent-check.yml/dispatches" \
+  -f ref=main -f "inputs[sha]=$commit" -f "inputs[nonce]=$nonce" -f "inputs[command]=$command_line" \
+  -f "inputs[artifact]=$artifact" -f "inputs[runner]=$runner" -F return_run_details=true 2>&1)
+run_id=$(printf '%s' "$dispatch" | sed -n 's/.*"workflow_run_id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | awk 'NR == 1')
+if [[ -z "$run_id" ]]; then
+  for _ in $(seq 1 20); do
+    run_id=$(gh api "repos/{owner}/{repo}/actions/workflows/agent-check.yml/runs?event=workflow_dispatch&per_page=30" \
+      --jq ".workflow_runs[] | select(.display_title | contains(\"$nonce\")) | .id" 2>/dev/null | awk 'NR == 1')
+    [[ -n "$run_id" ]] && break
+    sleep 3
+  done
+fi
+if [[ -z "$run_id" ]]; then
+  say "the Agent check workflow didn't start: $dispatch"
+  delete_branch
+  exit 75
+fi
+url=""
+for _ in $(seq 1 20); do
+  url=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq .html_url 2>/dev/null) && [[ $url == https://* ]] && break
+  url=""
+  sleep 3
+done
+[[ -n "$url" ]] || url="run $run_id"
+say "CI run $url (commit ${commit:0:12}, $command_line)"
+
+deadline=$(($(date +%s) + timeout))
+state=""
+while :; do
+  state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || state=""
+  [[ "$state" == completed* ]] && break
+  if (($(date +%s) >= deadline)); then
+    say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"
+    exit 75
+  fi
+  sleep 15
+done
+conclusion=${state#completed }
+delete_branch
+
+gh run view "$run_id" --log 2>/dev/null |
+  awk -F '\t' '$1 == "Command" && $2 == "Run" { sub(/^[0-9T:.Z-]+ /, "", $3); print $3 }' | tail -n 120
+
+if [[ "$conclusion" != success ]]; then
+  say "CI run failed ($conclusion): $url"
+  exit 1
+fi
+
+if [[ -n "$artifact" ]]; then
+  fetched=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-artifact.XXXXXX") || exit 1
+  if gh run download "$run_id" -n "agent-check-$nonce" -D "$fetched" >/dev/null 2>&1 && [[ -f "$fetched/artifact.tgz" ]]; then
+    if tar -tzf "$fetched/artifact.tgz" | awk 'NR == 1 && /^\.\// { found = 1 } END { exit !found }'; then
+      mkdir -p "$top/$artifact" && tar -xzf "$fetched/artifact.tgz" -C "$top/$artifact"
+    else
+      mkdir -p "$(dirname "$top/$artifact")" && tar -xzf "$fetched/artifact.tgz" -C "$(dirname "$top/$artifact")"
+    fi
+    say "artifact in $top/$artifact"
+  else
+    say "the run passed but its artifact didn't download: gh run download $run_id -n agent-check-$nonce"
+  fi
+  rm -rf "$fetched"
+fi
+
+if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
+  steps=" $* "
+  named=0
+  for arg in "$@"; do case "$arg" in fmt | clippy | test | schema | bundle) named=1 ;; esac; done
+  if [[ "$steps" == *" fmt "* && "$steps" == *" clippy "* ]] || [[ $named == 0 ]]; then
+    echo "run $run_id" >>"$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ci"
+    say "recorded CI run $run_id for the push guard"
+  fi
+fi
+say "CI run passed: $url"

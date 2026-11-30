@@ -44,6 +44,8 @@ Options:
 
 Environment:
   CARGO_TARGET_DIR     Where cargo builds (default: target)
+                       Outside CI the cargo builds take a build-lane slot (scripts/agent/locked cargo);
+                       scripts/agent/run --artifact <out> sends the whole build to CI when every slot is busy
   ARDIACORE_FRAMEWORK  Framework to bundle when --framework isn't given
   ARDIACORE_ENGINE_COMMIT
                        Commit whose engine key picks the prebuilt (default HEAD)
@@ -306,10 +308,12 @@ build_icon() {
 
 if [[ $skip_build -eq 0 ]]; then
   say "building ardia-app ($profile)"
-  run env CARGO_TARGET_DIR="$target_dir" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
+  slot=()
+  [[ -z "${CI:-}" && -x "$repo/scripts/agent/locked" ]] && slot=("$repo/scripts/agent/locked" cargo --wait 1500 --)
   host_flags=(build -p ardia-plugin-host)
   [[ $release -eq 1 ]] && host_flags+=(--release)
-  run env CARGO_TARGET_DIR="$target_dir" cargo "${host_flags[@]}" --manifest-path "$repo/packages/plugin-broker/Cargo.toml"
+  run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
+  run ${slot[@]+"${slot[@]}"} env CARGO_TARGET_DIR="$target_dir" cargo "${host_flags[@]}" --manifest-path "$repo/packages/plugin-broker/Cargo.toml"
 fi
 if [[ $dry -eq 0 && ! -x "$binary" ]]; then
   fail "$binary isn't built; drop --skip-build"

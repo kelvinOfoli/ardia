@@ -499,6 +499,48 @@ def checked_marker(directory):
     return set(tested), changes
 
 
+CI_WORKFLOW = ".github/workflows/agent-check.yml"
+CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: [A-Za-z0-9,_-]+)*)$")
+
+
+def ci_checked(top, inputs):
+    path = output_of(top, "rev-parse", "--path-format=absolute", "--git-dir")
+    try:
+        with open(os.path.join(path, "gpui-checks-ci")) as record:
+            ids = [line.split()[1] for line in record.read().split("\n") if re.match(r"^run [0-9]{1,15}$", line)]
+    except (OSError, TypeError):
+        return []
+    found = []
+    for run_id in reversed(ids[-5:]):
+        try:
+            response = subprocess.run(
+                ["gh", "api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}"],
+                cwd=top, capture_output=True, text=True, timeout=15,
+            )
+            run = json.loads(response.stdout) if response.returncode == 0 else None
+        except Exception:
+            run = None
+        if not run or run.get("path", "").split("@")[0] != CI_WORKFLOW or run.get("event") != "workflow_dispatch":
+            continue
+        if run.get("conclusion") != "success" or run.get("head_branch") != "main":
+            continue
+        title = CI_TITLE.match(run.get("display_title", ""))
+        if not title:
+            continue
+        sha, words = title.group(1), title.group(2).split()
+        if "--record" in words:
+            continue
+        steps = [word for word in words if word in ("fmt", "clippy", "test", "schema", "bundle")]
+        if steps and not ("fmt" in steps and "clippy" in steps):
+            continue
+        tested = set()
+        if not steps or "test" in steps:
+            crates = words[words.index("--crates") + 1] if "--crates" in words[:-1] else "all"
+            tested = {"all"} if crates == "all" else set() if crates == "none" else set(crates.split(","))
+        found.append((tested, own_changes(top, sha, inputs)))
+    return found
+
+
 def crates_needing_tests(paths):
     if any(not re.match(r"crates/[^/]+/", path) for path in paths):
         return {"all"}
@@ -563,6 +605,9 @@ def unchecked_push():
                         log_skip(top)
                         continue
                     marker = checked_marker(top)
+                    if marker is None or marker[1] != pushed or untested(marker[0], touched):
+                        if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_checked(top, inputs)):
+                            continue
                     if marker is None:
                         return top, touched, "no passing gpui-checks run is recorded in this checkout"
                     tested, changes = marker
@@ -584,8 +629,10 @@ if blocked_push:
     print(
         f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown}) and {reason}. "
         f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
-        "then push again. When the build lock is busy, use your own CARGO_TARGET_DIR: "
-        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings`, "
+        "then push again. It takes a free cargo slot on this Mac, or runs on CI (the Agent check workflow) when every "
+        "slot is busy, and either passing run counts. If a test fails only because of this Mac (load, FSEvents), run "
+        f"`GPUI_CHECKS_CI=1 {CHECK_COMMAND}`; its passing run counts. Or run "
+        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings` yourself, "
         "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
         "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
         "a commit or edit of your own Rust changes after the run does. "

@@ -30,7 +30,7 @@ pub struct UndoHistory {
 }
 
 impl UndoHistory {
-    pub fn record(&mut self, before: TextState, kind: EditKind) {
+    pub fn record(&mut self, before: TextState, kind: EditKind) -> bool {
         let coalesce =
             kind != EditKind::Discrete && self.open_run == Some(kind) && !self.undo.is_empty();
         if !coalesce {
@@ -41,6 +41,19 @@ impl UndoHistory {
         }
         self.open_run = (kind != EditKind::Discrete).then_some(kind);
         self.redo.clear();
+        coalesce
+    }
+
+    pub fn grow_deleted_span(&mut self, deleted: Range<usize>) {
+        let Some(last) = self.undo.last_mut() else {
+            return;
+        };
+        let span = last.selection.clone();
+        if deleted.end == span.start {
+            last.selection = deleted.start..span.end;
+        } else if deleted.start == span.start {
+            last.selection = span.start..span.end + deleted.len();
+        }
     }
 
     pub fn break_typing(&mut self) {
@@ -154,13 +167,48 @@ pub enum CaseChange {
     Capitalize,
 }
 
+fn splits_words(text: &str, at: usize, separator: char) -> bool {
+    if !matches!(separator, '.' | ':') {
+        return false;
+    }
+    let end = at + separator.len_utf8();
+    let whole_grapheme = text[at..].graphemes(true).next().map(str::len) == Some(end - at);
+    let before = text[..at].chars().next_back();
+    let after = text[end..].chars().next();
+    let between_digits =
+        before.is_some_and(char::is_numeric) && after.is_some_and(char::is_numeric);
+    whole_grapheme && !between_digits
+}
+
+pub fn word_pieces(text: &str) -> Vec<(usize, &str)> {
+    let mut pieces = Vec::new();
+    for (index, piece) in text.split_word_bound_indices() {
+        let mut start = 0;
+        for (at, separator) in piece.char_indices() {
+            if at == 0 || !splits_words(text, index + at, separator) {
+                continue;
+            }
+            if at > start {
+                pieces.push((index + start, &piece[start..at]));
+            }
+            let end = at + separator.len_utf8();
+            pieces.push((index + at, &piece[at..end]));
+            start = end;
+        }
+        if start < piece.len() {
+            pieces.push((index + start, &piece[start..]));
+        }
+    }
+    pieces
+}
+
 pub fn change_case(text: &str, change: CaseChange) -> String {
     match change {
         CaseChange::Upper => text.to_uppercase(),
         CaseChange::Lower => text.to_lowercase(),
-        CaseChange::Capitalize => text
-            .split_word_bounds()
-            .map(|word| {
+        CaseChange::Capitalize => word_pieces(text)
+            .into_iter()
+            .map(|(_, word)| {
                 let mut chars = word.chars();
                 match chars.next() {
                     Some(first) if first.is_alphanumeric() => {
@@ -175,7 +223,7 @@ pub fn change_case(text: &str, change: CaseChange) -> String {
 
 pub fn word_range_at(text: &str, offset: usize) -> Range<usize> {
     let mut fallback = offset..offset;
-    for (index, piece) in text.split_word_bound_indices() {
+    for (index, piece) in word_pieces(text) {
         let range = index..index + piece.len();
         let wordy = piece.chars().any(char::is_alphanumeric);
         if (range.contains(&offset) || range.end == offset) && wordy {
@@ -742,6 +790,12 @@ mod tests {
         assert_eq!(word_range_at("open the door", 4), 0..4);
         assert_eq!(word_range_at("open  door", 5), 6..10);
         assert_eq!(word_range_at("", 0), 0..0);
+        assert_eq!(word_range_at("example.com", 9), 8..11);
+        assert_eq!(word_range_at("example.com", 2), 0..7);
+        assert_eq!(
+            change_case("visit example.com", CaseChange::Capitalize),
+            "Visit Example.Com"
+        );
     }
 
     #[test]

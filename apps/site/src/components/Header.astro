@@ -467,8 +467,19 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     color: var(--paper);
     text-shadow: none;
   }
-  .donate-pop[data-lg-tone="light"] :global(.amount:hover) {
+  .donate-pop[data-lg-tone="light"] :global(.amount:hover),
+  .donate-pop[data-lg-tone="light"] :global(.amount:focus-visible),
+  .donate-pop[data-lg-tone="light"] :global(.amount-form:focus-within),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info:hover .info-btn),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info:focus-within .info-btn),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info[data-open] .info-btn) {
     color: var(--day-ink);
+    box-shadow:
+      0 0 0 1.5px rgb(22 19 15 / 0.48),
+      0 8px 20px rgb(5 8 18 / 0.16);
+  }
+  .donate-pop[data-lg-tone="light"] :global(.info-card) {
+    text-shadow: none;
   }
   .donate-pop[data-lg-ready] :global(.sixseven),
   .donate-pop[data-lg-ready] :global(.frequency input:checked + span),
