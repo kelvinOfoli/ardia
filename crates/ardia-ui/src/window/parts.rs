@@ -53,7 +53,11 @@ fn drawn_live(pane: EntityId) -> bool {
 const ACTIVE_FOR: Duration = Duration::from_millis(1000);
 
 pub fn note_activity(pane: EntityId) {
-    ACTIVE.with(|active| active.borrow_mut().insert(pane, Instant::now()));
+    ACTIVE.with(|active| {
+        active
+            .borrow_mut()
+            .insert(pane, crate::sidebar::motion_clock::now())
+    });
 }
 
 pub fn note_building_activity() {
@@ -67,7 +71,7 @@ pub fn active(pane: EntityId) -> bool {
         active
             .borrow()
             .get(&pane)
-            .is_some_and(|at| at.elapsed() < ACTIVE_FOR)
+            .is_some_and(|at| crate::sidebar::motion_clock::since(*at) < ACTIVE_FOR)
     })
 }
 

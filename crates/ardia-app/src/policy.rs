@@ -136,6 +136,17 @@ impl HostPolicy for AppPolicy {
             .is_some_and(|coordinator| coordinator.holds_system_quit())
     }
 
+    fn context_menu_items(
+        &self,
+        _tab: EngineTabId,
+        target: &ardia_engine::ContextMenuTarget,
+    ) -> Vec<ardia_engine::ContextMenuItem> {
+        self.coordinator
+            .upgrade()
+            .map(|coordinator| coordinator.context_menu_items_for(target))
+            .unwrap_or_default()
+    }
+
     fn run_context_menu(
         &self,
         tab: EngineTabId,

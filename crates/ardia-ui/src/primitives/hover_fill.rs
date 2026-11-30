@@ -290,7 +290,7 @@ pub fn resolve_interaction(
     cx: &mut App,
 ) -> Interaction {
     let quiet = cx.reduce_motion();
-    let now = Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let interaction = state.update(cx, |state, _| {
         let shown = shown(state.hovered(), state.pressed());
         state.resolve(shown, instant || quiet, now)
@@ -326,7 +326,7 @@ pub fn track_press(
     let release = |state: &Entity<PressState>, cx: &mut App| {
         state.update(cx, |state, cx| {
             if state.pressed() {
-                state.set_pressed(false, Instant::now());
+                state.set_pressed(false, crate::sidebar::motion_clock::now());
                 cx.notify();
             }
         });
@@ -334,14 +334,14 @@ pub fn track_press(
     element
         .on_hover(move |hovered, _, cx| {
             hover_state.update(cx, |state, cx| {
-                state.set_hovered(*hovered, Instant::now());
+                state.set_hovered(*hovered, crate::sidebar::motion_clock::now());
                 cx.notify();
             });
         })
         .capture_any_mouse_down(move |event, _, cx| {
             if event.button == MouseButton::Left {
                 down_state.update(cx, |state, cx| {
-                    state.set_pressed(true, Instant::now());
+                    state.set_pressed(true, crate::sidebar::motion_clock::now());
                     cx.notify();
                 });
             }

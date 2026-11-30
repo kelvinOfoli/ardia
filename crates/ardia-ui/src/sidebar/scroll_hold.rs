@@ -43,7 +43,7 @@ pub fn hold_enter(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    if settle_left(window_key, Instant::now()).is_zero() {
+    if settle_left(window_key, crate::sidebar::motion_clock::now()).is_zero() {
         return false;
     }
     let start_settling = HELD.with(|held| {
@@ -82,7 +82,7 @@ fn settle_when_still(window_key: String, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             loop {
-                let left = settle_left(&window_key, Instant::now());
+                let left = settle_left(&window_key, crate::sidebar::motion_clock::now());
                 if left.is_zero() {
                     break;
                 }

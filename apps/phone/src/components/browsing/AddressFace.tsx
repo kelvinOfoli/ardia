@@ -89,11 +89,8 @@ export function DestinationFallbackLeaf({ shownId, leafId, style }: { shownId: s
     const previewShown = pageBarPreviewShown.value;
     return { opacity: destinationStandsIn(lifted, shownId, previewShown) && lifted !== leafId ? 1 : 0 };
   }, [shownId, leafId]);
-  const privateGlyph = useAnimatedStyle(() => {
-    const lifted = destination.id.value;
-    const table = destinationAddresses.value;
-    return { opacity: table[lifted]?.isPrivate ? 1 : 0, width: table[lifted]?.isPrivate ? floatingBarLayout.privateSymbol : 0 };
-  });
+  const privateGlyph = useAnimatedStyle(() => ({ opacity: destinationAddresses.value[destination.id.value]?.isPrivate ? 1 : 0 }));
+  const privateGlyphWidth = useAnimatedStyle(() => ({ width: destinationAddresses.value[destination.id.value]?.isPrivate ? floatingBarLayout.privateSymbol : 0 }));
   const host = useAnimatedProps(() => {
     const lifted = destination.id.value;
     const table = destinationAddresses.value;
@@ -102,7 +99,7 @@ export function DestinationFallbackLeaf({ shownId, leafId, style }: { shownId: s
   return (
     <Animated.View testID="floatingBarDestinationLeaf" collapsable={false} pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={[StyleSheet.absoluteFill, styles.leafStack, shows]}>
       <View style={[styles.leaf, style]} pointerEvents="none">
-        <Animated.View style={[styles.privateGlyph, privateGlyph]}>
+        <Animated.View style={[styles.privateGlyph, privateGlyphWidth, privateGlyph]}>
           <Symbol name={privateMark} size={floatingBarLayout.privateSymbol} color={ink.secondary} />
         </Animated.View>
         <AnimatedHost testID="floatingBarDestinationHost" editable={false} caretHidden underlineColorAndroid="transparent" maxFontSizeMultiplier={floatingBarLayout.maxTextScale} animatedProps={host} style={[styles.host, styles.hostField, { color: ink.foreground }]} />

@@ -137,12 +137,12 @@ test("a copy to the phone is written whole beside the folder, checked, then rena
 test("a write that lands late, as on the F4, is waited for and then put in place", async () => {
   const { phone, phoneSide, files, mac } = relayWorld();
   fs.writeFileSync(path.join(mac, "a.nns"), "late bytes");
-  process.env.FAKE_ADB_WRITE_DELAY_MS = "600";
+  process.env.FAKE_ADB_WRITE_LANDS_AFTER_CHECKS = "2";
   try {
     const sent = await copyInto(phoneSide, ["cat", [path.join(mac, "a.nns")]], path.join(phone, "a.nns"));
-    assert.ok(sent.attempts > 1, `checked ${sent.attempts} time(s)`);
+    assert.equal(sent.attempts, 3);
   } finally {
-    delete process.env.FAKE_ADB_WRITE_DELAY_MS;
+    delete process.env.FAKE_ADB_WRITE_LANDS_AFTER_CHECKS;
   }
   assert.equal(fs.readFileSync(path.join(phone, "a.nns"), "utf8"), "late bytes");
   assert.deepEqual(files(partsFolder(phone)), []);
@@ -150,11 +150,11 @@ test("a write that lands late, as on the F4, is waited for and then put in place
 
 test("the probe passes on a phone whose writes land late", async () => {
   const { phone, opts, files } = relayWorld();
-  process.env.FAKE_ADB_WRITE_DELAY_MS = "400";
+  process.env.FAKE_ADB_WRITE_LANDS_AFTER_CHECKS = "1";
   try {
     await probePhone(opts);
   } finally {
-    delete process.env.FAKE_ADB_WRITE_DELAY_MS;
+    delete process.env.FAKE_ADB_WRITE_LANDS_AFTER_CHECKS;
   }
   assert.deepEqual(files(phone), []);
 });

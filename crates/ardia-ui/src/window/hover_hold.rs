@@ -147,7 +147,7 @@ pub fn note_peek_arrived(window: &str, at: Instant) {
 }
 
 pub fn sidebar_sliding(window: &str) -> bool {
-    let now = Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     SLIDES.with(|slides| {
         slides
             .borrow()
