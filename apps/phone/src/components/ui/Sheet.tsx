@@ -385,10 +385,11 @@ function FloatingCard({ gesture, panel, motion: { shown, rest, drag, halfRest, s
   });
   const top = useAnimatedStyle(() => ({ transform: [{ translateY: Math.min(rest.value + drag.value, halfRest.value) }] }));
   const rows = useAnimatedStyle(() => ({ transform: [{ translateY: Math.min(rest.value + drag.value, halfRest.value) }] }));
-  const bottom = useAnimatedStyle(() => {
+  const bottom = useAnimatedStyle(() => ({ transform: [{ translateY: -Math.min(rest.value + drag.value, halfRest.value) }] }));
+  const bottomCorners = useAnimatedStyle(() => {
     const window = Math.min(rest.value + drag.value, halfRest.value);
     const radius = (halfRest.value > 0 ? clampedProgress(window, halfRest.value) : 0) * (floatingSheetLayout.bottomRadius / scale);
-    return { transform: [{ translateY: -window }], borderBottomLeftRadius: radius, borderBottomRightRadius: radius };
+    return { borderBottomLeftRadius: radius, borderBottomRightRadius: radius };
   });
   const handle = floatingSheetLayout.grabber;
   return (
@@ -404,7 +405,7 @@ function FloatingCard({ gesture, panel, motion: { shown, rest, drag, halfRest, s
         style={[styles.floatingCard, { height, left: insets.left, right: insets.right }, card]}
       >
         <Animated.View testID="floatingSheetTop" style={[styles.floatingTop, { height }, top]}>
-          <Animated.View testID="sheetFill" style={[styles.floatingBottom, { backgroundColor: fill }, bottom]}>
+          <Animated.View testID="sheetFill" style={[styles.floatingBottom, { backgroundColor: fill }, bottomCorners, bottom]}>
             <Animated.View testID="floatingSheetContent" style={[styles.floatingContent, { paddingBottom: insets.bottom }, rows]}>
               {children}
               <View

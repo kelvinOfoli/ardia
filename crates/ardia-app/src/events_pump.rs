@@ -879,6 +879,14 @@ impl AppCoordinator {
             EngineEvent::NotificationRefused { tab, frame_id, id } => {
                 self.refused_page_notification(tab, frame_id, id);
             }
+            EngineEvent::ContextMenuCommand {
+                tab,
+                item,
+                text,
+                modifiers,
+            } => {
+                self.context_menu_command(tab, &item, &text, &modifiers);
+            }
             EngineEvent::ShareFromContextMenu { tab, share } => {
                 self.share_from_context_menu(tab, &share);
             }
@@ -904,7 +912,6 @@ impl AppCoordinator {
             | EngineEvent::PipChanged { .. }
             | EngineEvent::PipActivity { .. }
             | EngineEvent::AutofillSuggestionsShown { .. }
-            | EngineEvent::ContextMenuCommand { .. }
             | EngineEvent::ContextMenuShown { .. }
             | EngineEvent::NavigationBecameDownload { .. }
             | EngineEvent::Responsive { .. } => {}

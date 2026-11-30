@@ -31,12 +31,7 @@ const REDRAWS_OR_LAYS_OUT = new Set([
 ]);
 
 const KNOWN = {
-  "components/browsing/AddressFace.tsx": 1,
-  "components/browsing/PageMenu.tsx": 2,
   "components/search/SearchTray.tsx": 1,
-  "components/ui/MaterialSurfaces.tsx": 1,
-  "components/ui/PressInPlace.tsx": 1,
-  "components/ui/Sheet.tsx": 1,
 };
 
 function sources(dir) {
@@ -45,6 +40,33 @@ function sources(dir) {
     if (statSync(path).isDirectory()) return sources(path);
     return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [path] : [];
   });
+}
+
+function braceKind(body, at, enclosing) {
+  if (enclosing === "pattern") return "pattern";
+  const before = body.slice(0, at).trimEnd();
+  if (/\b(const|let|var)$/.test(before)) return "pattern";
+  return /[(,:[=?|&]$/.test(before) || /\breturn$/.test(before) ? "object" : "block";
+}
+
+function objectKeys(body) {
+  const keys = new Set();
+  const open = [];
+  for (let at = 0; at < body.length; at += 1) {
+    const char = body[at];
+    if (char === "{") open.push(braceKind(body, at, open.at(-1)));
+    else if (char === "[") open.push(open.at(-1) === "pattern" || /\b(const|let|var)$/.test(body.slice(0, at).trimEnd()) ? "pattern" : "[");
+    else if (char === "(") open.push("(");
+    else if (char === "}" || char === ")" || char === "]") open.pop();
+    else if (open.at(-1) === "object" && /[A-Za-z]/.test(char) && !/[\w$.]/.test(body[at - 1] ?? "")) {
+      const key = /^[A-Za-z]+/.exec(body.slice(at))[0];
+      const before = body.slice(0, at).trimEnd().at(-1);
+      const after = body.slice(at + key.length).trimStart()[0];
+      if ((before === "{" || before === ",") && (after === ":" || after === "," || after === "}")) keys.add(key);
+      at += key.length - 1;
+    }
+  }
+  return keys;
 }
 
 export function mixedStyles(text) {
@@ -58,7 +80,7 @@ export function mixedStyles(text) {
       else if (text[at] === ")") depth -= 1;
       at += 1;
     }
-    const keys = new Set([...text.slice(opener.lastIndex, at).matchAll(/[{,]\s*([A-Za-z]+)\s*:/g)].map((key) => key[1]));
+    const keys = objectKeys(text.slice(opener.lastIndex, at));
     const perFrame = [...keys].filter((key) => PER_FRAME.has(key));
     const heavy = [...keys].filter((key) => REDRAWS_OR_LAYS_OUT.has(key));
     if (perFrame.length && heavy.length) found.push({ line: text.slice(0, match.index).split("\n").length, perFrame, heavy });
@@ -94,4 +116,22 @@ test("the list of known mixed styles only shrinks", () => {
 test("the check sees a radius beside a scale and not two styles kept apart", () => {
   assert.equal(mixedStyles("const a = useAnimatedStyle(() => ({ transform: [{ scale: s.value }], borderRadius: r }));").length, 1);
   assert.equal(mixedStyles("const a = useAnimatedStyle(() => ({ transform: [{ scale: s.value }] }));\nconst b = useAnimatedStyle(() => ({ borderRadius: r }));").length, 0);
+});
+
+test("the check sees a prop written as a shorthand", () => {
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => { const borderRadius = r.value; return { transform: [{ scale: s.value }], borderRadius }; });").length, 1);
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => ({ opacity, width }));").length, 1);
+});
+
+test("the check doesn't read a call's arguments or a destructured name as a returned prop", () => {
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => { const pose = place(side, at, width); return { opacity: pose.o, transform: [{ translateX: pose.x }] }; });").length, 0);
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => { const { pose: p, top, place } = placed.value; return { opacity: p.o, transform: [{ translateY: top }] }; });").length, 0);
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => { const { layout: { width } } = metrics.value; return { opacity: width > 0 ? 1 : 0 }; });").length, 0);
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => { const [{ width }] = sizes.value; return { opacity: width > 0 ? 1 : 0 }; });").length, 0);
+});
+
+test("the check reads an object that follows a logical operator", () => {
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => { return cached.value || { transform: [{ scale: s.value }], borderRadius: r.value }; });").length, 1);
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => cached.value ?? { opacity: o.value, width: w.value });").length, 1);
+  assert.equal(mixedStyles("const a = useAnimatedStyle(() => (on.value && { transform: [{ scale: s.value }], borderRadius: r.value }) || {});").length, 1);
 });

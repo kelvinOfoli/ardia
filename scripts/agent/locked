@@ -13,7 +13,10 @@
 #     AC_CARGO_BUILD_SLOTS slots (default 2) at cores/slots jobs each; --check takes one of AC_CARGO_CHECK_SLOTS check
 #     slots (default 1) at a quarter of the cores, for fmt, clippy and test runs before a push, so they never queue behind
 #     an app build, and falls back to a free build slot. CARGO_BUILD_JOBS is set to the slot's jobs and RUSTC_WRAPPER
-#     to sccache when it is installed. A command already inside a cargo slot runs straight through. Measured on mini
+#     to sccache when it is installed. Test threads are left alone: the GPUI tests mostly wait, an ardia-ui run used
+#     0.6 cores uncapped and took 3x as long at two threads (#5517). On the owner's working Mac (the
+#     file ~/.config/ardia/owner-mac exists; AC_OWNER_MAC_MARKER moves it) every slot gets half its usual jobs, so
+#     agents' Rust work stays under half its cores. A command already inside a cargo slot runs straight through. Measured on mini
 #     (#5293): two builds and two test runs took 644 s in two half-core slots, 646 s unlimited (four at all cores,
 #     18.4 GB peak against 14.0 GB) and 769 s in one all-core slot. To fall back to CI instead of waiting, use
 #     scripts/agent/run.
@@ -245,6 +248,11 @@ if [[ $name == cargo ]]; then
   check_slots=${AC_CARGO_CHECK_SLOTS:-1}
   [[ "$build_slots$check_slots" =~ ^[0-9]+$ ]] && ((build_slots >= 1)) || { echo "locked: AC_CARGO_BUILD_SLOTS and AC_CARGO_CHECK_SLOTS take whole numbers, at least one build slot" >&2; exit 64; }
   cores=$(cpu_count)
+  owner_mac=""
+  if [[ -e "${AC_OWNER_MAC_MARKER:-$HOME/.config/ardia/owner-mac}" ]]; then
+    owner_mac=1
+    cores=$(((cores + 1) / 2))
+  fi
   build_jobs=$(slot_jobs "$cores" build "$build_slots")
   check_jobs=$(slot_jobs "$cores" check "$check_slots")
   lanes=()
@@ -260,7 +268,9 @@ if [[ $name == cargo ]]; then
   }
   if ((who == 1)); then
     listing
-    printf 'load %s on %s cores\n' "$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}' || cut -d' ' -f1 /proc/loadavg)" "$cores"
+    owner_note=""
+    [[ -n "$owner_mac" ]] && owner_note=" (the owner's working Mac: slots use half of them)"
+    printf 'load %s on %s cores%s\n' "$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}' || cut -d' ' -f1 /proc/loadavg)" "$(cpu_count)" "$owner_note"
     exit 0
   fi
   caller_started=${AC_LOCKED_STARTED:-}
