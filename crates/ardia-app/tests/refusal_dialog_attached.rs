@@ -167,6 +167,7 @@ mod harness {
             || dialogs_open(app) == 0,
             "the dialog to close once answered",
         );
+        host.settle();
         assert!(
             !host.quit_requested(),
             "closing the dialog never quits the app by itself ({what})"
@@ -367,6 +368,7 @@ mod os {
         screen: usize,
     }
 
+    const SETTLE: Duration = Duration::from_millis(300);
     const RETURN: u32 = 0xff0d;
     const ESCAPE: u32 = 0xff1b;
 
@@ -409,6 +411,10 @@ mod os {
         fn pump_for(&self, duration: Duration) {
             let until = Instant::now() + duration;
             self.pump_until(|| Instant::now() >= until, "a short pump");
+        }
+
+        pub fn settle(&self) {
+            self.pump_for(SETTLE);
         }
 
         fn window(shown: &Shown) -> xproto::Window {
@@ -589,6 +595,11 @@ mod os {
                     MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 10, QS_ALLINPUT);
                 }
             }
+        }
+
+        pub fn settle(&self) {
+            let until = Instant::now() + Duration::from_millis(300);
+            self.pump_until(|| Instant::now() >= until, "the host loop to settle");
         }
 
         fn hwnd(shown: &Shown) -> HWND {

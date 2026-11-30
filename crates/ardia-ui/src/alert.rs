@@ -26,6 +26,7 @@ pub const DISPLAY_EDGE: f32 = 48.0;
 pub const LEAST_HEIGHT: f32 = 280.0;
 pub const LEAST_DETAIL: f32 = 48.0;
 pub const NO_DISPLAY_MOST_HEIGHT: f32 = 560.0;
+pub const MOST_HEIGHT: f32 = 640.0;
 pub const WINDOW_TITLE: &str = "Ardia";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -337,7 +338,9 @@ pub fn placement(cx: &App) -> (Bounds<Pixels>, Pixels) {
     let area = display.visible_bounds();
     let top = area.origin.y + area.size.height * TOP_FRACTION;
     let left = area.origin.x + (area.size.width - width) / 2.0;
-    let most = (area.bottom() - top - gpui::px(DISPLAY_EDGE)).max(gpui::px(LEAST_HEIGHT));
+    let most = (area.bottom() - top - gpui::px(DISPLAY_EDGE))
+        .min(px(MOST_HEIGHT))
+        .max(gpui::px(LEAST_HEIGHT));
     let first = px(FIRST_HEIGHT).min(most);
     (Bounds::new(point(left, top), size(width, first)), most)
 }
@@ -490,6 +493,23 @@ mod tests {
         );
         cx.simulate_click(buttons[1].center(), Modifiers::none());
         assert_eq!(*picks.borrow(), vec![1]);
+    }
+
+    #[gpui::test]
+    fn the_window_opens_inside_the_display_and_never_grows_past_it(cx: &mut TestAppContext) {
+        let (bounds, most, area) = cx.update(|cx| {
+            let (bounds, most) = placement(cx);
+            let area = cx.primary_display().map(|display| display.visible_bounds());
+            (bounds, most, area)
+        });
+        let area = area.expect("the test platform has a display");
+        assert!(most <= px(MOST_HEIGHT));
+        assert!(bounds.size.height <= most);
+        assert!(bounds.left() >= area.left() && bounds.right() <= area.right());
+        assert!(
+            bounds.top() + most <= area.bottom(),
+            "{bounds:?} grown to {most:?} stays inside {area:?}"
+        );
     }
 
     #[gpui::test]

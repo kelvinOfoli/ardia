@@ -1474,6 +1474,7 @@ pub fn ask_in_window(
     pending: Option<PendingCounts>,
     answered: impl FnOnce(Answer, Refusal, &mut gpui::App) + 'static,
 ) {
+    let quit_mode = cx.quit_mode();
     cx.set_quit_mode(gpui::QuitMode::Explicit);
     note_refusal(&refusal, pending.as_ref());
     let dialog = refusal_dialog(&refusal);
@@ -1488,7 +1489,10 @@ pub fn ask_in_window(
         move |answer: Answer, cx: &mut gpui::App| {
             let taken = shared.borrow_mut().take();
             if let Some((refusal, answered)) = taken {
-                cx.defer(move |cx| answered(answer, refusal, cx));
+                cx.defer(move |cx| {
+                    cx.set_quit_mode(quit_mode);
+                    answered(answer, refusal, cx)
+                });
             }
         }
     };
@@ -3289,11 +3293,22 @@ mod tests {
 
     #[gpui::test]
     fn the_drawn_dialog_continues_and_closes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::LastWindowClosed));
         let (heard, mut visual) = ask_drawn(cx);
+        assert_eq!(
+            cx.update(|cx| cx.quit_mode()),
+            gpui::QuitMode::Explicit,
+            "closing the dialog can't end the app"
+        );
         visual.simulate_keystrokes("tab space");
         visual.run_until_parked();
         assert_eq!(*heard.borrow(), vec![(Answer::ContinueWithoutBackup, true)]);
         assert!(cx.update(|cx| cx.windows().is_empty()), "the dialog closed");
+        assert_eq!(
+            cx.update(|cx| cx.quit_mode()),
+            gpui::QuitMode::LastWindowClosed,
+            "the app's own quit policy is back once answered"
+        );
     }
 
     #[gpui::test]
