@@ -209,7 +209,12 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
   `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).
   Only the owner can skip it, by starting the session with `ARDIA_SKIP_PUSH_CHECKS=1`; each skip is logged in
-  `ardia-skipped-push-checks.log` in the git common dir.
+  `ardia-skipped-push-checks.log` in the git common dir. `.claude/settings.json` runs the guards through
+  `scripts/agent/guard-launch <guard>`, which execs origin/main's copy (cached by blob in `<git common dir>/ardia-guard/`)
+  and keeps `<git common dir>/hooks/pre-push` installed, so a push from an old worktree, a script or a non-Claude
+  tool is judged by `guard-git --pre-push` with the same rules (`scripts/agent/worktree-setup` installs it too;
+  a foreign pre-push hook or a `core.hooksPath` is left alone). `git push --no-verify` skips only that hook, and
+  `agent-check/*` snapshot refs are never judged.
 - **Set up a worktree's dependencies with `scripts/agent/worktree-setup <worktree>`** (`--help`), never by
   copying or APFS-cloning `node_modules` or `Pods`: a `cp -Rc` of the JS dependencies writes about 93k inodes and
   keeps fseventsd above 100% CPU for its length, and its deletion costs the same again. The script links each

@@ -205,14 +205,20 @@ fn ghost_folder_art(c: &Chrome, group: &TabGroup) -> Option<crate::sidebar::drag
     })
 }
 
+fn title_measurer(label: SharedString, size: f32, height: f32) -> gpui::Div {
+    div().invisible().child(
+        fade_label(label, gpui::transparent_black(), size)
+            .weight(FontWeight::MEDIUM)
+            .line_height(height)
+            .hug(),
+    )
+}
+
 fn title(c: &Chrome, group: &TabGroup, label: SharedString) -> AnyElement {
     let color = group_title_color(c.look.dark, c.look.high_contrast);
     let mark = shared_mark(c, group);
     let height = c.points(18.);
-    let measurer = fade_label(label.clone(), gpui::transparent_black(), c.points(13.))
-        .weight(FontWeight::MEDIUM)
-        .line_height(height)
-        .hug();
+    let measurer = title_measurer(label.clone(), c.points(13.), height);
     let shown = fade_label(label, color, c.points(13.))
         .weight(FontWeight::MEDIUM)
         .line_height(height)
@@ -1468,6 +1474,16 @@ impl RenderOnce for GroupBlock {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_title_measurer_paints_nothing_so_a_colour_emoji_is_drawn_once() {
+        let mut measurer = title_measurer("🐜 Ants".into(), 13.0, 18.0);
+        assert_eq!(
+            gpui::Styled::style(&mut measurer).visibility,
+            Some(gpui::Visibility::Hidden),
+            "colour emoji ignore the transparent text colour, so the measuring copy has to be hidden"
+        );
+    }
     use super::*;
 
     #[test]

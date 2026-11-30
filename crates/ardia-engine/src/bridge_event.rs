@@ -85,12 +85,53 @@ fn typed<T: for<'de> serde::Deserialize<'de> + Default>(event: &Value, field: &s
     decode(event.get(field))
 }
 
+pub const TAB_TOPIC_EVENTS: &[&str] = &[
+    "title",
+    "url",
+    "loading",
+    "progress",
+    "navigationState",
+    "committed",
+    "themeColor",
+    "zoom",
+    "audio",
+    "favicon",
+    "statusText",
+    "findMatches",
+    "failLoad",
+    "rendererGone",
+    "security",
+    "focus",
+    "discarded",
+    "becameDownload",
+    "popupBlocked",
+    "unresponsive",
+    "responsive",
+    "fullscreen",
+    "tabInserted",
+    "tabRemoved",
+    "tabActivated",
+    "willClose",
+];
+
+pub const MAC_ONLY_EVENTS: &[&str] = &[
+    "windowCreatedByEngine",
+    "windowClosed",
+    "scrollAck",
+    "overscroll",
+];
+
+pub const DECIMAL_ID_FIELDS: &[&str] = &["request"];
+
 pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
-    let event: Value = serde_json::from_str(json).ok()?;
+    decode_bridge_value(&serde_json::from_str(json).ok()?)
+}
+
+pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
     let name = event.get("event")?.as_str()?;
-    let tab = id(&event, "tab", EngineTabId::from_raw);
-    let window = id(&event, "window", EngineWindowId::from_raw);
-    let profile = id(&event, "profile", EngineProfileId::from_raw);
+    let tab = id(event, "tab", EngineTabId::from_raw);
+    let window = id(event, "window", EngineWindowId::from_raw);
+    let profile = id(event, "profile", EngineProfileId::from_raw);
     let in_window = || Some((window?, tab?));
     Some(match name {
         "started" => EngineEvent::Started,
@@ -98,43 +139,43 @@ pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
         "quitCancelled" => EngineEvent::QuitCancelled,
         "permissionRequest" => EngineEvent::PermissionRequested {
             tab,
-            request: typed(&event, "request"),
+            request: typed(event, "request"),
         },
         "permissionDismissed" => EngineEvent::PermissionDismissed {
-            request_id: text(&event, "requestId"),
+            request_id: text(event, "requestId"),
         },
         "extensionSidePanel" => EngineEvent::ExtensionSidePanel {
             tab,
-            panel: object(&event, "panel"),
+            panel: object(event, "panel"),
         },
         "extensionActionPopup" => EngineEvent::ExtensionActionPopup {
             tab,
-            popup: object(&event, "popup"),
+            popup: object(event, "popup"),
         },
         "extensionActionShortcut" => EngineEvent::ExtensionActionShortcut {
             tab,
-            shortcut: object(&event, "shortcut"),
+            shortcut: object(event, "shortcut"),
         },
         "extensionInstallPrompt" => EngineEvent::ExtensionInstallPrompt {
             profile,
             tab,
-            prompt: typed(&event, "prompt"),
+            prompt: typed(event, "prompt"),
         },
         "extensionInstallFailed" => EngineEvent::ExtensionInstallFailed {
             tab,
-            message: text(&event, "message"),
+            message: text(event, "message"),
         },
         "deviceChooser" => EngineEvent::DeviceChooser {
             tab,
-            chooser: typed(&event, "chooser"),
+            chooser: typed(event, "chooser"),
         },
         "castDialog" => EngineEvent::CastDialog {
             tab,
-            dialog: typed(&event, "dialog"),
+            dialog: typed(event, "dialog"),
         },
         "castRoutes" => EngineEvent::CastRoutes {
             profile,
-            routes: list(&event, "routes")
+            routes: list(event, "routes")
                 .iter()
                 .filter_map(|route| serde_json::from_value(route.clone()).ok())
                 .collect(),
@@ -142,15 +183,15 @@ pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
         "windowCreatedByEngine" => EngineEvent::WindowCreatedByEngine {
             window: window?,
             profile,
-            kind: NewBrowserKind::parse(&text(&event, "kind")),
+            kind: NewBrowserKind::parse(&text(event, "kind")),
         },
         "tabInserted" => {
             let (window, tab) = in_window()?;
             EngineEvent::TabInserted {
                 window,
                 tab,
-                opener: id(&event, "opener", EngineTabId::from_raw),
-                disposition: text(&event, "disposition"),
+                opener: id(event, "opener", EngineTabId::from_raw),
+                disposition: text(event, "disposition"),
             }
         }
         "tabRemoved" => {
@@ -166,7 +207,7 @@ pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
             EngineEvent::DevToolsChanged {
                 window,
                 tab,
-                open: flag(&event, "open"),
+                open: flag(event, "open"),
             }
         }
         "fullscreen" => {
@@ -174,7 +215,7 @@ pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
             EngineEvent::FullscreenChanged {
                 window,
                 tab,
-                fullscreen: flag(&event, "fullscreen"),
+                fullscreen: flag(event, "fullscreen"),
             }
         }
         "passwordPrompt" => {
@@ -182,7 +223,7 @@ pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
             EngineEvent::PasswordPrompt {
                 window,
                 tab,
-                prompt: typed(&event, "prompt"),
+                prompt: typed(event, "prompt"),
             }
         }
         "autofillPrompt" => {
@@ -190,48 +231,48 @@ pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
             EngineEvent::AutofillPrompt {
                 window,
                 tab,
-                prompt: typed(&event, "prompt"),
+                prompt: typed(event, "prompt"),
             }
         }
         "showRequested" => EngineEvent::ShowRequested {
             window: window?,
-            active: flag(&event, "active"),
+            active: flag(event, "active"),
         },
         "closeCancelled" => EngineEvent::WindowCloseCancelled { window: window? },
         "canTakeTabs" => EngineEvent::WindowCanTakeTabs { window: window? },
         "confirmCloseWithDownloads" => EngineEvent::ConfirmCloseWithDownloads {
             window: window?,
-            count: integer(&event, "count"),
+            count: integer(event, "count"),
             request: event.get("request").and_then(Value::as_u64)?,
         },
         "windowClosed" => EngineEvent::WindowClosed { window: window? },
         "openUrls" => EngineEvent::OpenUrls {
-            urls: list(&event, "urls")
+            urls: list(event, "urls")
                 .iter()
                 .filter_map(|url| url.as_str().map(str::to_owned))
                 .collect(),
-            sender: url_sender(&event),
+            sender: url_sender(event),
         },
         "continueActivity" => EngineEvent::ContinuedActivity {
-            url: Some(text(&event, "url")).filter(|url| !url.is_empty())?,
+            url: Some(text(event, "url")).filter(|url| !url.is_empty())?,
         },
         "reopen" => EngineEvent::DockReopen {
-            has_visible_windows: flag(&event, "visible"),
+            has_visible_windows: flag(event, "visible"),
         },
         "menuCommand" => EngineEvent::MenuCommand {
-            command: text(&event, "command"),
-            arg: optional_text(&event, "arg"),
+            command: text(event, "command"),
+            arg: optional_text(event, "arg"),
         },
         "scrollAck" => EngineEvent::PageScroll {
-            view: view(&event)?,
+            view: view(event)?,
             ack: PageScrollAck::from_raw(event.get("ack").and_then(Value::as_i64).unwrap_or(1)),
-            consumed: flag(&event, "consumed"),
+            consumed: flag(event, "consumed"),
         },
         "overscroll" => EngineEvent::PageOverscroll {
-            view: view(&event)?,
-            allows_horizontal: flag(&event, "allowed"),
+            view: view(event)?,
+            allows_horizontal: flag(event, "allowed"),
         },
-        tab_event => return decode_tab_event(tab_event, tab?, &event),
+        tab_event => return decode_tab_event(tab_event, tab?, event),
     })
 }
 

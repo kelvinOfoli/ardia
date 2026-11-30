@@ -14,6 +14,7 @@
 // A round is invalid, and nothing is scored, when it isn't complete: each side needs the launch, session and windows
 // phases, --launch-runs launches and --runs session and windows runs, every one with all its samples (16 switches,
 // 5 new tabs, 3 + 8 new windows, both idle windows), none left out, and every round the same two apps.
+// The GPUI app runs no JavaScript, so against it "launch → JS running" is reported as n/a and not judged.
 // Exit 0: every gate row passes; 1: a row fails; 2: a round is invalid; 64: usage.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -58,6 +59,9 @@ const IDLE_FIELDS = (i) => finite(i?.total?.cpu, i?.total?.wakeups, i?.kinds?.br
 
 export const SESSION_PARTS = ["idle", "memory", "switch", "newtab", "newwindow"];
 
+export const GPUI_NOT_APPLICABLE = ["launch → JS running"];
+const isGpui = (results) => results?.meta?.kind === "gpui";
+
 export function roundProblems(results, { launchRuns = 6, runs = 2 } = {}) {
   const problems = [];
   if (!results || typeof results !== "object" || Array.isArray(results)) return ["its results aren't an object"];
@@ -83,7 +87,8 @@ export function roundProblems(results, { launchRuns = 6, runs = 2 } = {}) {
   if (typeof results.meta?.bundleSha !== "string" || !results.meta.bundleSha) problems.push("it has no bench bundle hash to compare rounds by");
   const count = (what, have, want) => have !== want && problems.push(`${have} ${what}, wanted ${want}`);
   count("launches", launch.length, launchRuns);
-  launch.forEach((l, i) => !finite(l?.window, l?.withContent, l?.js, l?.firstPaint, l?.firstFrame) && problems.push(`launch ${i} is missing a time`));
+  const js = (l) => (isGpui(results) ? [] : [l?.js]);
+  launch.forEach((l, i) => !finite(l?.window, l?.withContent, ...js(l), l?.firstPaint, l?.firstFrame) && problems.push(`launch ${i} is missing a time`));
   count("session runs", session.length, runs);
   session.forEach((r, i) => {
     const short = (name, xs, want, ok = Number.isFinite) => {
@@ -142,9 +147,10 @@ export function rowVerdict(rounds) {
   return { control: stat(control), candidate: stat(candidate), delta, deltas, spread, separate, worseEveryRound, fail, why };
 }
 
-export function gateVerdict(rounds) {
+export function gateVerdict(rounds, { notApplicable = [] } = {}) {
   const problems = [];
   const rows = GATE_ROWS.map(([label, name]) => {
+    if (notApplicable.includes(name)) return { label, name, notApplicable: true, fail: false };
     const perRound = rounds.map((round, i) => {
       const c = byName(round.control).get(name), k = byName(round.candidate).get(name);
       if (!c?.values?.length || !k?.values?.length) problems.push(`round ${i + 1}: no samples for "${name}"`);
@@ -169,8 +175,8 @@ const signed = (x) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fmt(Math.abs(x))}`;
 function verdictTable(v, names) {
   const lines = [`| row | ${names[0]} pooled min / med / max (n) | ${names[1]} pooled min / med / max (n) | Δ med | per-round Δ med | ${names[0]} round spread | verdict |`, "|---|---|---|---|---|---|---|"];
   for (const r of v.rows) {
-    if (r.missing) {
-      lines.push(`| ${r.label} | — | — | — | — | — | missing |`);
+    if (r.missing || r.notApplicable) {
+      lines.push(`| ${r.label} | — | — | — | — | — | ${r.missing ? "missing" : "n/a (GPUI runs no JS)"} |`);
       continue;
     }
     const s = (x) => `${fmt(x.min)} / ${fmt(x.median)} / ${fmt(x.max)} (${x.n})`;
@@ -224,7 +230,8 @@ function main() {
     console.log("gate: INVALID");
     process.exit(2);
   }
-  const v = gateVerdict(summarised);
+  const gpui = raw.some((r) => isGpui(r.control) || isGpui(r.candidate));
+  const v = gateVerdict(summarised, { notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
   console.log(verdictTable(v, [opt.control, opt.candidate]));
   for (const p of v.problems) console.log(`invalid: ${p}`);
   console.log(v.problems.length ? "gate: INVALID" : v.fails.length ? `gate: FAIL (${v.fails.join(", ")})` : `gate: pass (${v.rounds} round${v.rounds > 1 ? "s" : ""})`);

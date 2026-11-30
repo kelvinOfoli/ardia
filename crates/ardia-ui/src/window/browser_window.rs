@@ -269,7 +269,8 @@ impl BrowserWindowView {
                 | HostTopics::PAGE
                 | HostTopics::FILE_ICONS
                 | HostTopics::PLUGINS
-                | HostTopics::SITE,
+                | HostTopics::SITE
+                | HostTopics::UPDATES,
             window,
             cx,
             Self::on_host_data,

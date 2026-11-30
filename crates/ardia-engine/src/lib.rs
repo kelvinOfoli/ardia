@@ -1,6 +1,8 @@
 pub mod abi;
+pub mod bridge_event;
 pub mod commands;
 pub mod desktop;
+pub mod engine_api;
 pub mod error;
 pub mod events;
 pub mod launch;

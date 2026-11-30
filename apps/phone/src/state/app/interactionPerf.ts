@@ -4,9 +4,12 @@ import { isLabBuild, labLog, lookActivity, lookTotals } from "../../platform/lab
 
 export type UiFrameRecorder = { start: () => void; stop: () => number[] };
 
-export const INTERACTION_WINDOW_MS = { deckScroll: 1200, deckOpen: 900, cardOpen: 900, trayOpen: 800, launch: 1500, sheetDrag: 1200, deckPull: 4000, deckPullLanding: 900, tabSwitch: 900 } as const;
+export const INTERACTION_WINDOW_MS = { deckScroll: 1200, deckOpen: 900, cardOpen: 900, trayOpen: 800, launch: 1500, sheetDrag: 1200, deckPull: 4000, deckPullLanding: 900, tabSwitch: 900, gestureLongest: 8000, gestureAfterRelease: 1000, resume: 1500 } as const;
 
-type Session = { name: string; windowMs: number; startedAt: number; lookAtStart: LookTotals | null; js: number[]; lastFrame: number | null; renders: Map<string, number>; frame: number | null; timer: ReturnType<typeof setTimeout> | null };
+export const GESTURE_PERF = "gesture";
+export const RESUME_PERF = "resume";
+
+type Session = { name: string; windowMs: number; startedAt: number; lookAtStart: LookTotals | null; js: number[]; lastFrame: number | null; renders: Map<string, number>; frame: number | null; timer: ReturnType<typeof setTimeout> | null; releasedAt: number | null };
 
 let enabled = isLabBuild;
 let session: Session | null = null;
@@ -50,11 +53,32 @@ function nextFrame(now: number) {
 
 export function beginInteraction(name: string, windowMs: number) {
   if (!enabled) return;
-  finishInteraction();
-  session = { name, windowMs, startedAt: Date.now(), lookAtStart: lookTotals(), js: [], lastFrame: null, renders: new Map(), frame: null, timer: null };
+  if (session) finishInteraction(Date.now() - session.startedAt);
+  session = { name, windowMs, startedAt: Date.now(), lookAtStart: lookTotals(), js: [], lastFrame: null, renders: new Map(), frame: null, timer: null, releasedAt: null };
   uiRecorder?.start();
   session.frame = requestAnimationFrame(nextFrame);
   session.timer = setTimeout(finishInteraction, windowMs);
+}
+
+export function touchStarted() {
+  if (!enabled) return;
+  if (session && !(session.name === GESTURE_PERF && session.releasedAt !== null)) return;
+  beginInteraction(GESTURE_PERF, INTERACTION_WINDOW_MS.gestureLongest);
+}
+
+export function touchesEnded(stillDown: number) {
+  const open = session;
+  if (!open || open.name !== GESTURE_PERF || stillDown > 0) return;
+  open.releasedAt = Date.now();
+  open.windowMs = Math.max(open.windowMs, open.releasedAt - open.startedAt + INTERACTION_WINDOW_MS.gestureAfterRelease);
+  if (open.timer) clearTimeout(open.timer);
+  open.timer = setTimeout(() => {
+    if (session === open) finishInteraction(Date.now() - open.startedAt);
+  }, INTERACTION_WINDOW_MS.gestureAfterRelease);
+}
+
+export function appResumed() {
+  if (enabled) beginInteraction(RESUME_PERF, INTERACTION_WINDOW_MS.resume);
 }
 
 export function cutInteraction(name: string) {
@@ -71,4 +95,5 @@ export function finishInteraction(elapsedMs?: number) {
   const look = lookActivity();
   report(interactionLine(done.name, typeof elapsedMs === "number" ? Math.min(elapsedMs, done.windowMs) : done.windowMs, summarizeFrames(done.js), ui ? summarizeFrames(ui) : null, done.renders, look ? { ...look, during: lookTotalsBetween(done.lookAtStart, lookTotals()) } : null));
   if (ui) report(`PAGELAB perf ${done.name} ui slow at ${slowFrameOffsets(ui).join(" ") || "none"}`);
+  if (done.releasedAt !== null) report(`PAGELAB perf ${done.name} released ${Math.round(done.releasedAt - done.startedAt)}`);
 }

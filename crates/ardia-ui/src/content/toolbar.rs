@@ -1138,6 +1138,22 @@ pub fn plan(
     }
 }
 
+pub fn toolbar_update_fit(
+    field_width: f32,
+    label_slot: f32,
+    icon_slot: f32,
+) -> Option<crate::sidebar::update_button::Fit> {
+    if label_slot <= 0.0 {
+        None
+    } else if field_width - label_slot >= FIELD_MIN_WIDTH {
+        Some(crate::sidebar::update_button::Fit::Label)
+    } else if field_width - icon_slot >= FIELD_MIN_WIDTH / 2.0 {
+        Some(crate::sidebar::update_button::Fit::Icon)
+    } else {
+        None
+    }
+}
+
 pub fn icon_centers(sidebar_toggle: bool) -> [f32; 4] {
     let centers = toolbar::ICON_CENTERS;
     if sidebar_toggle {
@@ -1368,6 +1384,17 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     }
     let new_tab = is_new_tab_page(tab);
     let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
+    let update_fit = toolbar_update_fit(
+        plan.field_width,
+        crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
+        crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Icon),
+    )
+    .filter(|_| !tabs_shown && pane.leading);
+    let update = update_fit.and_then(|fit| crate::sidebar::update_button::update_button(c, fit));
+    let update_left = update_fit.filter(|_| update.is_some()).map(|fit| {
+        plan.field_width -= crate::sidebar::update_button::slot(c, fit);
+        plan.field_left + plan.field_width + crate::sidebar::update_button::GAP
+    });
     let window_id = c.window.id.as_str();
     let key = pane
         .tab
@@ -1471,6 +1498,15 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     }
     if let Some((items, _)) = plugin_items {
         controls = controls.child(items);
+    }
+    if let (Some(button), Some(left)) = (update, update_left) {
+        controls = controls.child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(row.center - crate::sidebar::update_button::HEIGHT / 2.0))
+                .child(button),
+        );
     }
     div()
         .id(SharedString::from(format!("toolbar:{key}")))
@@ -1916,6 +1952,20 @@ mod tests {
                 ..Default::default()
             }),
             "Show Original (French)"
+        );
+    }
+
+    #[test]
+    fn the_update_button_never_squeezes_the_address_field_below_its_floor() {
+        use crate::sidebar::update_button::Fit;
+        assert_eq!(toolbar_update_fit(600.0, 70.0, 32.0), Some(Fit::Label));
+        assert_eq!(toolbar_update_fit(200.0, 70.0, 32.0), Some(Fit::Icon));
+        assert_eq!(toolbar_update_fit(100.0, 70.0, 32.0), None);
+        assert_eq!(toolbar_update_fit(0.0, 70.0, 32.0), None);
+        assert_eq!(
+            toolbar_update_fit(600.0, 0.0, 0.0),
+            None,
+            "no update, no room taken"
         );
     }
 

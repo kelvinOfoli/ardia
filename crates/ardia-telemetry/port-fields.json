@@ -153,7 +153,6 @@
   "usage_counts.little_ardia_link_windows_kept_on_open",
   "usage_counts.little_ardia_returns_dropped",
   "usage_counts.little_ardia_returns_to_app",
-  "usage_counts.live_source_fetches_shared",
   "usage_counts.menu_sleep_kept_reason",
   "usage_counts.new_tab_kept_for_page_timeouts",
   "usage_counts.new_tab_kept_for_pages",
@@ -169,7 +168,6 @@
   "usage_counts.pip_activation_returns",
   "usage_counts.plugin_adoptions_waiting",
   "usage_counts.plugin_url_refusals_group_create",
-  "usage_counts.profiles_kept_for_cli",
   "usage_counts.program_adoptions",
   "usage_counts.program_after_update_quit_exits",
   "usage_counts.program_after_update_quit_kills",
@@ -226,6 +224,7 @@
   "usage_counts.menu_bar_bookmark_opens": "Bookmarks opened from the Bookmarks menu in the menu bar (Recent Bookmarks, Bookmarks Bar, Other Bookmarks)",
   "usage_counts.menu_bar_closed_group_restores": "Closed tab groups reopened from History › Recently Closed Groups in the menu bar",
   "usage_counts.menu_bar_extension_opens": "Extensions opened from the Extensions menu in the menu bar",
+  "usage_counts.little_ardia_page_focus_kept_on_chrome_press": "Presses on Little Ardia's bar or other chrome that left keyboard focus with the page, as the old app's chrome never took it",
   "usage_counts.page_swipe_takes": "Trackpad scroll gestures that began over a page and where Ardia took the page's swipes from Chromium (counted at each gesture's start, vertical scrolls included), so Chromium's own history arrow stays off",
   "usage_counts.page_swipe_takes_refused": "Trackpad scroll gestures that began over a page whose Chromium view Ardia couldn't take the swipes of (counted at each gesture's start), so Chromium's own history arrow can show next to Ardia's",
   "usage_counts.native_views_released_after_page_closed": "Page views a window let go of because their WebKit page closed while the tab stayed open",
@@ -259,6 +258,15 @@
   "usage_counts.webkit_popups_opened_fresh_in_their_store": "WebKit popups opened fresh in their tab's own store because the held popup belonged to another profile's store",
   "usage_counts.window_progress_ticks_drawn_quietly": "Page loading progress updates that redrew only the page area and not the sidebar",
   "usage_counts.window_store_batches_already_applied": "Batches of store changes a window dropped because it had already drawn a newer state",
-  "usage_counts.window_ticks_skipped_for_other_windows": "Store changes a window skipped redrawing for because they only touched tabs in other windows"
+  "usage_counts.window_ticks_skipped_for_other_windows": "Store changes a window skipped redrawing for because they only touched tabs in other windows",
+  "usage_counts.update_checks_scheduled_nightly": "Silent update checks the GPUI app's own schedule started on the nightly channel (hourly)",
+  "usage_counts.update_checks_scheduled_stable": "Silent update checks the GPUI app's own schedule started on the stable channel at its normal cadence (every 6 hours)",
+  "usage_counts.update_checks_scheduled_stable_after_update": "Silent update checks started on the stable channel in the hourly window of 72 hours after this Mac installed a new version",
+  "usage_counts.update_checks_scheduled_failed": "Scheduled update checks that ended in an error, each of which doubles the wait before the next one (up to four times the interval, at most a day)",
+  "usage_counts.update_button_shown": "Times the Update button appeared because a new version was downloaded and ready, or found with automatic downloads off (once per version)",
+  "usage_counts.update_button_clicks": "Clicks on the Update button, which install and relaunch, or open the updater when the update isn't downloaded yet",
+  "usage_counts.update_checks_after_update": "Update checks run at once on the first launch of a newly installed version, whatever the last check's time",
+  "usage_counts.update_checks_overdue_at_launch": "Update checks run at launch because the last one was longer ago than the channel's interval (the Mac was asleep or Ardia was quit)",
+  "usage_counts.update_stale_downloads_replaced": "Downloaded updates dropped before install because the feed already had a newer build for this channel, so the newer one was downloaded instead"
  }
 }

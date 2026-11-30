@@ -1,6 +1,11 @@
 import { useEffect } from "react";
+import { AppState, type GestureResponderEvent } from "react-native";
 import { useFrameCallback, useSharedValue } from "react-native-reanimated";
-import { setUiFrameRecorder } from "../../state/app/interactionPerf";
+import { appResumed, setUiFrameRecorder, touchesEnded, touchStarted } from "../../state/app/interactionPerf";
+
+const touchesLeft = (event: GestureResponderEvent) => touchesEnded(event.nativeEvent.touches.length);
+
+export const touchProbe = { onTouchStart: touchStarted, onTouchEnd: touchesLeft, onTouchCancel: touchesLeft };
 
 const MAX_UI_FRAMES = 600;
 
@@ -27,7 +32,13 @@ export function FrameProbe() {
         return [...deltas.value];
       },
     });
-    return () => setUiFrameRecorder(null);
+    const state = AppState.addEventListener("change", (next) => {
+      if (next === "active") appResumed();
+    });
+    return () => {
+      setUiFrameRecorder(null);
+      state.remove();
+    };
   }, [deltas, probe]);
   return null;
 }

@@ -19,6 +19,8 @@ if [ $# -lt 2 ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
   exit 0
 fi
 name="$1"
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+[ -d "$ANDROID_HOME/platforms" ] || { echo "no Android SDK at $ANDROID_HOME: set ANDROID_HOME" >&2; exit 64; }
 wanted="$2"
 shift 2
 for argument in "$@"; do

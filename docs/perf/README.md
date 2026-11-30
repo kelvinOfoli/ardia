@@ -147,6 +147,34 @@ the control stays `dist/<previous stable>/export/Ardia.app` however many nightli
      So they stay. Don't shorten one without a run-by-run comparison like that.
 7. **Clean up.** Afterwards, run `scripts/agent/unregister-builds` and delete your out dir (keep
    `dist/<v>/bench/`: the next gate's control bundle and templates).
+8. **The GPUI app on either side.** native-bench tells the GPUI app by `ArdiaMacApp = gpui` in its Info.plist
+   (`gpui-driver.mjs`) and drives it through its control socket instead of the JS bench channel, so the same rows
+   mean the same user-visible thing on both apps:
+   - Its data folder gets `cliControl` on, an approval for the node running the bench
+     (`ArdiaControlApprovals.json`, the key the app shows for that binary) and an Air Traffic rule that opens links
+     containing `bench-window` in a new window. It launches with `ARDIA_TEST_INPUT=1`, which only lets the socket's
+     `input` method close the bench's extra windows (⌘⇧W): background instances refuse `run`.
+   - Command rows start at `Date.now()` just before the socket request (the React Native app's start inside its JS):
+     tab switch is `activate_tab`, new tab is `new_tab` with the URL, new window is `open_url` routed by the rule,
+     a link from another app opening in a new window. The socket's round trip counts against the GPUI app.
+   - "with its content" is acmark's `AC_MARK_METAL`: the first `-[CAMetalLayer nextDrawable]` of each window and the
+     Core Animation commit after it, as the React Native app's is its first React content and that commit.
+   - GPUI runs the phases `GPUI_PHASES` in `gpui-driver.mjs` lists (launch, session and its parts, windows,
+     throttle, churn, sample, prepare). native-bench refuses any other phase against it before it prepares or
+     launches anything, and every phase writes `results.json` as it ends, so a phase that fails later never
+     loses the earlier timings. `--seed big` gets the same GPUI setup as the one-tab template.
+   - "launch → JS running" and the JS heap rows are n/a: the GPUI app runs no JavaScript. `gate-verdict.mjs` prints
+     n/a for that row and doesn't judge it.
+   - The idle windows close the socket (the React Native app pauses its channel); "after an idle minute: command
+     answered" is a new connection's `hello` and `status`.
+   - A React Native control needs `--control-bundle`: there's no candidate bundle to borrow, and a shipped
+     `main.jsbundle` has no bench channel. Build it in a worktree of the control's tag with a real
+     `pnpm install --frozen-lockfile` (Metro can't bundle through `worktree-setup`'s linked folders), then
+     `react-native-macos/scripts/bundle.js bundle --entry-file scripts/perf/bench-entry.js --platform macos --dev false`
+     and `hermesc -emit-binary -O`, as `buildBundle` does.
+   - Signing the copies needs the login keychain unlocked: over ssh it is locked (`errSecInternalComponent`), so make
+     the copies where it is (`prepareApp` from `scripts/lib/app-copy.mjs`, with `INJECTION_ENTITLEMENTS`, plus a
+     `prepared.json`), copy them to the bench Mac and run the rounds with `--prepared`.
 
 ```sh
 scripts/release.sh 0.2.49 --rc

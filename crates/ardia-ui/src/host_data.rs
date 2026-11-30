@@ -25,6 +25,7 @@ impl HostTopics {
     pub const PEOPLE: HostTopics = HostTopics(1 << 6);
     pub const PAGE: HostTopics = HostTopics(1 << 7);
     pub const FILE_ICONS: HostTopics = HostTopics(1 << 8);
+    pub const UPDATES: HostTopics = HostTopics(1 << 9);
     pub const ALL: HostTopics = HostTopics(u16::MAX);
 
     pub fn contains(self, other: HostTopics) -> bool {

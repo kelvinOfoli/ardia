@@ -140,11 +140,10 @@ pub fn initial_of(label: &str) -> char {
 }
 
 fn looks_like_emoji(text: &str) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
+    let Some(first) = text.chars().next() else {
         return false;
     };
-    !first.is_ascii() && text.chars().count() <= 8
+    (!first.is_ascii() || text.contains('\u{20E3}')) && text.chars().count() <= 8
 }
 
 pub fn favicon_of(
@@ -765,5 +764,17 @@ mod tests {
             Favicon::Image(plain),
             "ordinary icons are never inked"
         );
+    }
+
+    #[test]
+    fn keycap_emoji_icons_draw_as_emoji() {
+        for keycap in ["1\u{FE0F}\u{20E3}", "#\u{FE0F}\u{20E3}", "7\u{20E3}"] {
+            assert_eq!(
+                favicon_of("", None, Some(keycap), ""),
+                Favicon::Emoji(keycap.into()),
+                "a keycap emoji starts with an ASCII digit or sign and is still an emoji"
+            );
+        }
+        assert_eq!(favicon_of("", None, Some("1"), ""), Favicon::NewTab);
     }
 }

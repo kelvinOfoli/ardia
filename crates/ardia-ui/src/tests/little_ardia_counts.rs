@@ -168,3 +168,38 @@ fn a_little_ardia_fitted_below_its_saved_size_is_counted(cx: &mut TestAppContext
     let _ = little_ardia(cx, &host, false);
     assert_eq!(taken(&sharing)("little_ardia_fits_below_saved_size"), 1);
 }
+
+#[gpui::test]
+fn a_press_on_the_bar_leaves_keyboard_focus_on_the_page(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let (handle, tab) = little_ardia(cx, &host, true);
+    cx.simulate_keystrokes(handle.into(), "cmd-l");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.run_until_parked();
+    let page_focused = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |view, window, cx| {
+                view.page_focus_handle(&tab, cx)
+                    .is_some_and(|handle| handle.is_focused(window))
+            })
+            .expect("open")
+    };
+    assert!(page_focused(cx), "the page holds the keys before the press");
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let bar = visual
+        .debug_bounds("little-ardia-bar")
+        .expect("the bar is drawn");
+    let address = visual
+        .debug_bounds("little-ardia-address")
+        .expect("the address is drawn");
+    let at = gpui::point(address.center().x, bar.origin.y + gpui::px(2.));
+    visual.simulate_mouse_down(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    visual.simulate_mouse_up(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        page_focused(cx),
+        "a press on Little Ardia's bar keeps page keys and full screen requests working"
+    );
+}

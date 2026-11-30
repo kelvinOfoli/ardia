@@ -558,78 +558,88 @@ fn live_files_without_lock(layout: &Layout) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn every_stop_and_relaunch_between_tries_loses_nothing_and_never_rewrites_a_backup() {
-    let mut scenarios = 0;
-    for first_at in 1..=12 {
-        let mut stops = vec![Stop::Fail(first_at), Stop::Crash(first_at)];
-        stops.extend((1..=7).map(|step| Stop::FailThenCrashRollingBack(first_at, step)));
-        for stop in stops {
-            let seconds = if matches!(stop, Stop::FailThenCrashRollingBack(..)) {
-                vec![None]
-            } else {
-                vec![
-                    None,
-                    Some(Stop::Crash(1)),
-                    Some(Stop::Crash(2)),
-                    Some(Stop::Crash(3)),
-                    Some(Stop::Fail(2)),
-                ]
-            };
-            for second in seconds {
-                let label = format!("{stop:?} then {second:?}");
-                let scratch = Scratch::new("chromium-interleave");
-                let sealer = FakeDpapi::new();
-                let layout = layout(&scratch.0);
-                let seeded = seed_both(&layout, &sealer);
-                let rnw_before = snapshot(&layout.rnw_data);
-                let live_before = live_files_without_lock(&layout);
-                let mut fresh = 0;
-
-                let first = migrate_chromium(&layout, &sealer, &faults(Some(stop)));
-                if first.outcome != Outcome::Failed {
-                    assert_eq!(first.outcome, Outcome::Migrated, "{label}");
-                    continue;
-                }
-                scenarios += 1;
-                assert!(read_chromium_marker(&layout.webui_data).is_none(), "{label}");
-                if matches!(stop, Stop::Fail(_)) && !after_the_swap(&first) {
-                    assert_eq!(
-                        live_files_without_lock(&layout),
-                        live_before,
-                        "{label}: a failed try leaves 0.2.49 exactly as it was"
-                    );
-                }
-                launch_chromium(&layout, &mut fresh);
-                let mut kept = kept_snapshot(&layout);
-
-                for stopped in second.into_iter() {
-                    let outcome = migrate_chromium(&layout, &sealer, &faults(Some(stopped))).outcome;
-                    assert_write_once(&kept, &kept_snapshot(&layout), &label);
-                    if outcome == Outcome::Migrated {
-                        break;
-                    }
-                    launch_chromium(&layout, &mut fresh);
-                    kept = kept_snapshot(&layout);
-                }
-
-                if read_chromium_marker(&layout.webui_data).is_none() {
-                    let last = run(&layout, &sealer);
-                    assert_eq!(last.outcome, Outcome::Migrated, "{label}: {}", last.to_json());
-                    assert_write_once(&kept, &kept_snapshot(&layout), &label);
-                }
-                launch_chromium(&layout, &mut fresh);
-                assert_nothing_lost(&layout, &seeded, &label);
-                assert_eq!(snapshot(&layout.rnw_data), rnw_before, "{label}: RNW untouched");
-                assert!(
-                    !layout.webui_data.join(names::CHROMIUM_STAGING_FOLDER).exists(),
-                    "{label}"
-                );
-            }
-        }
-    }
+    let scenarios: usize = std::thread::scope(|scope| {
+        let runs: Vec<_> = (1..=12)
+            .map(|first_at| scope.spawn(move || stops_from_and_relaunches(first_at)))
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .sum()
+    });
     assert!(
         scenarios >= 60,
         "the run stops at every commit in both ways: {scenarios}"
     );
+}
+
+fn stops_from_and_relaunches(first_at: usize) -> usize {
+    let mut scenarios = 0;
+    let mut stops = vec![Stop::Fail(first_at), Stop::Crash(first_at)];
+    stops.extend((1..=7).map(|step| Stop::FailThenCrashRollingBack(first_at, step)));
+    for stop in stops {
+        let seconds = if matches!(stop, Stop::FailThenCrashRollingBack(..)) {
+            vec![None]
+        } else {
+            vec![
+                None,
+                Some(Stop::Crash(1)),
+                Some(Stop::Crash(2)),
+                Some(Stop::Crash(3)),
+                Some(Stop::Fail(2)),
+            ]
+        };
+        for second in seconds {
+            let label = format!("{stop:?} then {second:?}");
+            let scratch = Scratch::new("chromium-interleave");
+            let sealer = FakeDpapi::new();
+            let layout = layout(&scratch.0);
+            let seeded = seed_both(&layout, &sealer);
+            let rnw_before = snapshot(&layout.rnw_data);
+            let live_before = live_files_without_lock(&layout);
+            let mut fresh = 0;
+
+            let first = migrate_chromium(&layout, &sealer, &faults(Some(stop)));
+            if first.outcome != Outcome::Failed {
+                assert_eq!(first.outcome, Outcome::Migrated, "{label}");
+                continue;
+            }
+            scenarios += 1;
+            assert!(read_chromium_marker(&layout.webui_data).is_none(), "{label}");
+            if matches!(stop, Stop::Fail(_)) && !after_the_swap(&first) {
+                assert_eq!(
+                    live_files_without_lock(&layout),
+                    live_before,
+                    "{label}: a failed try leaves 0.2.49 exactly as it was"
+                );
+            }
+            launch_chromium(&layout, &mut fresh);
+            let mut kept = kept_snapshot(&layout);
+
+            for stopped in second.into_iter() {
+                let outcome = migrate_chromium(&layout, &sealer, &faults(Some(stopped))).outcome;
+                assert_write_once(&kept, &kept_snapshot(&layout), &label);
+                if outcome == Outcome::Migrated {
+                    break;
+                }
+                launch_chromium(&layout, &mut fresh);
+                kept = kept_snapshot(&layout);
+            }
+
+            if read_chromium_marker(&layout.webui_data).is_none() {
+                let last = run(&layout, &sealer);
+                assert_eq!(last.outcome, Outcome::Migrated, "{label}: {}", last.to_json());
+                assert_write_once(&kept, &kept_snapshot(&layout), &label);
+            }
+            launch_chromium(&layout, &mut fresh);
+            assert_nothing_lost(&layout, &seeded, &label);
+            assert_eq!(snapshot(&layout.rnw_data), rnw_before, "{label}: RNW untouched");
+            assert!(
+                !layout.webui_data.join(names::CHROMIUM_STAGING_FOLDER).exists(),
+                "{label}"
+            );
+        }
+    }
+    scenarios
 }
 
 #[test]

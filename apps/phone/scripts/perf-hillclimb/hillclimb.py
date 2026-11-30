@@ -1,6 +1,7 @@
 import argparse
 import calendar
 import functools
+import hashlib
 import http.server
 import json
 import math
@@ -12,6 +13,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -23,6 +25,7 @@ ROOT = HERE.parents[2].parent
 FIXTURES = HERE / "fixtures"
 OUT_ROOT = Path(os.environ.get("PERF_HILLCLIMB_OUT", "/tmp/phone-perf"))
 FIXTURE_PORT = 8777
+DEVICE_FIXTURE_PORT = 8778
 LONG_PAGE = f"http://localhost:{FIXTURE_PORT}/long.html"
 VIDEO_PAGE = f"http://localhost:{FIXTURE_PORT}/video.html"
 FORBIDDEN_SERIALS = {"g6vcdmxgydjbrga6"}
@@ -31,7 +34,10 @@ ANDROID_PACKAGE = os.environ.get("PERF_ANDROID_PACKAGE", "com.ardia.browser.andr
 ANDROID_ACTIVITY = "com.ardia.browser.android.MainActivity"
 APK_DIR = Path(os.environ.get("PERF_APK_DIR", str(Path.home() / "Developer/ardia-phone-apks")))
 IOS_BUNDLE = "com.ardia.browser.ios"
+IOS_APP_BINARY = re.compile(r"[.]app/Ardia( |$)")
 MAC_HOST = os.environ.get("PERF_MAC_HOST", "mac")
+SIM_SET = os.environ.get("PERF_SIM_SET")
+SIMCTL = "xcrun simctl" + (f" --set {shlex.quote(SIM_SET)}" if SIM_SET else "")
 PHONE_TMP = "/data/local/tmp/perf-hillclimb"
 
 SCENARIOS = [
@@ -60,6 +66,37 @@ ANDROID_LAYOUT = {
     "close_search": (540, 600),
     "sheet_grab": (540, 190),
 }
+
+EXPECTED_STATE = {
+    "android": {
+        "cold-start": [(r"PAGELAB perf launch \d+ms", 1, "the app's launch probe")],
+        "deck-open-close": [(r"PAGELAB deck shown", 5, "the deck opening"), (r"PAGELAB perf card open \d+ms", 5, "the focused card closing the deck")],
+        "tab-switch": [(r"PAGELAB swipe accepted", 6, "an accepted tab swipe")],
+        "url-bar-collapse-expand": [(r"PAGELAB glass address hidden", 4, "the address bar collapsing")],
+        "search-tray-type": [(r"PAGELAB search open", 4, "the search tray opening")],
+        "settings-sheet-drag": [(r"PAGELAB perf sheet drag \d+ms", 3, "the Settings sheet being dragged")],
+        "bar-swipe-to-deck": [(r"PAGELAB perf deck pull \d+ms", 4, "the bar swipe pulling the deck"), (r"PAGELAB perf card open \d+ms", 4, "the card tap closing the deck")],
+    },
+    "ios": {
+        "cold-start": [(r"PAGELAB perf launch \d+ms", 1, "the app's launch probe")],
+        "deck-open-close": [(r"PAGELAB deck shown", 5, "the deck opening"), (r"PAGELAB perf card open \d+ms", 5, "the focused card closing the deck")],
+        "tab-switch": [(r"PAGELAB perf tab switch \d+ms", 6, "a tab switch")],
+        "search-tray-type": [(r"PAGELAB perf tray open \d+ms", 3, "the search tray opening")],
+        "bar-swipe-to-deck": [(r"PAGELAB perf deck pull \d+ms", 4, "the bar swipe pulling the deck"), (r"PAGELAB perf card open \d+ms", 4, "the card tap closing the deck")],
+    },
+}
+USABLE_SCENARIOS = {"cold-start", "warm-start", "tab-switch"}
+USABLE_KINDS = {"launch", "resume", "touch down", "gesture", "swipe", "pan", "fling"}
+USABLE_SIZE = (192, 320)
+USABLE_MATCH_POINTS = [y * USABLE_SIZE[0] + x for y in range(0, USABLE_SIZE[1], 2) for x in range(0, USABLE_SIZE[0], 2)]
+USABLE_EDGE_LEVELS = 40
+USABLE_MIN_DETAIL = 0.05
+USABLE_TOP_SHARE = 0.065
+USABLE_BOTTOM_SHARE = 0.15
+USABLE_LEVELS = 24
+USABLE_POINTS_SHARE = 0.01
+USABLE_BLANK_SPREAD = 6.0
+USABLE_QUIET_S = 0.5
 
 
 def log(message):
@@ -166,16 +203,53 @@ def screenrecord_walls(video):
 
 
 def video_frames(video, crop=None):
+    rows, duration = frame_rows(video, crop=crop)
+    return [(pts, checksum) for pts, checksum, _ in rows if pts >= 0], duration
+
+
+def frame_rows(video, crop=None, size=None, levels=None):
     chain = (f"crop={crop}," if crop else "") + "showinfo"
-    info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900)
-    frames = []
-    for line in info.stderr.splitlines():
-        match = re.search(r"pts_time:([0-9.]+).*?checksum:([0-9A-Fa-f]+)", line)
-        if match:
-            frames.append((float(match.group(1)), match.group(2)))
+    levels_path = None
+    if size:
+        handle, name = tempfile.mkstemp(prefix="perfhc-levels-", suffix=".txt")
+        os.close(handle)
+        levels_path = Path(name)
+        chain += (f",scale={size[0]}:{size[1]}:flags=area,format=gray,tblend=all_mode=difference,"
+                  f"lut=c0='if(gt(val,{levels}),255,0)',signalstats,metadata=print:key=lavfi.signalstats.YAVG:file={levels_path}")
+    try:
+        info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900, check=True)
+        levels_text = levels_path.read_text() if levels_path else ""
+    finally:
+        if levels_path:
+            levels_path.unlink(missing_ok=True)
+    found = {}
+    for match in re.finditer(r"\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:(-?[0-9.]+)(.*?)checksum:([0-9A-Fa-f]+)", info.stderr, re.S):
+        if "pts_time:" in match.group(3):
+            raise RuntimeError(f"ffmpeg's showinfo line for frame {match.group(1)} of {video.name} has no checksum")
+        found[int(match.group(1))] = [float(match.group(2)), match.group(4), None]
+    if sorted(found) != list(range(len(found))):
+        missing = sorted(set(range(max(found, default=-1) + 1)) - set(found))
+        raise RuntimeError(f"ffmpeg's showinfo skipped frame(s) {missing[:5]} of {video.name}, so frames can't be matched to their times")
+    rows = [found[number] for number in range(len(found))]
+    if size:
+        current = None
+        for line in levels_text.splitlines():
+            head = re.match(r"frame:(\d+)\s+pts:\S+\s+pts_time:(-?[0-9.]+)", line)
+            if head:
+                current = (int(head.group(1)) + 1, float(head.group(2)))
+                continue
+            share = re.match(r"lavfi\.signalstats\.YAVG=([0-9.]+)", line)
+            if share and current:
+                index, pts = current
+                if index >= len(rows) or abs(rows[index][0] - pts) > 0.0005:
+                    raise RuntimeError(f"the change level for frame {index} of {video.name} doesn't line up with that frame's time")
+                rows[index][2] = round(float(share.group(1)) * size[0] * size[1] / 255)
+        unmeasured = [index for index in range(1, len(rows)) if rows[index][2] is None]
+        if unmeasured:
+            raise RuntimeError(f"no change level for {len(unmeasured)} of {len(rows) - 1} frames of {video.name} (the first is frame {unmeasured[0]}), so stillness can't be told from a missing reading")
     container = re.search(r"Duration: (\d+):(\d+):([0-9.]+)", info.stderr)
     duration = int(container.group(1)) * 3600 + int(container.group(2)) * 60 + float(container.group(3)) if container else None
-    return frames, duration
+    return rows, duration
 
 
 def change_times(frames, times):
@@ -188,18 +262,100 @@ def change_times(frames, times):
     return changes
 
 
-def extract_frames(video, frames_dir, fps):
+def extract_frames(video, frames_dir, fps, retime=None):
     staging = frames_dir.with_name(frames_dir.name + ".extracting")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
-    run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vf", f"fps={fps}:start_time=0,scale=540:-2",
-         "-q:v", "4", str(staging / "%05d.jpg")], timeout=1200, check=True)
+    chain = (retime + "," if retime else "") + f"fps={fps}:start_time=0,scale=540:-2"
+    run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vf", chain, "-q:v", "4", str(staging / "%05d.jpg")], timeout=1200, check=True)
     shutil.rmtree(frames_dir, ignore_errors=True)
     staging.rename(frames_dir)
     return len(list(frames_dir.glob("*.jpg")))
 
 
-def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
+def thumbnails(video, size=USABLE_SIZE, top_share=USABLE_TOP_SHARE, bottom_share=USABLE_BOTTOM_SHARE):
+    width, height = size
+    command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(video), "-map", "0:v:0", "-vf",
+               f"crop=iw:ih*{1 - top_share - bottom_share:.3f}:0:ih*{top_share:.3f},scale={width}:{height}:flags=area,format=gray",
+               "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
+    decoded = subprocess.run(command, capture_output=True, timeout=900)
+    if decoded.returncode != 0:
+        raise RuntimeError(f"ffmpeg's thumbnail pass over {Path(video).name} failed {decoded.returncode}: {decoded.stderr.decode(errors='replace')[-300:]}")
+    data = decoded.stdout
+    step = width * height
+    return [data[at:at + step] for at in range(0, len(data) - step + 1, step)]
+
+
+def points_apart(first, second):
+    return sum(1 for index in USABLE_MATCH_POINTS if abs(first[index] - second[index]) > USABLE_LEVELS)
+
+
+def detail(image, width=USABLE_SIZE[0], height=USABLE_SIZE[1]):
+    edges = 0
+    for y in range(height - 1):
+        row = y * width
+        for x in range(width - 1):
+            here = image[row + x]
+            if abs(here - image[row + x + 1]) > USABLE_EDGE_LEVELS or abs(here - image[row + width + x]) > USABLE_EDGE_LEVELS:
+                edges += 1
+    return edges / ((width - 1) * (height - 1))
+
+
+def spread(image):
+    mean = sum(image) / len(image)
+    return math.sqrt(sum((value - mean) ** 2 for value in image) / len(image))
+
+
+def usable_page(entries, times, images, end):
+    results = {}
+    for index, entry in enumerate(entries):
+        if entry["kind"] not in USABLE_KINDS:
+            continue
+        start = entry.get("request_s", entry["rec_s"])
+        following = entries[index + 1] if index + 1 < len(entries) else None
+        limit = following.get("request_s", following["rec_s"]) if following else end
+        window = [k for k, at in enumerate(times) if start <= at < limit or (following is None and start <= at <= limit)]
+        if not window:
+            results[index] = {"usable_ms": None, "usable_note": "no frame between this input and the next"}
+            continue
+        allowed = len(USABLE_MATCH_POINTS) * USABLE_POINTS_SHARE
+        last_change = None
+        for k in window:
+            if k > 0 and points_apart(images[k], images[k - 1]) > allowed:
+                last_change = times[k]
+        quiet_from = last_change if last_change is not None else times[window[0]]
+        if limit - quiet_from < USABLE_QUIET_S:
+            boundary = "the next input" if following is not None else "the end of the recording"
+            results[index] = {"usable_ms": None, "usable_note": f"the page area was still changing {(limit - quiet_from) * 1000:.0f} ms before {boundary}, so it never held a page to compare with"}
+            continue
+        reference = window[-1]
+        if spread(images[reference]) < USABLE_BLANK_SPREAD:
+            results[index] = {"usable_ms": None, "usable_note": "the page the input ends on is blank (one flat colour), so no usable page was reached before the next input",
+                              "settled_frame_s": round(times[reference], 3)}
+            continue
+        shown_detail = detail(images[reference])
+        if shown_detail < USABLE_MIN_DETAIL:
+            results[index] = {"usable_ms": None, "settled_frame_s": round(times[reference], 3), "page_detail": round(shown_detail, 3),
+                              "usable_note": (f"the page the input ends on has detail in {shown_detail:.1%} of its points, under the {USABLE_MIN_DETAIL:.0%} a page with content has, "
+                                              "so it is a placeholder, a wash or a blank surface and no usable page was reached before the next input")}
+            continue
+        first_match = reference
+        for k in range(reference, -1, -1):
+            if points_apart(images[k], images[reference]) > allowed:
+                break
+            first_match = k
+            if times[k] < start:
+                break
+        at = max(times[first_match], start)
+        found = {"usable_ms": round((at - start) * 1000), "usable_at_s": round(at, 3), "settled_frame_s": round(times[reference], 3), "page_detail": round(shown_detail, 3),
+                 "usable_from": "the input's request" if "request_s" in entry else "the input"}
+        if "request_s" in entry:
+            found["usable_ms_from_return"] = max(0, round((at - entry["rec_s"]) * 1000))
+        results[index] = found
+    return results
+
+
+def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5, decoded=None):
     results = []
     for index, event in enumerate(inputs):
         bounded = "request_s" in event
@@ -216,13 +372,13 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
         entry = {**event, "settled_before_next_input": settled_at is not None}
         if bounded:
             entry["response_ms"] = None
-            entry["response_note"] = (f"unmeasured: the simulator took this tap somewhere in the {round((event['rec_s'] - event['request_s']) * 1000)} ms between "
-                                      "the press request and its return; motion is timed from its first changed frame")
+            entry["response_note"] = (f"unmeasured: the simulator took this {event['kind']} somewhere in the {round((event['rec_s'] - event['request_s']) * 1000)} ms it is bounded to; "
+                                      "motion is timed from its first changed frame")
             moving_at_request = any(start - settle_gap < at < start for at in changes)
-            ended_before_return = settled_at is not None and settled_at < event["rec_s"]
-            if moving_at_request or ended_before_return:
-                entry["motion_note"] = ("the screen was still moving at the press request, so this motion can't be told from earlier motion" if moving_at_request
-                                        else "this motion ended before the press returned, so it can't be told from motion before the tap landed")
+            began_after_return = onset is not None and onset > event["rec_s"] + settle_gap
+            if moving_at_request or began_after_return:
+                entry["motion_note"] = ("the screen was still moving at the start of this input's bound, so this motion can't be told from earlier motion" if moving_at_request
+                                        else "no motion began within half a second after this input's bound, so later motion isn't credited to it")
                 onset, settled_at = None, None
                 entry["settled_before_next_input"] = False
             entry["settle_ms"] = None
@@ -233,6 +389,21 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
             entry["settle_from"] = "the input"
         entry["motion_onset_s"] = round(onset, 3) if onset is not None else None
         entry["motion_ms"] = round((settled_at - onset) * 1000) if settled_at is not None and onset is not None else None
+        if event.get("release_s") is not None:
+            release = event["release_s"]
+            entry["held_ms"] = round((release - event["rec_s"]) * 1000)
+            after = [at for at in changes if release <= at < limit]
+            stopped = None
+            if not after:
+                stopped = release
+            else:
+                for at, later in zip(after, after[1:] + [limit]):
+                    if later - at >= settle_gap:
+                        stopped = at
+                        break
+            entry["after_release_ms"] = round((stopped - release) * 1000) if stopped is not None else None
+            entry["after_release_note"] = ("the finger's time on the screen is held_ms; after_release_ms is from the release to the last change before stillness, "
+                                           "so a drag's own length is kept apart from the motion that runs on once it is let go")
         if settled_at is not None:
             in_span = lambda at: start <= at <= settled_at
         else:
@@ -240,44 +411,86 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
         if frames is not None:
             entry["frames"] = frame_stats([duration for at, duration in frames if in_span(at)])
         else:
-            cadence = [round((b - a) * 1000, 2) for a, b in zip(moving, moving[1:]) if in_span(b)]
+            shown = [at for at in (moving if decoded is None else decoded) if onset is not None and onset <= at < limit]
+            cadence = [round((b - a) * 1000, 2) for a, b in zip(shown, shown[1:]) if in_span(b)]
             entry["recording_cadence"] = frame_stats(cadence)
         results.append(entry)
     return results
 
 
-def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None):
+def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None, ios=None, usable=False):
     if not video.exists() or video.stat().st_size == 0:
         return {"error": "no recording"}
-    frames, container = video_frames(video)
-    if not frames:
-        return {"error": "no frames decoded"}
-    times = [at - frames[0][0] for at, _ in frames]
-    clock = "pts"
     timing_note = None
-    if walls is not None:
-        if len(walls) == len(frames):
-            times = [wall - walls[0] for wall in walls]
-            epoch0 = walls[0]
-            clock = "screenrecord frame stamps (phone clock)"
+    retime = None
+    cut_epoch = None
+    alignment = None
+    if ios is not None:
+        if "error" in ios:
+            return {"error": ios["error"]}
+        alignment = ios["alignment"]
+        container = ios["container"]
+        frames = ios["frames"]
+        moved = ios["moved"]
+        output_index = ios["output_index"]
+        if ios["epochs"] is not None:
+            epoch0 = ios["epochs"][0]
+            times = [at - epoch0 for at in ios["epochs"]]
+            retime = ios["retime"]
+            cut_epoch = ios["cut_epoch"]
+            clock = "the Mac's clock, through the sync flashes (alignment says how)"
         else:
             epoch0 = None
-            timing_note = f"input timing unavailable: the recording carries {len(walls)} frame stamps for {len(frames)} decoded frames"
-    elif walls is None and epoch0 is None and inputs_epoch is not None:
-        timing_note = "input timing unavailable: the recording couldn't be placed on the clock the inputs use"
-    changes = change_times(frames, times)
+            times = [at - frames[0][0] for at, _ in frames]
+            clock = "pts"
+            timing_note = f"input timing unavailable: {alignment['reason']}, so its inputs are left untimed"
+    else:
+        frames, container = video_frames(video)
+        output_index = list(range(len(frames)))
+        moved = None
+        if not frames:
+            return {"error": "no frames decoded"}
+        times = [at - frames[0][0] for at, _ in frames]
+        clock = "pts"
+        if walls is not None:
+            if len(walls) == len(frames):
+                times = [wall - walls[0] for wall in walls]
+                epoch0 = walls[0]
+                clock = "screenrecord frame stamps (phone clock)"
+            else:
+                epoch0 = None
+                timing_note = f"input timing unavailable: the recording carries {len(walls)} frame stamps for {len(frames)} decoded frames"
+        elif epoch0 is None and inputs_epoch is not None:
+            timing_note = "input timing unavailable: the recording couldn't be placed on the clock the inputs use"
+    if not frames:
+        return {"error": "no frames decoded"}
+    if moved is not None:
+        changes = [at for count, at in zip(moved[1:], times[1:]) if (count or 0) >= IOS_MOVED_POINTS]
+        decoded = times[1:]
+        change_rule = (f"a frame changes when at least {IOS_MOVED_POINTS} points of the {IOS_POINTS[0]} x {IOS_POINTS[1]} screen move more than {IOS_STILL_LEVELS} of 255 grey levels "
+                       "from the frame before; the deck's drifting backdrop, the simulator's encoder noise and stray few-point flickers stay under that, so they read as still")
+    else:
+        changes = change_times(frames, times)
+        decoded = None
+        change_rule = "any change to a frame's pixels"
     covered = times[-1]
+    if cut_epoch is not None and epoch0 is not None:
+        covered = min(covered, cut_epoch - epoch0)
+        changes = [at for at in changes if at < covered]
+        decoded = [at for at in decoded if at < covered] if decoded is not None else None
     window_end = window_end_epoch - epoch0 if epoch0 is not None and window_end_epoch else None
-    end = max(covered, window_end) if window_end is not None else covered
-    extracted = extract_frames(video, frames_dir, fps)
-    intervals = [round((b - a) * 1000, 2) for a, b in zip(changes, changes[1:]) if (b - a) < 0.25]
+    end = max(covered, window_end) if window_end is not None and cut_epoch is None else covered
+    extracted = extract_frames(video, frames_dir, fps, retime)
+    intervals = [round((b - a) * 1000, 2) for a, b in zip(changes, changes[1:]) if 0 <= (b - a) < 0.25]
     result = {
-        "timeline": f"seconds from the recording's first frame, by {clock}",
+        "timeline": f"seconds from the recording's first kept frame, by {clock}",
         "recording_first_frame_epoch": round(epoch0, 3) if epoch0 is not None else None,
         "container_duration_s": round(container, 3) if container is not None else None,
         "last_frame_s": round(times[-1], 3),
         "window_end_s": round(window_end, 3) if window_end is not None else None,
         "recording_note": "the recorder writes a frame only when the screen changes, so a still ending isn't in the file; window_end_s is used as the end of the last stillness only when the recorder was still running then",
+        "change_rule": change_rule,
+        "timeline_whole": (alignment or {}).get("verdict") == "proven" if alignment is not None else None,
         "frames_in_recording": len(frames),
         "changed_frames": len(changes),
         "frames_extracted": extracted,
@@ -285,6 +498,8 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
         "frame_file_time": f"frame n is at (n - 1) / {fps} s on this timeline",
         "change_cadence_while_moving": frame_stats(intervals),
     }
+    if alignment is not None:
+        result["alignment"] = alignment
     if timing_note:
         result["input_timing"] = timing_note
     if epoch0 is not None and inputs_epoch is not None:
@@ -293,9 +508,38 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
             entry = {"kind": event["kind"], "rec_s": round(event["epoch"] - epoch0, 3)}
             if event.get("request_epoch") is not None:
                 entry["request_s"] = round(event["request_epoch"] - epoch0, 3)
+            if event.get("release_epoch") is not None:
+                entry["release_s"] = round(event["release_epoch"] - epoch0, 3)
+            if event.get("path") is not None:
+                entry["path"] = event["path"]
             inputs.append(entry)
         frame_times = [(at - epoch0, duration) for at, duration in frames_epoch] if frames_epoch is not None else None
-        result["inputs"] = interactions_from(inputs, changes, end, frame_times)
+        result["inputs"] = interactions_from(inputs, changes, end, frame_times, decoded=decoded)
+        if usable and any(entry["kind"] in USABLE_KINDS for entry in inputs):
+            try:
+                images = thumbnails(video)
+            except RuntimeError as problem:
+                images = None
+                result["usable_page_note"] = f"usable page unmeasured: {problem}"
+            if images is None:
+                pass
+            elif len(images) <= max(output_index):
+                result["usable_page_note"] = f"usable page unmeasured: {len(images)} thumbnails decoded for {max(output_index) + 1} frames"
+            else:
+                kept_images = [images[k] for k in output_index]
+                inside = [k for k, at in enumerate(times) if at <= covered]
+                found = usable_page(result["inputs"], [times[k] for k in inside], [kept_images[k] for k in inside], end)
+                for index, values in found.items():
+                    result["inputs"][index].update(values)
+                result["usable_page_rule"] = (f"each frame from the input on is compared with the settled page in the page's own area, between the top {USABLE_TOP_SHARE:.1%} "
+                                              f"of the screen (the status bar) and the bottom {USABLE_BOTTOM_SHARE:.0%} (the bottom bar and the toasts above it, which the stills and every-input rows cover), "
+                                              f"at {USABLE_SIZE[0]} x {USABLE_SIZE[1]} grey points. The page the input ends on is the last frame before the next input, and the page area must have held still "
+                                              f"(no frame differing from the one before in {USABLE_POINTS_SHARE:.1%} of the points by more than {USABLE_LEVELS} grey levels) for {USABLE_QUIET_S:g} s before it, or the input "
+                                              "has no usable time. The page is usable at the first frame from which every later frame up to that one is within the same margin of it, so a page that "
+                                              "first shows something else (a blank, a placeholder, a stale page) is usable only from when the final page arrives. The final page must also be a page "
+                                              f"with content: one flat colour never counts, and neither does a page with sharp detail (a step of more than {USABLE_EDGE_LEVELS} grey levels to the next point) "
+                                              f"in under {USABLE_MIN_DETAIL:.0%} of its points, which is what a title-only card, a loading wash or a blank surface shows (round 1: placeholders "
+                                              "and washes 0 to 2.3%, loaded pages 13 to 18%); page_detail gives each input's figure.")
     return result
 
 
@@ -450,6 +694,10 @@ class Android:
         self.serial = serial
         self.out = OUT_ROOT / "android" / label
         self.out.mkdir(parents=True, exist_ok=True)
+        self.paths = []
+
+    def identity(self):
+        return f"Android phone {self.serial}"
 
     def adb(self, *args, timeout=60, check=False):
         return run(["adb", "-s", self.serial, *args], timeout=timeout, check=check)
@@ -507,8 +755,11 @@ class Android:
             if action == "tap":
                 x, y = ANDROID_LAYOUT[args[0]] if isinstance(args[0], str) else args[:2]
                 lines.append(f"{int(at)} tap {x} {y}")
+                self.paths.append({"scheduled_ms": int(at), "kind": "tap", "at": [x, y]})
             else:
                 lines.append(f"{int(at)} swipe {' '.join(str(int(v)) for v in args)}")
+                x1, y1, x2, y2, duration = (int(v) for v in args)
+                self.paths.append({"scheduled_ms": int(at), "kind": "swipe", "from": [x1, y1], "to": [x2, y2], "duration_ms": duration})
         self.lock_portrait()
         schedule = folder / "touch-schedule.txt"
         schedule.write_text("\n".join(lines) + "\n")
@@ -547,7 +798,9 @@ class Android:
                     members.append({"pid": int(pid), "name": name, "pss_mb": round(int(found.group(1)) / 1024, 1)})
         return {"unit": "MB", "measure": "PSS from dumpsys meminfo",
                 "scope": "the app's processes plus every WebView renderer (sandboxed_process) running; the app is the only foreground WebView client during the run",
-                "total_mb": round(sum(member["pss_mb"] for member in members), 1), "processes": members}
+                "total_mb": round(sum(member["pss_mb"] for member in members), 1),
+                "app_mb": round(sum(member["pss_mb"] for member in members if member["name"].startswith(ANDROID_PACKAGE)), 1),
+                "app_pid": next((member["pid"] for member in members if member["name"] == ANDROID_PACKAGE), None), "processes": members}
 
     def clock_offset(self):
         tag = f"perfhc-clock-{time.time_ns()}"
@@ -565,6 +818,7 @@ class Android:
 
     def window_inputs(self, logcat):
         inputs = []
+        down = None
         for line in logcat.splitlines():
             fields = line.split()
             if not fields:
@@ -574,7 +828,13 @@ class Android:
             except ValueError:
                 continue
             if "MIUIInput" in line and "publisher action=0x0," in line and f"{ANDROID_PACKAGE}/" in line:
-                inputs.append({"kind": "touch down", "epoch": at})
+                down = {"kind": "touch down", "epoch": at}
+                inputs.append(down)
+            elif "MIUIInput" in line and re.search(r"publisher action=0x(1|3),", line) and f"{ANDROID_PACKAGE}/" in line:
+                if down is not None and "release_epoch" not in down:
+                    down["release_epoch"] = at
+                    if "action=0x3," in line:
+                        down["released_by"] = "cancel"
             elif "START u0" in line and f"cmp={ANDROID_PACKAGE}/" in line:
                 inputs.append({"kind": "launch", "epoch": at})
             else:
@@ -621,6 +881,7 @@ class Android:
         error = None
         (folder / f"{part}.mp4").unlink(missing_ok=True)
         result = {"part": part, "captured": time.strftime("%Y-%m-%dT%H:%M:%S"), "capture_id": uuid.uuid4().hex, "recording": f"{name}/{part}.mp4"}
+        self.paths = []
         try:
             handle = self.start_recording(f"{name}-{part}")
             with FramePoller(self) as poller:
@@ -680,6 +941,8 @@ class Android:
         (folder / f"{part}-logcat.txt").write_text(kept)
         result["pagelab"] = parse_pagelab(kept)
         result["inputs_epoch"] = self.window_inputs(kept)
+        if self.paths:
+            result["touch_paths"] = sorted(self.paths, key=lambda path: path["scheduled_ms"])
         result["error"] = error
         return result
 
@@ -688,12 +951,41 @@ class Android:
         self.launch(url)
         hold(4.0)
 
-    def ready_in_deck(self):
-        self.ready_on_page()
+    def window_log(self, name, part):
+        path = self.out / name / f"{part.get('part')}-logcat.txt"
+        return path.read_text(errors="replace") if path.exists() else ""
+
+    def saw(self, marker, seconds):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if marker in self.adb("logcat", "-d", "-b", "all", "-e", marker, timeout=30).stdout:
+                return True
+            hold(0.3)
+        return False
+
+    def open_deck(self):
         folder = self.out / "_setup"
         folder.mkdir(exist_ok=True)
-        self.touch([(0, "tap", "tabs")], folder)
+        for attempt in range(1, 4):
+            self.adb("logcat", "-c")
+            self.touch([(0, "tap", "tabs")], folder)
+            if self.saw("PAGELAB deck shown", 3.0):
+                hold(1.0)
+                return attempt
+            hold(2.0)
+        raise RuntimeError("the Tabs tap at ANDROID_LAYOUT['tabs'] didn't open the deck in 3 tries (no PAGELAB deck shown line), so the layout or the app's state isn't what the harness expects")
+
+    def warm_up(self):
+        self.ready_on_page()
+        hold(HINT_SETTLE_S)
+        attempt = self.open_deck()
+        self.touch([(0, "tap", "focused_card")], self.out / "_setup")
         hold(1.5)
+        log(f"warm-up done: one-time hints had {HINT_SETTLE_S:g} s to show and go, and the deck opened on Tabs tap {attempt}")
+
+    def ready_in_deck(self):
+        self.ready_on_page()
+        self.open_deck()
 
     def scenario(self, name):
         layout = ANDROID_LAYOUT
@@ -785,6 +1077,9 @@ class Android:
         raise SystemExit(f"unknown scenario {name}")
 
 
+HINT_SETTLE_S = 6.0
+
+
 def am_start_fields(text):
     fields = {}
     for key in ("LaunchState", "TotalTime", "WaitTime"):
@@ -807,6 +1102,9 @@ class IPhone:
         self.mac_offset = 0.0
         self.points = {}
 
+    def identity(self):
+        return f"iOS simulator {self.udid} in {SIM_SET or 'the default device set'} on {MAC_HOST}"
+
     def ad(self, *args, timeout=120):
         result = run([self.agent, *map(str, args)], timeout=timeout)
         if result.returncode != 0:
@@ -819,23 +1117,28 @@ class IPhone:
     def prepare_device(self):
         self.mac("mkdir -p /tmp/perf-hillclimb-fixtures")
         run(["scp", "-q", "-r", f"{FIXTURES}/.", f"{MAC_HOST}:/tmp/perf-hillclimb-fixtures/"], timeout=300, check=True)
-        self.mac(f"cd /tmp/perf-hillclimb-fixtures && (lsof -iTCP:{FIXTURE_PORT} -sTCP:LISTEN >/dev/null || (nohup python3 -m http.server {FIXTURE_PORT} --bind 127.0.0.1 >/tmp/perf-hillclimb-http.log 2>&1 &)); sleep 1")
-        served = self.mac(f"curl -s -o /dev/null -w %{{http_code}} {LONG_PAGE}").stdout.strip()
-        if served != "200":
-            raise SystemExit(f"fixture server on {MAC_HOST} answered {served}")
-        info = self.mac(f"xcrun simctl list devices | grep {self.udid}").stdout.strip()
+        self.mac(f"cd /tmp/perf-hillclimb-fixtures && (lsof -iTCP@127.0.0.1:{FIXTURE_PORT} -sTCP:LISTEN >/dev/null || (nohup python3 -m http.server {FIXTURE_PORT} --bind 127.0.0.1 >/tmp/perf-hillclimb-http.log 2>&1 &)); sleep 1")
+        self.check_fixture(LONG_PAGE.replace("localhost", "127.0.0.1"))
+        info = self.mac(f"{SIMCTL} list devices | grep {self.udid}").stdout.strip()
+        if not info:
+            raise SystemExit(f"no simulator {self.udid} in {SIM_SET or 'the default device set'} on {MAC_HOST}; check PERF_SIM_UDID and PERF_SIM_SET")
         return {"simulator": info, "udid": self.udid, "host": MAC_HOST,
                 "warning": "iOS Simulator on a Mac: frame pacing, GPU cost (glass, blur), touch latency, thermal behaviour and launch on real storage do not carry over to an iPhone. Animation lengths and the app's own JavaScript and layout work do."}
+
+    def check_fixture(self, url):
+        expected = hashlib.sha1((FIXTURES / "long.html").read_bytes()).hexdigest()
+        served = self.mac(f"curl -s --max-time 10 {shlex.quote(url)} | shasum | cut -c1-40").stdout.strip()
+        if served != expected:
+            raise SystemExit(f"{url} on {MAC_HOST} doesn't serve this checkout's fixtures/long.html (sha1 {served or 'none'}, expected {expected}); "
+                             "stop whatever holds that address and port, or let the harness start its own server there")
 
     def install(self, app_path):
         log(f"installing {app_path} on {self.udid}")
         self.ad("install", IOS_BUNDLE, app_path, timeout=480)
 
     def mac_time(self):
-        before = time.time()
         text = self.mac("python3 -c 'import time; print(repr(time.time()))'").stdout.strip()
-        after = time.time()
-        return float(text) - (before + after) / 2
+        return float(text) - time.time()
 
     def launch(self, url=LONG_PAGE):
         args = ["open", IOS_BUNDLE, "--relaunch", "--launch-args", "-ArdiaDemo", "--launch-args", "YES"]
@@ -852,6 +1155,11 @@ class IPhone:
             if request_time is not None:
                 event["request_epoch"] = request_time + self.mac_offset
             self.window_inputs.append(event)
+
+    def gesture(self, *args):
+        requested = time.time()
+        self.ad("gesture", *args)
+        self.note_input("gesture", time.time(), requested)
 
     def app_pid(self):
         text = self.mac(f"pgrep -f '{self.udid}/data/Containers/Bundle/Application/[^ ]*[.]app/Ardia( |$)' | head -1").stdout.strip()
@@ -881,19 +1189,27 @@ class IPhone:
         for pid, ppid, rss, command in rows:
             children.setdefault(ppid, []).append((pid, rss, command))
         members = []
+        excluded = []
         stack = [int(launchd.group(1))] if launchd else []
         while stack:
             parent = stack.pop()
             for pid, rss, command in children.get(parent, []):
                 stack.append(pid)
-                if ("/data/Containers/Bundle/Application/" in command and "AgentDeviceRunner" not in command) or "com.apple.WebKit" in command:
-                    members.append({"pid": pid, "name": command.rsplit("/", 1)[-1], "rss_mb": round(rss / 1024, 1)})
+                entry = {"pid": pid, "name": command.rsplit("/", 1)[-1], "rss_mb": round(rss / 1024, 1)}
+                if "/data/Containers/Bundle/Application/" in command and IOS_APP_BINARY.search(command):
+                    members.append({**entry, "role": "app"})
+                elif "com.apple.WebKit" in command:
+                    members.append({**entry, "role": "WebKit"})
+                elif "/data/Containers/Bundle/Application/" in command:
+                    excluded.append({**entry, "why": "test runner" if "Runner" in command or "xctest" in command.lower() else "app extension (widget)" if ".appex/" in command else "other bundle"})
         return {"unit": "MB", "measure": "resident size (ps rss) on the Mac",
-                "scope": "the Ardia app, its extensions and every WebKit process (WebContent, Networking, GPU) in this simulator, which runs no other app",
-                "total_mb": round(sum(member["rss_mb"] for member in members), 1), "processes": members}
+                "scope": "the Ardia app process and the simulator's WebKit processes (WebContent, Networking, GPU), which serve only Ardia here; agent-device's runner, test runners and the app's extensions (widgets) are listed under excluded and not counted",
+                "total_mb": round(sum(member["rss_mb"] for member in members), 1),
+                "app_mb": round(sum(member["rss_mb"] for member in members if member["role"] == "app"), 1),
+                "app_pid": next((member["pid"] for member in members if member["role"] == "app"), None), "processes": members, "excluded": excluded}
 
     def start_logs(self, path):
-        command = f"xcrun simctl spawn {self.udid} log stream --style compact --level info --predicate 'eventMessage CONTAINS \"PAGELAB\" OR eventMessage CONTAINS \"ARDIA build\"'"
+        command = f"{SIMCTL} spawn {self.udid} log stream --style compact --level info --predicate 'eventMessage CONTAINS \"PAGELAB\" OR eventMessage CONTAINS \"ARDIA build\"'"
         handle = open(path, "w")
         self.log_process = subprocess.Popen(["ssh", MAC_HOST, "bash", "-lc", shlex.quote(command)], stdout=handle, stderr=subprocess.STDOUT)
         hold(1.5)
@@ -906,12 +1222,21 @@ class IPhone:
                 self.log_process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.log_process.kill()
-            self.mac(f"pkill -f 'simctl spawn {self.udid} log stream' || true")
+            self.mac(f"pkill -f 'spawn {self.udid} log stream' || true")
             self.log_process = None
         handle.close()
 
+    def terminate_app(self):
+        self.mac(f"{SIMCTL} terminate {self.udid} {IOS_BUNDLE} || true")
+
+    def reset_status_bar(self):
+        self.mac(f"{SIMCTL} status_bar {self.udid} override --time '9:41'")
+
+    def frame_health(self):
+        return None
+
     def flip_status_bar(self, clock_text):
-        text = self.mac(f"python3 -c 'import time; print(repr(time.time()))'; xcrun simctl status_bar {self.udid} override --time '{clock_text}'; python3 -c 'import time; print(repr(time.time()))'").stdout.split()
+        text = self.mac(f"python3 -c 'import time; print(repr(time.time()))'; {SIMCTL} status_bar {self.udid} override --time '{clock_text}'; python3 -c 'import time; print(repr(time.time()))'").stdout.split()
         values = [float(value) for value in text if re.match(r"^[0-9.]+$", value)]
         return (values[0] + values[-1]) / 2 if len(values) >= 2 else None
 
@@ -920,18 +1245,22 @@ class IPhone:
         folder.mkdir(parents=True, exist_ok=True)
         video = folder / f"{part}.mp4"
         self.mac_offset = self.mac_time()
-        self.mac(f"xcrun simctl status_bar {self.udid} override --time '9:41'")
-        result = {"part": part, "captured": time.strftime("%Y-%m-%dT%H:%M:%S"), "capture_id": uuid.uuid4().hex, "recording": f"{name}/{part}.mp4"}
+        self.reset_status_bar()
+        result = {"part": part, "captured": time.strftime("%Y-%m-%dT%H:%M:%S"), "capture_id": uuid.uuid4().hex, "recording": f"{name}/{part}.mp4",
+                  "physical_device": isinstance(self, IPhoneDevice)}
         error = None
         logs = None
         recording = False
         self.window_inputs = []
         video.unlink(missing_ok=True)
+        video.with_name(f"{part}.gesture-telemetry.json").unlink(missing_ok=True)
         try:
             logs = self.start_logs(folder / f"{part}-log.txt")
+            requested = time.time()
             self.ad("record", "start", str(video), "--scope", "device", "--hide-touches")
+            result["record_start_epochs"] = [requested + self.mac_offset, time.time() + self.mac_offset]
             recording = True
-            hold(0.8)
+            hold(2.0)
             first_flash = self.flip_status_bar("9:42")
             hold(1.0)
             result["sync_flashes_mac_epoch"] = [first_flash, self.flip_status_bar("9:43")]
@@ -946,6 +1275,9 @@ class IPhone:
             hold(settle)
             elapsed = time.time() - started
             result["window_end_epoch"] = time.time() + self.mac_offset
+            health = self.frame_health()
+            if health is not None:
+                result["device_frame_health"] = health
             pid_after = self.app_pid()
             cpu_after = self.cpu_seconds(pid_after)
             if cpu_before is not None and cpu_after is not None and pid == pid_after:
@@ -966,6 +1298,14 @@ class IPhone:
                 error = (error + "; " if error else "") + "the recording never started"
             if recording:
                 try:
+                    hold(0.3)
+                    end_flash = self.flip_status_bar("9:44")
+                    hold(0.7)
+                    result["end_flashes_mac_epoch"] = [end_flash, self.flip_status_bar("9:45")]
+                    hold(0.6)
+                except Exception as problem:
+                    error = (error + "; " if error else "") + f"end flash: {problem}"
+                try:
                     stopped = json.loads(self.ad("record", "stop", "--json", timeout=240))
                     names = [artifact.get("fileName", "") for artifact in stopped.get("data", {}).get("artifacts", [])]
                     started_ms = next((re.search(r"recording-(\d{13})", n).group(1) for n in names if re.search(r"recording-(\d{13})", n)), None)
@@ -975,14 +1315,7 @@ class IPhone:
             hold(1.0)
             if logs is not None:
                 self.stop_logs(logs)
-        telemetry = folder / f"{part}.gesture-telemetry.json"
-        inputs = list(self.window_inputs)
-        if telemetry.exists() and result.get("telemetry_base_mac_epoch"):
-            for event in json.loads(telemetry.read_text()).get("events", []):
-                if event.get("kind") == "tap":
-                    continue
-                inputs.append({"kind": event.get("kind", "gesture"), "epoch": result["telemetry_base_mac_epoch"] + event["tMs"] / 1000})
-        result["inputs_epoch"] = sorted(inputs, key=lambda event: event["epoch"])
+        result["inputs_epoch"] = sorted(self.window_inputs, key=lambda event: event["epoch"])
         self.window_inputs = None
         text = (folder / f"{part}-log.txt").read_text(errors="replace") if (folder / f"{part}-log.txt").exists() else ""
         result["pagelab"] = parse_pagelab(text)
@@ -993,6 +1326,23 @@ class IPhone:
         self.launch(url)
         hold(3.0)
         self.dismiss_system_tips()
+
+    def window_log(self, name, part):
+        path = self.out / name / f"{part.get('part')}-log.txt"
+        return path.read_text(errors="replace") if path.exists() else ""
+
+    def warm_up(self):
+        self.ready_on_page()
+        before = self.app_pid()
+        self.launch()
+        hold(3.0)
+        after = self.app_pid()
+        if not before or not after or before == after:
+            raise SystemExit(f"agent-device's relaunch didn't restart Ardia on {self.udid} (pid {before} before, {after} after), so AGENT_DEVICE drives a different "
+                             "simulator from PERF_SIM_UDID (and PERF_SIM_SET); the harness would read logs, CPU, memory and status bar flashes from one and record another")
+        hold(HINT_SETTLE_S)
+        self.dismiss_system_tips()
+        log(f"warm-up done: agent-device and PERF_SIM_UDID are the same simulator (relaunch moved Ardia from pid {before} to {after}), and one-time tips had {HINT_SETTLE_S:g} s to show")
 
     def dismiss_system_tips(self):
         for selector in ('role=button label="Continue"', 'label="Continue"'):
@@ -1029,7 +1379,7 @@ class IPhone:
         if name == "cold-start":
             parts = []
             for attempt in range(1, 4):
-                self.mac(f"xcrun simctl terminate {self.udid} {IOS_BUNDLE} || true")
+                self.terminate_app()
                 hold(2.0)
                 part = self.window(name, f"run{attempt}", lambda folder: {"open_command_ms": self.launch()}, settle=4.0, launches=True)
                 parts.append(part)
@@ -1071,10 +1421,10 @@ class IPhone:
 
             def act(folder):
                 for _ in range(3):
-                    self.ad("gesture", "pan", 90, 829, 230, 0, 220)
+                    self.gesture("pan", 90, 829, 230, 0, 220)
                     hold(1.3)
                 for _ in range(3):
-                    self.ad("gesture", "pan", 320, 829, -230, 0, 220)
+                    self.gesture("pan", 320, 829, -230, 0, 220)
                     hold(1.3)
             return [self.window(name, "main", act)]
         if name == "page-scroll":
@@ -1082,10 +1432,10 @@ class IPhone:
 
             def act(folder):
                 for _ in range(6):
-                    self.ad("gesture", "fling", "up", 201, 600, 450)
+                    self.gesture("fling", "up", 201, 600, 450)
                     hold(0.9)
                 for _ in range(3):
-                    self.ad("gesture", "fling", "down", 201, 300, 450)
+                    self.gesture("fling", "down", 201, 300, 450)
                     hold(0.9)
             return [self.window(name, "main", act, settle=3.5)]
         if name == "url-bar-collapse-expand":
@@ -1093,9 +1443,9 @@ class IPhone:
 
             def act(folder):
                 for _ in range(4):
-                    self.ad("gesture", "pan", 201, 600, 0, -200, 450)
+                    self.gesture("pan", 201, 600, 0, -200, 450)
                     hold(1.0)
-                    self.ad("gesture", "pan", 201, 400, 0, 150, 450)
+                    self.gesture("pan", 201, 400, 0, 150, 450)
                     hold(1.0)
             return [self.window(name, "main", act)]
         if name == "search-tray-type":
@@ -1122,7 +1472,7 @@ class IPhone:
             self.press(tabs)
             hold(1.5)
             self.rehearse(('role=button label="More"', 0.9), ('label="Settings"', 1.6))
-            self.ad("gesture", "pan", 201, 90, 0, 650, 350)
+            self.gesture("pan", 201, 90, 0, 650, 350)
             hold(1.6)
 
             def act(folder):
@@ -1131,7 +1481,7 @@ class IPhone:
                     hold(0.9)
                     self.press('label="Settings"')
                     hold(1.6)
-                    self.ad("gesture", "pan", 201, 90, 0, 650, 350)
+                    self.gesture("pan", 201, 90, 0, 650, 350)
                     hold(1.6)
             return [self.window(name, "main", act)]
         if name == "bar-swipe-to-deck":
@@ -1140,7 +1490,7 @@ class IPhone:
 
             def act(folder):
                 for _ in range(4):
-                    self.ad("gesture", "pan", 177, 829, 0, -380, 260)
+                    self.gesture("pan", 177, 829, 0, -380, 260)
                     hold(3.0)
                     self.press(card)
                     hold(3.0)
@@ -1169,12 +1519,108 @@ class IPhone:
 
             def act(folder):
                 for _ in range(2):
-                    self.ad("gesture", "pinch", "2.0", 201, 450)
+                    self.gesture("pinch", "2.0", 201, 450)
                     hold(1.2)
-                    self.ad("gesture", "pinch", "0.5", 201, 450)
+                    self.gesture("pinch", "0.5", 201, 450)
                     hold(1.2)
             return [self.window(name, "main", act)]
         raise SystemExit(f"unknown scenario {name}")
+
+
+class IPhoneDevice(IPhone):
+    def __init__(self, label, udid):
+        os.environ["PERF_SIM_UDID"] = udid
+        super().__init__(label)
+        self.page_host = None
+
+    def devicectl(self, args, timeout=120):
+        handle = f"/tmp/perfhc-devicectl-{uuid.uuid4().hex}.json"
+        result = self.mac(f"xcrun devicectl {args} --device {self.udid} --json-output {handle} >/dev/null 2>&1; cat {handle}; rm -f {handle}", timeout=timeout)
+        try:
+            return json.loads(result.stdout or "{}")
+        except ValueError:
+            return {}
+
+    def prepare_device(self):
+        info = self.devicectl("device info details")
+        if info.get("error") or not (info.get("result") or {}).get("deviceProperties"):
+            reason = (((info.get("error") or {}).get("userInfo") or {}).get("NSLocalizedDescription") or {}).get("string", "no answer")
+            raise SystemExit(f"devicectl on {MAC_HOST} doesn't see the iPhone {self.udid} ({reason}); connect, unlock and trust it, with Developer Mode on")
+        self.page_host = self.mac("ipconfig getifaddr en0 || ipconfig getifaddr en1").stdout.strip()
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+$", self.page_host):
+            raise SystemExit(f"couldn't find {MAC_HOST}'s LAN address for the phone to load the fixture pages from")
+        self.mac("mkdir -p /tmp/perf-hillclimb-fixtures")
+        run(["scp", "-q", "-r", f"{FIXTURES}/.", f"{MAC_HOST}:/tmp/perf-hillclimb-fixtures/"], timeout=300, check=True)
+        self.mac(f"cd /tmp/perf-hillclimb-fixtures && (lsof -iTCP@{self.page_host}:{DEVICE_FIXTURE_PORT} -sTCP:LISTEN >/dev/null || (nohup python3 -m http.server {DEVICE_FIXTURE_PORT} --bind {self.page_host} >/tmp/perf-hillclimb-http-device.log 2>&1 &)); sleep 1")
+        self.check_fixture(self.page(LONG_PAGE))
+        return {"physical_iphone": self.udid, "host": MAC_HOST, "details": (info.get("result") or {}).get("deviceProperties"),
+                "warning": "a physical iPhone: frame health comes from agent-device's perf frames on the device; the recording is placed on the Mac's clock by agent-device's recording start and checked by its own tap and gesture stamps, since a device has no status bar override for sync flashes"}
+
+    def identity(self):
+        return f"physical iPhone {self.udid} on {MAC_HOST}"
+
+    def page(self, url):
+        return url.replace(f"http://localhost:{FIXTURE_PORT}", f"http://{self.page_host}:{DEVICE_FIXTURE_PORT}") if self.page_host else url
+
+    def launch(self, url=LONG_PAGE):
+        return super().launch(self.page(url) if url else url)
+
+    def processes(self):
+        listing = (self.devicectl("device info processes").get("result") or {}).get("runningProcesses") or []
+        return [entry for entry in listing if str(entry.get("executable", "")).rstrip("/").endswith(".app/Ardia")]
+
+    def app_pid(self):
+        found = self.processes()
+        return str(found[0].get("processIdentifier")) if found else None
+
+    def cpu_seconds(self, pid):
+        return None
+
+    def terminate_app(self):
+        pid = self.app_pid()
+        if pid:
+            self.devicectl(f"device process terminate --pid {pid}")
+
+    def reset_status_bar(self):
+        return None
+
+    def flip_status_bar(self, clock_text):
+        return None
+
+    def frame_health(self):
+        try:
+            return json.loads(self.ad("perf", "frames", "--json"))
+        except Exception as problem:
+            return {"error": f"{type(problem).__name__}: {problem}"[:300]}
+
+    def memory(self):
+        try:
+            sample = json.loads(self.ad("perf", "memory", "sample", "--json"))
+        except Exception as problem:
+            return {"unit": "MB", "error": f"agent-device perf memory sample: {problem}"[:300]}
+        data = sample.get("data", sample)
+        footprint = next((data.get(key) for key in ("physFootprintMb", "footprintMb", "residentMb", "rssMb") if isinstance(data.get(key), (int, float))), None)
+        return {"unit": "MB", "measure": "agent-device perf memory sample on the device", "scope": "the Ardia process on the iPhone (WebKit's processes aren't sampled)",
+                "total_mb": footprint, "app_mb": footprint, "app_pid": self.app_pid(), "processes": [], "raw": data}
+
+    def start_logs(self, path):
+        handle = open(path, "w")
+        return handle
+
+    def stop_logs(self, handle):
+        handle.close()
+
+    def warm_up(self):
+        self.ready_on_page()
+        before = self.app_pid()
+        self.launch()
+        hold(3.0)
+        after = self.app_pid()
+        if not before or not after or before == after:
+            raise SystemExit(f"agent-device's relaunch didn't restart Ardia on the iPhone {self.udid} (pid {before} before, {after} after), so AGENT_DEVICE drives another device")
+        hold(HINT_SETTLE_S)
+        self.dismiss_system_tips()
+        log("warm-up done on the physical iPhone")
 
 
 def git_commit():
@@ -1182,9 +1628,21 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 9
+ANALYSIS_VERSION = 14
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
+IOS_POINTS = (402, 874)
+IOS_STILL_LEVELS = 6
+IOS_MOVED_POINTS = 16
+IOS_TAP_MOTION_WITHIN = 1.0
+IOS_CLOCK_SIZE = (96, 30)
+IOS_CLOCK_LEVELS = 40
+IOS_CLOCK_FLIP_POINTS = 8
+IOS_ALIGN_TOLERANCE = 0.25
+IOS_CLOCK_FLIP_SPREAD = 0.1
+IOS_FLASH_RESIDUAL = 0.15
+IOS_DRIFT_MIN_SPAN = 5.0
+IOS_MAX_DRIFT = 1.0
 
 
 def summarize_interactions(interactions):
@@ -1217,37 +1675,258 @@ def recording_created_epoch(video):
     return calendar.timegm(time.strptime(found.group(1), "%Y-%m-%dT%H:%M:%S"))
 
 
-def ios_sync(video, flashes):
-    if not flashes or len(flashes) < 2 or None in flashes:
-        return None, "no pair of sync flashes was recorded"
-    created = recording_created_epoch(video)
-    frames, _ = video_frames(video)
-    clock, _ = video_frames(video, IOS_STATUS_CLOCK)
-    if not frames or not clock or created is None:
-        return None, "the recording has no frames or no creation time"
-    times = [at - frames[0][0] for at, _ in clock]
-    flips = change_times(clock, times)
-    gap = flashes[1] - flashes[0]
-    earliest, latest = flashes[0] - created - 1.1, flashes[0] - created + 0.5
-    for index, first in enumerate(flips):
-        if not earliest <= first <= latest:
-            continue
-        for second in flips[index + 1:]:
-            if abs((second - first) - gap) <= 0.15:
-                return flashes[0] - first, (f"status bar clock set to 9:42 and then 9:43 {gap:.2f} s apart at known Mac times, seen at {first:.3f} and {second:.3f} s, "
-                                            "inside the second the recording's creation time allows; the simulator draws a status bar change up to about 0.2 s late, so iPhone input times carry that uncertainty")
-            if second - first > gap + 0.15:
-                break
-    return None, "the two status bar changes weren't found where the recording's creation time puts them"
+def clock_flips(clock):
+    flips = []
+    last_change = None
+    for index in range(1, len(clock)):
+        if clock[index][0] < clock[index - 1][0]:
+            last_change = None
+        if (clock[index][2] or 0) >= IOS_CLOCK_FLIP_POINTS:
+            if last_change is None or clock[index][0] - last_change > IOS_CLOCK_FLIP_SPREAD:
+                flips.append(index)
+            last_change = clock[index][0]
+    return flips
+
+
+def place_run(points):
+    offsets = [(pts, mac - pts) for pts, mac in points]
+    if len(offsets) == 1:
+        return offsets[0][1], 0.0, 0.0
+    times = [pts for pts, _ in offsets]
+    if max(times) - min(times) >= IOS_DRIFT_MIN_SPAN:
+        mean_t = statistics.mean(times)
+        mean_o = statistics.mean(value for _, value in offsets)
+        rate = sum((t - mean_t) * (value - mean_o) for t, value in offsets) / sum((t - mean_t) ** 2 for t in times)
+        base = mean_o - rate * mean_t
+    else:
+        rate = 0.0
+        base = statistics.mean(value for _, value in offsets)
+    residual = max(abs(value - (base + rate * t)) for t, value in offsets)
+    return base, rate, residual
+
+
+def placed_at(placement, pts):
+    base, rate = placement
+    return pts + base + rate * pts
+
+
+def close_seams(runs, placements):
+    notes = []
+    placed = dict(placements)
+    for (before, _, before_last), (after, after_first, _) in zip(runs, runs[1:]):
+        seam = placed_at(placed[after], after_first) - placed_at(placed[before], before_last)
+        if seam < -IOS_ALIGN_TOLERANCE:
+            raise ValueError(f"the flashes would lay the run starting at {after_first:.3f} s {-seam * 1000:.0f} ms over the run before it, beyond the {IOS_ALIGN_TOLERANCE * 1000:.0f} ms they allow")
+        if seam < 0.001:
+            base, rate = placed[after]
+            placed[after] = (base + 0.001 - seam, rate)
+            notes.append(f"the run starting at {after_first:.3f} s overlapped the one before by {-seam * 1000:.0f} ms, within the flashes' own uncertainty, so it starts 1 ms after it")
+    return placed, notes
+
+
+def ios_timeline(video, part, telemetry):
+    start_mac = part.get("sync_flashes_mac_epoch")
+    end_mac = part.get("end_flashes_mac_epoch")
+    rows, container = frame_rows(video, size=IOS_POINTS, levels=IOS_STILL_LEVELS)
+    if not rows:
+        return {"error": "no frames decoded"}
+    clock, _ = frame_rows(video, crop=IOS_STATUS_CLOCK, size=IOS_CLOCK_SIZE, levels=IOS_CLOCK_LEVELS)
+    segment_of = []
+    starts = []
+    for index in range(len(rows)):
+        if index == 0 or rows[index][0] < rows[index - 1][0]:
+            starts.append(index)
+        segment_of.append(len(starts) - 1)
+    bounds = [(first, (starts[number + 1] if number + 1 < len(starts) else len(rows)) - 1) for number, first in enumerate(starts)]
+    alignment = {"rule": ("the recorder writes frames in the order they were shown but sometimes restarts their timestamps; each run of rising timestamps is placed on the Mac's clock "
+                          "by the status bar flashes it holds (9:42 and 9:43 just before the first input, 9:44 and 9:45 just after the last), two flashes in one run must agree, "
+                          "and a run holding inputs but no flash leaves the part untimed"),
+                 "runs": [{"frames": f"{first}-{last}", "pts_s": [round(rows[first][0], 3), round(rows[last][0], 3)]} for first, last in bounds],
+                 "tolerance_ms": round(IOS_ALIGN_TOLERANCE * 1000)}
+
+    def refused(reason):
+        alignment.update({"verdict": "refused", "reason": reason})
+        kept = [index for index in range(len(rows)) if rows[index][0] >= 0]
+        return {"frames": [(rows[k][0], rows[k][1]) for k in kept], "moved": [rows[k][2] for k in kept], "output_index": kept,
+                "epochs": None, "container": container, "alignment": alignment}
+
+    if part.get("physical_device"):
+        return device_timeline(rows, container, starts, part, telemetry, alignment, refused)
+    if len(clock) != len(rows) or any(abs(a[0] - b[0]) > 0.0005 for a, b in zip(rows, clock)):
+        return refused(f"the status bar pass and the screen pass decoded different frames ({len(clock)} and {len(rows)})")
+    if not start_mac or len(start_mac) < 2 or None in start_mac:
+        return refused("no pair of start flashes was recorded")
+    has_end = bool(end_mac) and len(end_mac) == 2 and None not in end_mac
+    flips = clock_flips(clock)
+    needed = 4 if has_end else 2
+    if len(flips) < needed:
+        return refused(f"the status bar clock changed {len(flips)} times in the recording, fewer than the {needed} flashes the harness made")
+    anchors = [(flips[0], start_mac[0], "9:42"), (flips[1], start_mac[1], "9:43")]
+    if has_end:
+        anchors += [(flips[-2], end_mac[0], "9:44"), (flips[-1], end_mac[1], "9:45")]
+    alignment["flashes"] = [{"clock": text, "frame": index, "pts_s": round(rows[index][0], 3), "mac_epoch": round(mac, 3), "run": segment_of[index]} for index, mac, text in anchors]
+    by_run = {}
+    for index, mac, text in anchors:
+        by_run.setdefault(segment_of[index], []).append((rows[index][0], mac, text))
+    offsets = {}
+    drifts = []
+    worst_residual = 0.0
+    for run, found in by_run.items():
+        base, rate, residual = place_run([(pts, mac) for pts, mac, _ in found])
+        names = " and ".join(text for _, _, text in found)
+        span = max(pts for pts, _, _ in found) - min(pts for pts, _, _ in found)
+        if residual > IOS_FLASH_RESIDUAL:
+            return refused(f"the {names} flashes in one run of timestamps don't fit one clock: the furthest is {residual * 1000:.0f} ms off, beyond the {IOS_FLASH_RESIDUAL * 1000:.0f} ms a flash's drawing allows")
+        if abs(rate) * span > IOS_MAX_DRIFT:
+            return refused(f"the {names} flashes in one run of timestamps put {abs(rate) * span * 1000:.0f} ms of drift on its {span:.1f} s, beyond the {IOS_MAX_DRIFT * 1000:.0f} ms allowed")
+        if rate:
+            drifts.append(f"{rate * span * 1000:+.0f} ms over {span:.1f} s")
+        worst_residual = max(worst_residual, residual)
+        offsets[run] = (base, rate)
+    first_run = segment_of[flips[0]]
+    last_run = segment_of[anchors[-1][0]] if has_end else len(bounds) - 1
+    for run in range(first_run, last_run + 1):
+        if run not in offsets:
+            if has_end:
+                return refused(f"the frame timestamps restart at frame {bounds[run][0]} between the flashes, and that run holds no flash to place it")
+            return refused(f"the frame timestamps step back from {rows[bounds[run][0] - 1][0]:.3f} to {rows[bounds[run][0]][0]:.3f} s after the start flash, and this capture has no end flash to place what follows")
+    kept_runs = list(range(first_run, last_run + 1))
+    try:
+        offsets, seams = close_seams([(run, rows[bounds[run][0]][0], rows[bounds[run][1]][0]) for run in kept_runs], offsets)
+    except ValueError as problem:
+        return refused(str(problem))
+    if seams:
+        alignment["seams"] = seams
+    agreeing = [run for run in kept_runs if len(by_run.get(run, [])) >= 2]
+    single = [run for run in kept_runs if len(by_run.get(run, [])) == 1]
+    restarts = len(kept_runs) - 1
+    alignment["proof"] = ("; ".join(filter(None, [
+        f"{len(agreeing)} run(s) hold two or more flashes, every one within {worst_residual * 1000:.0f} ms of its run's clock" if agreeing else None,
+        f"the recorder's clock drifts from the Mac's by {', '.join(drifts)} between the start and end flashes, and each frame's time is corrected for it" if drifts else None,
+        f"{len(single)} run(s) are placed by one flash each" if single else None,
+        f"the timestamps restart {restarts} time(s) between the first and last flash, and each run is placed on its own" if restarts else "the timestamps never restart between the flashes",
+        None if has_end else "this capture has no end flash, so nothing checks the timeline after the last start flash but agent-device's tap stamps"])))
+    kept = [index for run in kept_runs for index in range(bounds[run][0], bounds[run][1] + 1)]
+    if first_run:
+        alignment["frames_before_the_first_flash_dropped"] = bounds[first_run][0]
+    if last_run < len(bounds) - 1:
+        alignment["frames_after_the_last_flash_dropped"] = len(rows) - bounds[last_run][1] - 1
+    epochs = [placed_at(offsets[segment_of[k]], rows[k][0]) for k in kept]
+    moved = [rows[k][2] for k in kept]
+    moved[0] = None
+    base = part.get("telemetry_base_mac_epoch") or (placed_at(offsets[0], 0.0) if 0 in offsets else None)
+    marks = [base + event["tMs"] / 1000 for event in telemetry_events(telemetry) if event.get("kind") == "tap"] if base and not has_end else []
+    changed = [epochs[k] for k in range(1, len(kept)) if (moved[k] or 0) >= IOS_MOVED_POINTS]
+    unmatched = [mark for mark in marks if not any(mark <= at < mark + IOS_TAP_MOTION_WITHIN for at in changed)]
+    if unmatched:
+        return refused(f"{len(unmatched)} of {len(marks)} taps have no changed frame within {IOS_TAP_MOTION_WITHIN:g} s after agent-device's stamp for them "
+                       f"(the first {unmatched[0] - epochs[0]:.3f} s into the kept recording), where an aligned recording shows each tap's motion a few hundred ms after it")
+    taps = [event for event in telemetry_events(telemetry) if event.get("kind") == "tap"]
+    alignment["tap_stamps"] = (f"each of the {len(marks)} taps agent-device stamped has a changed frame within {IOS_TAP_MOTION_WITHIN:g} s after the stamp" if marks
+                               else "not used: flashes at both ends place this recording, and agent-device's own start (its stamps' zero) sits 0.3 to 0.8 s from the recording's first frame, too loose to check it" if has_end and taps
+                               else "agent-device's tap stamps can't be placed (no recording start in the telemetry file's name and no flash in the first run), so they don't check this part" if taps
+                               else "no taps in this part, so agent-device's stamps don't check it")
+    alignment["verdict"] = "proven"
+    first = epochs[0]
+    pick = "+".join(f"between(n\\,{bounds[run][0]}\\,{bounds[run][1]})" for run in kept_runs)
+    shift = "0"
+    for run in reversed(kept_runs):
+        shift = f"if(between(N\\,{bounds[run][0]}\\,{bounds[run][1]})\\,{offsets[run][0] - first:.6f}+{offsets[run][1]:.9f}*T\\,{shift})"
+    retime = f"setpts='(T+{shift})/TB',select='{pick}'"
+    return {"frames": [(rows[k][0], rows[k][1]) for k in kept], "moved": moved, "output_index": kept, "epochs": epochs, "container": container,
+            "alignment": alignment, "retime": retime, "cut_epoch": end_mac[0] if has_end else None}
+
+
+def device_timeline(rows, container, starts, part, telemetry, alignment, refused):
+    base = part.get("telemetry_base_mac_epoch")
+    if not base:
+        return refused("agent-device's telemetry file name gives no recording start, and a physical iPhone has no status bar flashes to place the recording")
+    if len(starts) > 1:
+        return refused(f"the frame timestamps restart {len(starts) - 1} time(s), and a physical iPhone has no flashes to place each run")
+    epochs = [row[0] + base for row in rows]
+    moved = [row[2] for row in rows]
+    moved[0] = None
+    marks = [base + event["tMs"] / 1000 for event in telemetry_events(telemetry)]
+    if not marks:
+        return refused("agent-device stamped no taps or gestures in this part, so nothing checks where its recording start puts the recording")
+    changed = [epochs[k] for k in range(1, len(rows)) if (moved[k] or 0) >= IOS_MOVED_POINTS]
+    unmatched = [mark for mark in marks if not any(mark <= at < mark + IOS_TAP_MOTION_WITHIN for at in changed)]
+    if unmatched:
+        return refused(f"{len(unmatched)} of {len(marks)} taps and gestures agent-device stamped have no changed frame within {IOS_TAP_MOTION_WITHIN:g} s after the stamp")
+    alignment.update({"verdict": "proven", "proof": f"agent-device's recording start places the recording, and each of its {len(marks)} tap and gesture stamps has a changed frame within {IOS_TAP_MOTION_WITHIN:g} s after it"})
+    first = epochs[0]
+    return {"frames": [(row[0], row[1]) for row in rows], "moved": moved, "output_index": list(range(len(rows))), "epochs": epochs, "container": container,
+            "alignment": alignment, "retime": f"setpts='(T+{base - first:.6f})/TB'", "cut_epoch": None}
+
+
+def telemetry_events(telemetry_path):
+    try:
+        events = json.loads(telemetry_path.read_text()).get("events")
+    except (OSError, ValueError, AttributeError):
+        return []
+    if not isinstance(events, list):
+        return []
+    return [event for event in events if isinstance(event, dict) and isinstance(event.get("tMs"), (int, float))]
+
+
+def file_sha1(path):
+    try:
+        return hashlib.sha1(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError as problem:
+        return f"unreadable: {type(problem).__name__}"
+
+
+def place_gestures(part, telemetry_path):
+    noted = part.get("inputs_epoch") or []
+    kept = [event for event in noted if event["kind"] in ("tap", "launch", "resume")]
+    calls = [event for event in noted if event["kind"] == "gesture"]
+    stored = [event for event in noted if event["kind"] not in ("tap", "launch", "resume", "gesture")]
+    events = telemetry_events(telemetry_path)
+    swipes = [event for event in events if event.get("kind") != "tap"]
+    base = part.get("telemetry_base_mac_epoch")
+    paired = bool(calls) and len(swipes) == len(calls)
+    earliest = latest = None
+    if not base:
+        taps = [event for event in events if event.get("kind") == "tap"]
+        pressed = [event for event in kept if event["kind"] == "tap" and "request_epoch" in event]
+        pairs = (list(zip(taps, pressed)) if len(taps) == len(pressed) else []) + (list(zip(swipes, calls)) if paired else [])
+        bounds = [(call["request_epoch"] - event["tMs"] / 1000, call["epoch"] - event["tMs"] / 1000) for event, call in pairs]
+        bounds += [tuple(part["record_start_epochs"])] if part.get("record_start_epochs") else []
+        if bounds and max(low for low, _ in bounds) <= min(high for _, high in bounds):
+            earliest, latest = max(low for low, _ in bounds), min(high for _, high in bounds)
+            sources = [f"{len(pairs)} telemetry {'inputs' if len(pairs) != 1 else 'input'} inside {'their calls' if len(pairs) != 1 else 'its call'}"] if pairs else []
+            sources += ["the record start call"] if part.get("record_start_epochs") else []
+    if calls and not paired:
+        placed = calls
+        how = f"agent-device's telemetry has {len(swipes)} gestures for {len(calls)} gesture calls, so each gesture is bounded by its own call's request and return"
+    elif base:
+        placed = stored or [{"kind": event.get("kind", "gesture"), "epoch": base + event["tMs"] / 1000,
+                             **({"release_epoch": base + (event["tMs"] + event["durationMs"]) / 1000} if isinstance(event.get("durationMs"), (int, float)) else {})} for event in swipes]
+        how = "at agent-device's gesture telemetry time, counted from the recording start in the telemetry file's name"
+    elif earliest is not None:
+        placed = [{"kind": event.get("kind", "gesture"), "request_epoch": earliest + event["tMs"] / 1000, "epoch": latest + event["tMs"] / 1000} for event in swipes]
+        how = (f"the telemetry file's name gives no recording start, so {' and '.join(sources)} bound it to a {round((latest - earliest) * 1000)} ms span, "
+               "and each gesture is bounded by that span like a tap")
+    else:
+        placed = calls
+        how = "the telemetry couldn't be placed on the Mac's clock, so each gesture is bounded by its own call's request and return"
+    unplaced = max(len(swipes), len(calls), len(stored)) - len(placed)
+    note = f"{unplaced} gesture{'s' if unplaced != 1 else ''} left out: nothing places {'them' if unplaced != 1 else 'it'} on the Mac's clock" if unplaced > 0 else None
+    return sorted(kept + placed, key=lambda event: event["epoch"]), how if placed else None, note
 
 
 def analyse_part(platform, out, name, part):
     video = out / part["recording"]
     frames_dir = out / "frames" / name / part["part"]
     walls = None
-    epoch0 = None
     frames_epoch = None
+    ios = None
     window_end_epoch = part.get("window_end_epoch") if part.get("recorder_covered_window_end", True) else None
+    inputs_epoch, gestures_placed, gestures_unplaced = part.get("inputs_epoch"), None, None
+    telemetry = video.with_name(f"{video.stem}.gesture-telemetry.json")
+    extra = {}
     if platform == "android" and video.exists():
         try:
             walls = screenrecord_walls(video)
@@ -1259,16 +1938,71 @@ def analyse_part(platform, out, name, part):
         timeline = out / part.get("frame_timeline", "missing")
         if timeline.exists():
             frames_epoch = json.loads(timeline.read_text())["frames"]
-        part["clock"] = "phone epoch: screenrecord frame stamps, MIUIInput and START lines, framestats moved to epoch"
-    elif platform == "ios" and video.exists():
-        epoch0, how = ios_sync(video, part.get("sync_flashes_mac_epoch"))
-        part["clock"] = f"Mac epoch: {how}; a tap is bounded by the press request and its return, gestures by agent-device's gesture telemetry, launches and resumes by the harness's own calls"
-    analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, epoch0=epoch0, inputs_epoch=part.get("inputs_epoch"),
-                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch)
+        part["clock"] = "phone epoch: screenrecord frame stamps, MIUIInput down and up lines, START lines, framestats moved to epoch"
+        inputs_epoch, extra["touch_paths"] = attach_paths(inputs_epoch, part.get("touch_paths"))
+    if platform == "ios" and video.exists():
+        ios = ios_timeline(video, part, telemetry)
+        placed_by = ("agent-device's recording start, checked by its own tap and gesture stamps (a physical iPhone has no status bar flashes)" if part.get("physical_device")
+                     else "status bar flashes at both ends of the recording")
+        part["clock"] = f"Mac epoch: {placed_by} (recording_analysis.alignment); a tap is bounded by the press request and its return, gestures as gesture_placement says, launches and resumes by the harness's own calls, keystrokes by the app's receipt of them"
+        inputs_epoch, gestures_placed, gestures_unplaced = place_gestures(part, telemetry)
+        keys, extra["keystrokes"] = ios_keystrokes(out / name / f"{part['part']}-log.txt")
+        inputs_epoch = sorted(inputs_epoch + keys, key=lambda event: event["epoch"])
+    analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, inputs_epoch=inputs_epoch,
+                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch, ios=ios, usable=name in USABLE_SCENARIOS)
+    analysis["gesture_telemetry_sha1"] = file_sha1(telemetry)
+    if gestures_placed:
+        analysis["gesture_placement"] = gestures_placed
+    if gestures_unplaced:
+        analysis["gestures_unplaced"] = gestures_unplaced
+    for key, value in extra.items():
+        if value:
+            analysis[key] = value
     analysis["analysis_version"] = ANALYSIS_VERSION
     analysis["capture_id"] = part.get("capture_id")
     part["recording_analysis"] = analysis
     part["frames"] = f"frames/{name}/{part['part']}/"
+
+
+def attach_paths(inputs, paths):
+    if not inputs or not paths:
+        return inputs, None
+    downs = [event for event in inputs if event["kind"] == "touch down"]
+    if len(downs) != len(paths):
+        return inputs, f"the window's touch schedule has {len(paths)} touches and MIUIInput logged {len(downs)} touch downs, so no touch got its path"
+    placed = {id(event): path for event, path in zip(downs, paths)}
+    return [{**event, "path": placed[id(event)]} if id(event) in placed else event for event in inputs], f"each of the {len(paths)} touches has its path from the window's touch schedule"
+
+
+def log_local_epoch(text):
+    return calendar.timegm(time.strptime(text[:19], "%Y-%m-%d %H:%M:%S")) + float("0" + text[19:])
+
+
+def ios_keystrokes(log_path):
+    if not log_path.exists():
+        return [], None
+    offsets = []
+    typed = []
+    for line in log_path.read_text(errors="replace").splitlines():
+        found = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) .*?PAGELAB (.*)$", line)
+        if not found:
+            continue
+        local, body = log_local_epoch(found.group(1)), found.group(2)
+        mark = re.match(r"time .* (\d{13})$", body)
+        if mark:
+            offsets.append(int(mark.group(1)) / 1000 - local)
+        key = re.match(r"search local (\d+)", body)
+        if key:
+            typed.append((local, int(key.group(1))))
+    if not typed:
+        return [], None
+    if not offsets:
+        return [], f"{len(typed)} keystroke receipts logged, but no PAGELAB time line puts the log's local clock on epoch, so they are left out"
+    offset = statistics.median(offsets)
+    spread_ms = round((max(offsets) - min(offsets)) * 1000)
+    events = [{"kind": "keystroke received by the app", "epoch": local + offset - delay / 1000} for local, delay in typed]
+    return events, (f"{len(events)} keystrokes, each at the app's receipt of it (PAGELAB search local, less its own delay); the log's local clock is put on epoch by "
+                    f"{len(offsets)} PAGELAB time lines that carry both, which agree to {spread_ms} ms")
 
 
 def interaction_digest(inputs):
@@ -1305,7 +2039,10 @@ def build_bundle(platform, label):
             frames_dir = out / "frames" / name / part["part"]
             cached = (earlier or {}).get("recording_analysis") or {}
             stills = len(list(frames_dir.glob("*.jpg"))) if frames_dir.is_dir() else -1
-            if cached.get("analysis_version") == ANALYSIS_VERSION and cached.get("capture_id") == part.get("capture_id") and cached.get("frames_extracted") == stills and "error" not in cached:
+            telemetry = (out / part["recording"]).with_name(f"{Path(part['recording']).stem}.gesture-telemetry.json")
+            if (cached.get("analysis_version") == ANALYSIS_VERSION and cached.get("capture_id") == part.get("capture_id") and cached.get("frames_extracted") == stills
+                    and cached.get("gesture_telemetry_sha1") == file_sha1(telemetry) and not str(cached.get("gesture_telemetry_sha1")).startswith("unreadable")
+                    and "error" not in cached):
                 part["recording_analysis"] = cached
                 part["clock"] = earlier.get("clock")
                 part["frames"] = earlier.get("frames")
@@ -1336,13 +2073,16 @@ def markdown(platform, label, raw):
     for key in ("commit", "build", "device", "captured_at", "harness_commit"):
         if raw.get(key):
             lines.append(f"- **{key}:** {raw[key] if not isinstance(raw[key], dict) else json.dumps(raw[key])}")
-    if platform == "ios":
+    physical = platform == "ios" and isinstance(raw.get("device"), dict) and raw["device"].get("physical_iphone")
+    if physical:
+        lines += ["", "**A physical iPhone.** Frame health per window is the device's own (`device_frame_health`, from agent-device's perf frames). The device has no status bar override, so each recording is placed on the Mac's clock by agent-device's recording start and counts as aligned only when every tap and gesture agent-device stamped is followed by a changed frame within 1 s (the Alignment table). CPU and the app's PAGELAB log aren't read on the device, so the probe tables and state checks are empty there."]
+    elif platform == "ios":
         lines += ["", "**Simulator timings are not device timings.** Frame pacing, GPU cost (Liquid Glass, blur), touch latency, thermals and launch from real storage don't carry over to an iPhone; animation lengths, the order things appear in and the app's own JavaScript and UI-thread work do. A simulator recording gets a frame only when the screen changes, so its cadence says whether motion kept moving, not how many refreshes were missed.",
-                  "", "Timeline: every recording is placed on the Mac's clock by two sync flashes (the status bar clock is set from 9:41 to 9:42 and then 9:43 at known Mac times just before the first input, found inside the second the recording's creation time allows; the simulator draws them up to about 0.2 s late, so the recording's place on that clock is good to about ±0.2 s); a tap's response is unmeasured on the simulator, since the touch lands somewhere between the press request and its return, so each tap's settle is timed from the first frame it changed; gestures are placed by agent-device's gesture telemetry and launches and resumes by the harness's calls, on the same clock."]
+                  "", "Timeline: every recording is placed on the Mac's clock by status bar flashes at known Mac times, two just before the first input (the clock set to 9:42, then 9:43) and two just after the last (9:44, then 9:45). The simulator's recorder keeps frames in the order they were shown but sometimes restarts their timestamps part way through; each run of rising timestamps is placed by the flashes it holds, two flashes in one run must agree within 250 ms, and a part whose runs can't all be placed, or in which a tap agent-device stamped has no changed frame within 1 s after the stamp, is left untimed. The Alignment table gives each recording's verdict and how it was proven. The simulator draws a status bar change up to about 0.2 s late, so input times carry about that much uncertainty. A tap's response is unmeasured on the simulator, since the touch lands somewhere between the press request and its return, so each tap's motion is timed from the first frame it changed; gestures are placed by agent-device's gesture telemetry, or bounded like taps when its start isn't known (each part's `gesture_placement` says how), launches and resumes by the harness's calls, and keystrokes by the app's own receipt of each one (`PAGELAB search local`), on the same clock."]
     else:
         lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window. The per-input frame times come from `framestats` read every 0.3 s through the window; that is best effort, since framestats keeps about 120 frames, and each part's `frame_timeline_coverage` gives the polls, the failed polls and the possible gaps. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
                   "", "Timeline: one clock, the phone's. Each recording frame has screenrecord's own stamp, each touch is the phone's MIUIInput line, each launch its START line, each keystroke the app's own receipt time (`PAGELAB search local`), and framestats is moved to the same clock through one log line read in both clocks."]
-    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input). Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came.",
+    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input)." + (f" A change is at least {IOS_MOVED_POINTS} points moving more than {IOS_STILL_LEVELS} of 255 grey levels, so the deck's slowly drifting backdrop reads as still." if platform == "ios" else "") + " Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came, and bounded inputs whose motion is marked ambiguous.",
               "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | motion p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
@@ -1351,14 +2091,15 @@ def markdown(platform, label, raw):
             analysis = part.get("recording_analysis") or {}
             start = (part.get("am_start") or {}).get("TotalTime") or part.get("open_command_ms")
             analysis_error = analysis.get("error") or analysis.get("input_timing")
-            note = part.get("skipped") or part.get("error") or analysis_error or part.get("note") or ""
+            invalid = f"INVALID: {part['invalid']}" if part.get("invalid") else None
+            note = "; ".join(filter(None, [invalid, analysis.get("gestures_unplaced"), part.get("skipped") or part.get("error") or analysis_error or part.get("note")]))
             lines.append("| " + " | ".join([name, part.get("part", ""), cell(digest.get("inputs")),
                                            f"{cell(digest.get('response_ms_p50'))} / {cell(digest.get('response_ms_max'))}",
                                            f"{cell(digest.get('settle_ms_p50'))} / {cell(digest.get('settle_ms_max'))}",
                                            f"{cell(digest.get('motion_ms_p50'))} / {cell(digest.get('motion_ms_max'))}", cell(digest.get("not_settled")),
                                            f"{cell(digest.get('frames_over_16_7_ms'))} / {cell(digest.get('frames_over_33_ms'))}", cell(digest.get("worst_frame_ms")),
                                            cell(gfx.get("janky_percent")), cell(start), cell(part.get("app_cpu_percent_of_one_core")),
-                                           cell(analysis.get("window_end_s") or analysis.get("container_duration_s")), str(note).replace("|", "/")[:160]]) + " |")
+                                           cell(analysis.get("window_end_s") or analysis.get("container_duration_s")), str(note).replace("|", "/")[:400]]) + " |")
     if platform == "android":
         lines += ["", "## Whole windows (`dumpsys gfxinfo`)", "", "| scenario | part | frames | janky % | p50 | p90 | p95 | p99 | >8.3ms | >16.7ms | >33ms |", "|---|---|---|---|---|---|---|---|---|---|---|"]
         for name in SCENARIO_NAMES:
@@ -1366,7 +2107,27 @@ def markdown(platform, label, raw):
                 gfx = part.get("gfxinfo") or {}
                 if gfx:
                     lines.append(f"| {name} | {part.get('part')} | {cell(gfx.get('total_frames'))} | {cell(gfx.get('janky_percent'))} | {cell(gfx.get('p50_ms'))} | {cell(gfx.get('p90_ms'))} | {cell(gfx.get('p95_ms'))} | {cell(gfx.get('p99_ms'))} | {cell(gfx.get('over_8_3_ms'))} | {cell(gfx.get('over_16_7_ms'))} | {cell(gfx.get('over_33_ms'))} |")
-    lines += ["", "## Every input", "", "| scenario | part | # | kind | at s | response ms | settle ms | motion ms | frames | p90 ms | worst ms | >16.7 / >33 |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    if platform == "ios":
+        lines += ["", "## Alignment (each recording on the Mac's clock)", "", "| scenario | part | verdict | how it was proven, or why it was refused |", "|---|---|---|---|"]
+        for name in SCENARIO_NAMES:
+            for part in raw["scenarios"].get(name, []):
+                aligned = (part.get("recording_analysis") or {}).get("alignment")
+                if aligned:
+                    detail = aligned.get("proof") if aligned.get("verdict") == "proven" else aligned.get("reason")
+                    if aligned.get("verdict") == "proven" and aligned.get("tap_stamps"):
+                        detail = f"{detail}; {aligned['tap_stamps']}"
+                    lines.append(f"| {name} | {part.get('part')} | {aligned.get('verdict')} | {str(detail).replace('|', '/')} |")
+    usable_rows = []
+    for name in SCENARIO_NAMES:
+        for part in raw["scenarios"].get(name, []):
+            for index, entry in enumerate((part.get("recording_analysis") or {}).get("inputs") or [], 1):
+                if "usable_ms" in entry or "usable_note" in entry:
+                    usable_rows.append(f"| {name} | {part.get('part')} | {index} | {entry['kind']} | {entry['rec_s']} | {cell(entry.get('usable_ms'))} | {cell(entry.get('usable_ms_from_return'))} | {cell(entry.get('usable_at_s'))} | {cell(entry.get('settled_frame_s'))} | {entry.get('usable_note') or ''} |")
+    if usable_rows:
+        lines += ["", "## Time to a usable page", "", "The page is usable at the first frame from which the page's own area (between the status bar and the bottom bar) matches the page it settles on, so a white, blank or placeholder screen doesn't count however still it is; each part's `usable_page_rule` gives the thresholds. Times are from the input (from the request for a bounded input; `from return` is from the call's return).", "",
+                  "| scenario | part | # | kind | at s | usable ms | from return ms | usable at s | settled frame at s | note |", "|---|---|---|---|---|---|---|---|---|---|"] + usable_rows
+    lines += ["", "## Every input", "", "`held` is the finger's time on the screen (Android, from MIUIInput's down and up lines; iPhone gestures with exact telemetry, from agent-device's gesture length) and `after release` the time from the release to the last change, so a drag's own length is kept apart from the motion it leaves running.", "",
+              "| scenario | part | # | kind | at s | response ms | settle ms | motion ms | held ms | after release ms | frames | p90 ms | worst ms | >16.7 / >33 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
             for index, entry in enumerate((part.get("recording_analysis") or {}).get("inputs") or [], 1):
@@ -1374,7 +2135,7 @@ def markdown(platform, label, raw):
                 response = cell(entry["response_ms"]) if entry["response_ms"] is not None or "response_note" not in entry else "unmeasured"
                 settle = cell(entry["settle_ms"])
                 motion = cell(entry.get("motion_ms")) if "motion_note" not in entry else "ambiguous"
-                lines.append(f"| {name} | {part.get('part')} | {index} | {entry['kind']} | {entry['rec_s']} | {response} | {settle} | {motion} | {cell(f.get('frames'))} | {cell(f.get('p90_ms'))} | {cell(f.get('max_ms'))} | {cell(f.get('over_16_7_ms'))} / {cell(f.get('over_33_ms'))} |")
+                lines.append(f"| {name} | {part.get('part')} | {index} | {entry['kind']} | {entry['rec_s']} | {response} | {settle} | {motion} | {cell(entry.get('held_ms'))} | {cell(entry.get('after_release_ms'))} | {cell(f.get('frames'))} | {cell(f.get('p90_ms'))} | {cell(f.get('max_ms'))} | {cell(f.get('over_16_7_ms'))} / {cell(f.get('over_33_ms'))} |")
     lines += ["", "## The app's own frame probe (`PAGELAB perf`, lab builds)", "", "| scenario | part | interaction | count | ui samples | ui p50 | ui p90 median / worst | ui worst | ui slow frames | js p90 | renders |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
@@ -1382,9 +2143,16 @@ def markdown(platform, label, raw):
                 lines.append(f"| {name} | {part.get('part')} | {interaction} | {values['count']} | {values['ui_samples']} | {cell(values['ui_p50_ms_median'])} | {cell(values['ui_p90_ms_median'])} / {cell(values['ui_p90_ms_worst'])} | {cell(values['ui_max_ms_worst'])} | {cell(values['ui_slow_frames_total'])} | {values['js_p90_ms_median']} | {values['renders_median']} |")
     memory = raw.get("memory")
     if isinstance(memory, dict) and "total_mb" in memory:
-        lines += ["", f"Memory at the end of the run: **{memory['total_mb']} {memory['unit']}** ({memory['measure']}; {memory['scope']}): " + ", ".join(f"{m['name']} {m.get('pss_mb', m.get('rss_mb'))}" for m in memory["processes"])]
+        lines += ["", "## Memory", "", f"At the end of the run: **{memory['total_mb']} {memory['unit']}** ({memory['measure']}; {memory['scope']}): " + ", ".join(f"{m['name']} {m.get('pss_mb', m.get('rss_mb'))}" for m in memory["processes"])]
+        if memory.get("excluded"):
+            lines.append("Not counted: " + ", ".join(f"{m['name']} {m['rss_mb']} ({m['why']})" for m in memory["excluded"]))
     elif memory:
         lines += ["", f"Memory at the end of the run: {json.dumps(memory)}"]
+    series = raw.get("memory_series") or []
+    if series:
+        lines += ["", "Through the run (the same measure, after each scenario; a new app pid means the scenario relaunched the app):", "", "| when | total MB | app process MB | app pid |", "|---|---|---|---|"]
+        for point in series:
+            lines.append(f"| {point['at']} | {cell(point.get('total_mb'))} | {cell(point.get('app_mb'))} | {cell(point.get('app_pid'))} |" if not point.get("error") else f"| {point['at']} | unmeasured: {str(point['error']).replace('|', '/')} | | |")
     lines += ["", f"Recordings are `<scenario>/<part>.mp4`; frames are `frames/<scenario>/<part>/NNNNN.jpg` at {FRAME_RATE[platform]} fps on each recording's timeline (frame n at (n - 1) / {FRAME_RATE[platform]} s), the same timeline as every input's `at s`. Raw dumps sit beside each recording.", ""]
     return "\n".join(lines)
 
@@ -1397,6 +2165,66 @@ def scenario_list(only):
     if unknown:
         raise SystemExit(f"unknown scenarios: {', '.join(unknown)}; known: {', '.join(SCENARIO_NAMES)}")
     return wanted
+
+
+def check_build(part, log_text, commit):
+    stamps = sorted(set(re.findall(r"(?:PAGELAB|ARDIA) build ([0-9a-f]{7,40})\b", log_text)))
+    if not commit:
+        part["build_check"] = "not checked: the bundle names no commit"
+        return
+    if not stamps:
+        part["build_check"] = "not checked in this window: the app didn't launch inside it, so it logged no build line; launch windows (cold start) and the warm-up carry the check"
+        return
+    wrong = [stamp for stamp in stamps if not (stamp.startswith(commit) or commit.startswith(stamp))]
+    if wrong:
+        part["invalid"] = (f"the app that ran in this window logged build {wrong[0][:9]}, not the bundle's commit {commit[:9]}, "
+                           "so the install isn't the build this bundle names")
+        log(f"INVALID {part.get('part')}: {part['invalid']}")
+    else:
+        part["build_check"] = f"the app logged build {stamps[0][:9]}, the bundle's commit"
+
+
+def check_state(platform_name, name, part, log_text):
+    expected = EXPECTED_STATE[platform_name].get(name)
+    if not expected or part.get("skipped") or part.get("part") == "typing":
+        return
+    if part.get("physical_device"):
+        part["state_check"] = {"skipped": "a physical iPhone's PAGELAB log isn't read (agent-device's log stream relaunches the app), so its windows are checked only in the stills"}
+        return
+    checks = []
+    short = []
+    for pattern, count, what in expected:
+        seen = len(re.findall(pattern, log_text))
+        checks.append({"marker": pattern, "expected": count, "seen": seen, "means": what})
+        if seen < count:
+            short.append(f"{what} (`{pattern}`) was logged {seen} of the {count} times")
+    part["state_check"] = checks
+    if short:
+        part["invalid"] = f"the inputs didn't drive the app: {'; '.join(short)} this scenario's inputs should cause, so this window doesn't show the interaction it names"
+        log(f"INVALID {name}/{part.get('part')}: {part['invalid']}")
+
+
+def legacy_identity(platform_name, device):
+    if not isinstance(device, dict):
+        return None
+    if device.get("physical_iphone"):
+        return f"physical iPhone {device['physical_iphone']} on {device.get('host')}"
+    if platform_name == "android" and device.get("serial"):
+        return f"Android phone {device['serial']}"
+    if platform_name == "ios" and device.get("udid") and device.get("host"):
+        return f"iOS simulator {device['udid']} in {SIM_SET or 'the default device set'} on {device['host']}"
+    return None
+
+
+def memory_point(moment, measure):
+    try:
+        taken = measure()
+    except Exception as problem:
+        return {"at": moment, "error": f"{type(problem).__name__}: {problem}"[:300]}
+    point = {"at": moment, "taken": time.strftime("%H:%M:%S"), "total_mb": taken.get("total_mb"), "app_mb": taken.get("app_mb"), "app_pid": taken.get("app_pid")}
+    if taken.get("error"):
+        point["error"] = taken["error"]
+    return point
 
 
 def save_raw(out, raw):
@@ -1412,6 +2240,10 @@ def capture(platform_name, driver, args, install_target):
     build = str(install_target) if install_target else raw.get("build")
     if raw["scenarios"] and (raw.get("commit") != commit or (install_target and raw.get("build") != build)):
         raise SystemExit(f"{out} holds a capture of {raw.get('commit')} ({raw.get('build')}); a partial run of {commit} ({build}) would mix builds under one label. Use a new label.")
+    saved = raw.get("device_identity") or legacy_identity(platform_name, raw.get("device"))
+    if raw["scenarios"] and saved != driver.identity():
+        raise SystemExit(f"{out} holds a capture from {saved or 'a device the bundle does not name'}; a partial run on {driver.identity()} would mix devices under one label. Use a new label.")
+    raw["device_identity"] = driver.identity()
     try:
         raw["device"] = driver.prepare_device()
         if install_target:
@@ -1420,20 +2252,36 @@ def capture(platform_name, driver, args, install_target):
         raw["build"] = build
         raw["captured_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         raw["harness_commit"] = git_commit()
+        measure = driver.memory_tree if platform_name == "android" else driver.memory
+        series = raw.setdefault("memory_series", [])
+        driver.warm_up()
+        if not args.only or not series:
+            series[:] = [memory_point("start: after the warm-up, the app resting on the long page", measure)]
         for name in scenario_list(args.only):
             log(f"{platform_name}: {name}")
             try:
                 raw["scenarios"][name] = [{**part, "commit": commit, "build": build} for part in driver.scenario(name)]
+                for part in raw["scenarios"][name]:
+                    window_text = driver.window_log(name, part)
+                    check_state(platform_name, name, part, window_text)
+                    check_build(part, window_text, commit)
             except Exception as problem:
                 raw["scenarios"][name] = [{"part": "main", "error": f"{type(problem).__name__}: {problem}"[:800]}]
                 log(f"{name} failed: {problem}")
+            series.append(memory_point(f"after {name}", measure))
             save_raw(out, raw)
-        raw["memory"] = driver.memory_tree() if platform_name == "android" else driver.memory()
+        try:
+            raw["memory"] = measure()
+        except Exception as problem:
+            raw["memory"] = {"unit": "MB", "error": f"the final memory read failed: {type(problem).__name__}: {problem}"[:300]}
         save_raw(out, raw)
     finally:
         if server:
             server.close()
     build_bundle(platform_name, args.label)
+    invalid = [f"{name}/{part.get('part')}" for name, parts in raw["scenarios"].items() for part in parts if part.get("invalid")]
+    if invalid:
+        raise SystemExit(f"{len(invalid)} window(s) didn't drive the app and are marked invalid in the bundle: {', '.join(invalid)}")
 
 
 def android_apk(args):
@@ -1499,6 +2347,7 @@ def main():
     ios.add_argument("--commit")
     ios.add_argument("--app")
     ios.add_argument("--only")
+    ios.add_argument("--device", help="a physical iPhone's UDID (agent-device bound to it in AGENT_DEVICE); the simulator stays the default")
     bundle = sub.add_parser("bundle")
     bundle.add_argument("platform", choices=["android", "ios"])
     bundle.add_argument("label")
@@ -1512,7 +2361,7 @@ def main():
     elif args.command == "android-window":
         android_window(args)
     elif args.command == "ios":
-        capture("ios", IPhone(args.label), args, args.app)
+        capture("ios", IPhoneDevice(args.label, args.device) if args.device else IPhone(args.label), args, args.app)
     elif args.command == "bundle":
         build_bundle(args.platform, args.label)
 

@@ -38,6 +38,7 @@ on:
       - "scripts/windows/publish-alpha.sh"
       - "scripts/security/hostile-inputs.mjs"
       - ".github/workflows/rust.yml"
+      - "scripts/linux/apt-install.sh"
   push:
     branches: [main]
     paths: *rust
@@ -96,7 +97,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry/index
@@ -111,7 +113,26 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Test, vectors and header drift
-        run: cargo test --locked --all-features
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Windows ]; then
+            export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            volume="ardia-scratch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$$"
+            if device=$(hdiutil attach -nomount ram://4194304 | awk 'NR == 1 { print $1 }') && [ -n "$device" ]; then
+              trap 'hdiutil detach -force "$device" >/dev/null 2>&1 || true' EXIT
+              if diskutil erasevolume APFS "$volume" "$device" >/dev/null && [ -d "/Volumes/$volume" ]; then
+                export TMPDIR="/Volumes/$volume/"
+                echo "Test scratch files on a RAM disk at $TMPDIR, so the fsyncs don't wait on the SSD"
+              else
+                echo "::warning::couldn't format the RAM disk; the tests write their scratch files to the SSD"
+              fi
+            else
+              echo "::warning::couldn't attach a RAM disk; the tests write their scratch files to the SSD"
+            fi
+          fi
+          cargo test --locked --all-features
       - name: Release static libraries
         run: cargo build --locked --release -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi
       - name: The shared and static libraries export exactly the header's functions in every build
@@ -155,21 +176,53 @@ jobs:
         env:
           ARDIA_REQUIRE_LINUX_CROSSCHECK: "1"
         run: python3 -I tests/linux-sync/test_linux_sync.py -v
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            packages/core-rs/target
+          key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
+      - id: bindgen
         if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}
           key: bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - id: apt
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+      - id: apt-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-rust-boringssl-${{ steps.apt.outputs.week }}
+          restore-keys: apt-v1-ubuntu-24.04-x86_64-rust-boringssl-
       - name: The crypto known answers and the update vectors through the BoringSSL backend
         if: runner.os == 'Linux'
         run: |
           command -v cmake >/dev/null && command -v ninja >/dev/null && command -v clang++ >/dev/null && dpkg -s libclang-dev >/dev/null 2>&1 \
-            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build clang libclang-dev)
+            || ../../scripts/linux/apt-install.sh cmake ninja-build clang libclang-dev
           bindgen_root="$HOME/.cache/ardia-bindgen-cli-$BINDGEN_CLI_VERSION"
           if [ "$("$bindgen_root/bin/bindgen" --version 2>/dev/null)" != "bindgen $BINDGEN_CLI_VERSION" ]; then
             (cd "$RUNNER_TEMP" && cargo install --locked --force bindgen-cli --version "=$BINDGEN_CLI_VERSION" --root "$bindgen_root")
           fi
           PATH="$bindgen_root/bin:$PATH" tests/boringssl/check.sh
+      - if: ${{ !cancelled() && runner.os == 'Linux' && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-rust-boringssl-${{ steps.apt.outputs.week }}
+      - if: ${{ !cancelled() && runner.os == 'Linux' && github.event_name == 'push' && steps.bindgen.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}
+          key: bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         if: runner.os == 'Linux'
         with:
@@ -218,11 +271,23 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/linux-update-verify
-      - name: Packaging tools
+      - id: apt
         run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dpkg-dev binutils xz-utils openssl
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+      - id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-rust-update-helper-${{ steps.apt.outputs.week }}
+          restore-keys: apt-v1-ubuntu-24.04-x86_64-rust-update-helper-
+      - name: Packaging tools
+        run: scripts/linux/apt-install.sh dpkg-dev binutils xz-utils openssl
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-rust-update-helper-${{ steps.apt.outputs.week }}
       - name: Install, upgrade and refuse in fresh containers
         run: scripts/linux/update-helper-test.sh
 

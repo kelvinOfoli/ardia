@@ -38,10 +38,17 @@ pub type MainWork = Box<dyn FnOnce(&LiveHub) + Send>;
 pub type MainRunner = Arc<dyn Fn(MainWork) + Send + Sync>;
 
 enum Job {
-    Refresh { folder: String, interactive: bool },
+    Refresh {
+        folder: String,
+        interactive: bool,
+        asked: u64,
+    },
     Focus,
     Wake,
 }
+
+type FetchKey = (LiveSourceId, Option<i64>, String);
+type Fetched = Result<Vec<LiveItem>, LiveError>;
 
 pub struct LiveHub {
     state: Mutex<Arc<LiveState>>,
@@ -57,6 +64,8 @@ pub struct LiveHub {
     store: Option<Arc<BrowserStore>>,
     counter: AtomicU64,
     inflight: Mutex<HashSet<String>>,
+    fetch_clock: AtomicU64,
+    shared_fetches: Mutex<HashMap<FetchKey, (u64, Fetched)>>,
     main: Mutex<Option<MainRunner>>,
     last_saved: Mutex<Option<Value>>,
 }
@@ -106,6 +115,8 @@ impl LiveHub {
             store,
             counter: AtomicU64::new(0),
             inflight: Mutex::new(HashSet::new()),
+            fetch_clock: AtomicU64::new(0),
+            shared_fetches: Mutex::new(HashMap::new()),
             main: Mutex::new(None),
             last_saved: Mutex::new(None),
         })
@@ -159,6 +170,15 @@ impl LiveHub {
         timers.push((at, crate::counted::Counted::new(timer)));
         drop(timers);
         self.send(Job::Wake);
+    }
+
+    fn ask_refresh(&self, folder: String, interactive: bool) {
+        let asked = self.fetch_clock.load(Ordering::Acquire);
+        self.send(Job::Refresh {
+            folder,
+            interactive,
+            asked,
+        });
     }
 
     fn send(&self, job: Job) {
@@ -262,10 +282,7 @@ impl LiveHub {
                 if manual {
                     self.update(true, |s| s.unhide(&folder));
                 }
-                self.send(Job::Refresh {
-                    folder,
-                    interactive: manual,
-                });
+                self.ask_refresh(folder, manual);
             }
             LiveCommand::CreateFolder {
                 window,
@@ -286,10 +303,7 @@ impl LiveHub {
                     }
                     id
                 });
-                self.send(Job::Refresh {
-                    folder: id,
-                    interactive: true,
-                });
+                self.ask_refresh(id, true);
             }
             LiveCommand::RemoveFolder { folder } => {
                 self.close_folder_tabs(&folder);
@@ -327,10 +341,7 @@ impl LiveHub {
                 };
                 self.update(true, |s| s.apply_local(&other, now));
                 if let (true, Some(folder)) = (options_changed, folder) {
-                    self.send(Job::Refresh {
-                        folder,
-                        interactive: false,
-                    });
+                    self.ask_refresh(folder, false);
                 }
                 self.sync_tabs();
             }
@@ -477,8 +488,39 @@ impl LiveHub {
         source: LiveSourceId,
         folder: &LiveFolder,
         interactive: bool,
-    ) -> Result<Vec<LiveItem>, LiveError> {
+        asked: u64,
+    ) -> Fetched {
+        let key: FetchKey = (
+            source,
+            state.accounts.get(&source).map(|a| a.connected_at),
+            serde_json::to_string(&folder.filters).unwrap_or_default(),
+        );
+        let shared = self
+            .shared_fetches
+            .lock()
+            .get(&key)
+            .filter(|(finished, _)| *finished > asked)
+            .map(|(_, fetched)| fetched.clone());
+        if let Some(fetched) = shared {
+            ardia_telemetry::counts::count("live_source_fetches_shared");
+            return fetched;
+        }
         ardia_telemetry::counts::count("live_source_fetches");
+        let fetched = self.fetch_source_now(net, state, source, folder, interactive);
+        let mut shared = self.shared_fetches.lock();
+        let finished = self.fetch_clock.fetch_add(1, Ordering::AcqRel) + 1;
+        shared.insert(key, (finished, fetched.clone()));
+        fetched
+    }
+
+    fn fetch_source_now(
+        &self,
+        net: &Net,
+        state: &LiveState,
+        source: LiveSourceId,
+        folder: &LiveFolder,
+        interactive: bool,
+    ) -> Fetched {
         let now = now_ms();
         match source {
             LiveSourceId::Github => {
@@ -515,15 +557,33 @@ impl LiveHub {
     }
 
     pub fn refresh_folder(&self, folder_id: &str, interactive: bool) {
+        let asked = self.fetch_clock.load(Ordering::Acquire);
+        self.refresh_folder_asked(folder_id, interactive, asked);
+    }
+
+    fn refresh_folder_asked(&self, folder_id: &str, interactive: bool, asked: u64) {
         let _counting = crate::counted::carried().enter();
         if !self.inflight.lock().insert(folder_id.to_owned()) {
             return;
         }
-        self.run(folder_id, interactive);
+        self.run(folder_id, interactive, asked);
         self.inflight.lock().remove(folder_id);
     }
 
-    fn run(&self, folder_id: &str, interactive: bool) {
+    fn forget_shared_fetches(&self) {
+        if self.inflight.lock().is_empty() {
+            self.shared_fetches.lock().clear();
+        }
+    }
+
+    fn refresh_folders(&self, folders: Vec<String>, interactive: bool) {
+        let asked = self.fetch_clock.load(Ordering::Acquire);
+        for folder in folders {
+            self.refresh_folder_asked(&folder, interactive, asked);
+        }
+    }
+
+    fn run(&self, folder_id: &str, interactive: bool, asked: u64) {
         let before = self.snapshot();
         let Some(folder) = before.folders.get(folder_id).cloned() else {
             return;
@@ -553,7 +613,7 @@ impl LiveHub {
         let mut fetched: Vec<LiveItem> = Vec::new();
         let mut failed: Vec<(LiveSourceId, LiveError)> = Vec::new();
         for source in &folder.sources {
-            match self.fetch_source(&net, &before, *source, &folder, interactive) {
+            match self.fetch_source(&net, &before, *source, &folder, interactive, asked) {
                 Ok(items) => fetched.extend(items),
                 Err(error) => failed.push((*source, error)),
             }
@@ -566,10 +626,7 @@ impl LiveHub {
             self.update(false, |s| {
                 s.set_status(folder_id, |st| st.state = FolderState::Idle)
             });
-            self.send(Job::Refresh {
-                folder: folder_id.to_owned(),
-                interactive,
-            });
+            self.ask_refresh(folder_id.to_owned(), interactive);
             return;
         }
         let from_failed = |it: &LiveItem| failed.iter().any(|(s, _)| *s == it.source);
@@ -986,17 +1043,13 @@ fn worker(hub: std::sync::Weak<LiveHub>, jobs: Receiver<crate::counted::Counted<
                     live.save_now();
                 }
                 Timer::Startup => {
-                    for folder in live.snapshot().folder_order.clone() {
-                        live.refresh_folder(&folder, false);
-                    }
+                    live.refresh_folders(live.snapshot().folder_order.clone(), false);
                 }
             });
         }
         if now >= next_tick {
             next_tick = now + TICK.as_millis() as i64;
-            for folder in live.due_folders(None) {
-                live.refresh_folder(&folder, false);
-            }
+            live.refresh_folders(live.due_folders(None), false);
         }
         let wait_until = next_timer.unwrap_or(next_tick).min(next_tick);
         drop(live);
@@ -1007,21 +1060,27 @@ fn worker(hub: std::sync::Weak<LiveHub>, jobs: Receiver<crate::counted::Counted<
                 Job::Refresh {
                     folder,
                     interactive,
+                    asked,
                 } => {
                     if let Some(live) = hub.upgrade() {
-                        live.refresh_folder(&folder, interactive);
+                        live.refresh_folder_asked(&folder, interactive, asked);
                     }
                 }
                 Job::Focus => {
                     if let Some(live) = hub.upgrade() {
-                        for folder in live.due_folders(Some(ardia_state::live::STALE_ON_FOCUS_MS)) {
-                            live.refresh_folder(&folder, false);
-                        }
+                        live.refresh_folders(
+                            live.due_folders(Some(ardia_state::live::STALE_ON_FOCUS_MS)),
+                            false,
+                        );
                     }
                 }
                 Job::Wake => {}
             }),
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(live) = hub.upgrade() {
+                    live.forget_shared_fetches();
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }

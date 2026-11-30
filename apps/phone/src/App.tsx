@@ -1,6 +1,6 @@
 import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { MiniPlayer } from "./components/media/MiniPlayer";
-import { FrameProbe } from "./components/perf/FrameProbe";
+import { FrameProbe, touchProbe } from "./components/perf/FrameProbe";
 import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "./state/app/interactionPerf";
 import { AppState, BackHandler, Platform, StyleSheet, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -136,7 +136,7 @@ export default function App() {
     };
   }, []);
   return (
-    <GestureHandlerRootView style={styles.root} onLayout={(event) => resizeRoot(event.nativeEvent.layout.width, event.nativeEvent.layout.height)}>
+    <GestureHandlerRootView style={styles.root} onLayout={(event) => resizeRoot(event.nativeEvent.layout.width, event.nativeEvent.layout.height)} {...(interactionPerfEnabled() ? touchProbe : null)}>
       <SafeAreaProvider>
         <ScreenLayoutProbe onLayoutChange={reportScreenLayout} />
         <ProfileLookContext.Provider value={look}>

@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 import json, os, re, shlex, subprocess, sys, time
 
-try:
-    payload = json.load(sys.stdin)
-    command = payload.get("tool_input", {}).get("command", "")
-    cwd = payload.get("cwd") or os.getcwd()
-except Exception:
-    sys.exit(0)
+PRE_PUSH = sys.argv[1:2] == ["--pre-push"]
+if PRE_PUSH:
+    command = "git push " + " ".join(sys.argv[2:3])
+    cwd = os.getcwd()
+else:
+    try:
+        payload = json.load(sys.stdin)
+        command = payload.get("tool_input", {}).get("command", "")
+        cwd = payload.get("cwd") or os.getcwd()
+    except Exception:
+        sys.exit(0)
 
 HOME = os.path.expanduser("~")
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
@@ -355,6 +360,9 @@ def absolute_git_path(directory, flag):
 
 
 def shared_git_dir():
+    launched_for = os.environ.get("ARDIA_GUARD_COMMON_DIR")
+    if launched_for:
+        return os.path.realpath(launched_for)
     own_checkout = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
     return absolute_git_path(own_checkout, "--git-common-dir")
 
@@ -401,7 +409,7 @@ def blocked_names():
     return names
 
 
-for name in blocked_names()[:1]:
+for name in ([] if PRE_PUSH else blocked_names()[:1]):
     print(
         f"Blocked: {name} in the shared checkout wipes other agents' uncommitted work. "
         "Undo your own hunks by editing the file; read an old version with `git show <rev>:<path>`; "
@@ -455,13 +463,17 @@ def pushed_commits(directory, refspecs):
         return [commit] if commit else []
     commits = []
     for refspec in refspecs:
-        source = refspec.lstrip("+").partition(":")[0]
-        if not source or "*" in source:
+        source, _, destination = refspec.lstrip("+").partition(":")
+        if not source or "*" in source or snapshot_ref(destination):
             continue
         commit = verified_commit(directory, source)
         if commit:
             commits.append(commit)
     return commits
+
+
+def snapshot_ref(name):
+    return name.startswith(("agent-check/", "refs/heads/agent-check/"))
 
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -500,7 +512,7 @@ def checked_marker(directory):
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
-CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: [A-Za-z0-9,_-]+)*)$")
+CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_-]|\\?,)+)*)$")
 
 
 def ci_checked(top, inputs):
@@ -527,7 +539,7 @@ def ci_checked(top, inputs):
         title = CI_TITLE.match(run.get("display_title", ""))
         if not title:
             continue
-        sha, words = title.group(1), title.group(2).split()
+        sha, words = title.group(1), title.group(2).replace("\\,", ",").split()
         if "--record" in words:
             continue
         steps = [word for word in words if word in ("fmt", "clippy", "test", "schema", "bundle")]
@@ -578,6 +590,46 @@ def log_skip(directory):
         pass
 
 
+def judge_commit(top, commit, inputs):
+    pushed = own_changes(top, commit, inputs)
+    touched = changed_paths(pushed)
+    if not touched:
+        return None
+    if os.environ.get(SKIP_VARIABLE) == "1":
+        log_skip(top)
+        return None
+    marker = checked_marker(top)
+    if marker is None or marker[1] != pushed or untested(marker[0], touched):
+        if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_checked(top, inputs)):
+            return None
+    if marker is None:
+        return touched, "no passing gpui-checks run is recorded in this checkout"
+    tested, changes = marker
+    if changes != pushed:
+        return touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
+    missing_tests = untested(tested, touched)
+    if missing_tests:
+        names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
+        return touched, f"the last passing gpui-checks run did not run the tests of {names}"
+    return None
+
+
+def stale_checks_hint(top):
+    try:
+        with open(os.path.join(top, "scripts", "gpui-checks.sh")) as script:
+            current = "own_changes" in script.read()
+    except OSError:
+        current = False
+    return "" if current else "This checkout's scripts/gpui-checks.sh predates the push record: merge or rebase origin/main first. "
+
+
+def guarded_top(directory):
+    top = output_of(directory, "rev-parse", "--show-toplevel")
+    if top is None or not os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
+        return None
+    return top
+
+
 def unchecked_push():
     try:
         commands = git_commands(command)
@@ -592,37 +644,38 @@ def unchecked_push():
         _, refspecs = targets
         for directory in directories:
             try:
-                top = output_of(directory, "rev-parse", "--show-toplevel")
-                if top is None or not os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
+                top = guarded_top(directory)
+                if top is None:
                     continue
                 inputs = rust_inputs(top)
                 for commit in pushed_commits(top, refspecs):
-                    pushed = own_changes(top, commit, inputs)
-                    touched = changed_paths(pushed)
-                    if not touched:
-                        continue
-                    if os.environ.get(SKIP_VARIABLE) == "1":
-                        log_skip(top)
-                        continue
-                    marker = checked_marker(top)
-                    if marker is None or marker[1] != pushed or untested(marker[0], touched):
-                        if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_checked(top, inputs)):
-                            continue
-                    if marker is None:
-                        return top, touched, "no passing gpui-checks run is recorded in this checkout"
-                    tested, changes = marker
-                    if changes != pushed:
-                        return top, touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
-                    missing_tests = untested(tested, touched)
-                    if missing_tests:
-                        names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
-                        return top, touched, f"the last passing gpui-checks run did not run the tests of {names}"
+                    verdict = judge_commit(top, commit, inputs)
+                    if verdict:
+                        return (top, *verdict)
             except Exception:
                 continue
     return None
 
 
-blocked_push = unchecked_push()
+def unchecked_pre_push(lines):
+    top = guarded_top(cwd)
+    if top is None:
+        return None
+    inputs = rust_inputs(top)
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or set(fields[1]) == {"0"} or snapshot_ref(fields[2]):
+            continue
+        try:
+            verdict = judge_commit(top, fields[1], inputs)
+        except Exception:
+            continue
+        if verdict:
+            return (top, *verdict)
+    return None
+
+
+blocked_push = unchecked_pre_push(sys.stdin.read().split("\n")) if PRE_PUSH else unchecked_push()
 if blocked_push:
     top, touched, reason = blocked_push
     shown = ", ".join(touched[:5]) + (f" and {len(touched) - 5} more" if len(touched) > 5 else "")
@@ -636,10 +689,13 @@ if blocked_push:
         "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
         "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
         "a commit or edit of your own Rust changes after the run does. "
+        f"{stale_checks_hint(top)}"
         f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored.",
         file=sys.stderr,
     )
-    sys.exit(2)
+    sys.exit(1 if PRE_PUSH else 2)
+if PRE_PUSH:
+    sys.exit(0)
 
 STALE_AFTER_SECONDS = 6 * 3600
 

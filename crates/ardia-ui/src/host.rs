@@ -856,6 +856,12 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn check_for_updates(&self) {}
 
+    fn pending_update(&self) -> Option<PendingUpdate> {
+        None
+    }
+
+    fn install_update(&self) {}
+
     fn plugin_detail(&self, name: &str) -> Option<PluginDetail> {
         let _ = name;
         None
@@ -1455,6 +1461,12 @@ pub struct UpdaterReport {
     pub phase: SwitchPhase,
     pub channel: UpdateChannel,
     pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingUpdate {
+    pub version: String,
+    pub downloaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

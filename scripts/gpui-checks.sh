@@ -43,7 +43,7 @@ working_tree() {
     if [ -e "$path" ] || git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then present+=("$path"); fi
   done
   index="$(mktemp "${TMPDIR:-/tmp}/gpui-checks-index.XXXXXX")"
-  cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
+  cp -p "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
   GIT_INDEX_FILE="$index" git add -A -- ${present[@]+"${present[@]}"} && GIT_INDEX_FILE="$index" git write-tree
   local status=$?
   rm -f "$index"
@@ -56,11 +56,17 @@ own_changes() {
 }
 
 touched_crates() {
-  local changed
-  changed="$(own_changes "$(change_base)" "$(working_tree)" | cut -d' ' -f3-)" || { echo all; return; }
-  [ -n "$changed" ] || return 0
-  if printf '%s\n' "$changed" | grep -qv '^crates/[^/]*/'; then echo all; return; fi
-  printf '%s\n' "$changed" | awk -F/ '{ print $2 }' | sort -u
+  local changes line path name names=""
+  changes="$(own_changes "$(change_base)" "$(working_tree)")" || { echo all; return; }
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    path="${line#change * }"
+    case "$path" in
+      crates/*/*) name="${path#crates/}"; names="$names${name%%/*}"$'\n' ;;
+      *) echo all; return ;;
+    esac
+  done <<<"$changes"
+  printf '%s' "$names" | sort -u
 }
 
 checked_inputs() {
@@ -139,7 +145,9 @@ has_step() { [[ " ${steps[*]} " == *" $1 "* ]]; }
 records=0
 if [ "$record" = 1 ] || { has_step fmt && has_step clippy; }; then records=1; fi
 if [ -n "$marker" ] && { has_step fmt || has_step clippy || has_step test; }; then rm -f "$marker"; fi
-if [ -n "$marker" ] && [ "$records" = 1 ]; then before="$(checked_inputs)" || before=""; fi
+if [ -n "$marker" ] && [ "$records" = 1 ]; then
+  before="$(checked_inputs)" || { echo "gpui-checks: could not read the Rust changes to record" >&2; exit 1; }
+fi
 
 for step in "${steps[@]}"; do
   echo "==> $step"
@@ -178,5 +186,6 @@ if [ -n "$before" ]; then
     echo "==> recorded the checked Rust changes for the push guard (tested: ${tested_line:-none})"
   else
     echo "gpui-checks: Rust files changed while the checks ran; nothing recorded, run it again before pushing" >&2
+    exit 1
   fi
 fi

@@ -116,8 +116,53 @@ fn folder_chip_width(c: &Chrome, id: &GroupId) -> f32 {
 fn strip_group_icon(c: &Chrome, id: &GroupId, open: bool, tint: Option<Hsla>) -> AnyElement {
     use crate::sidebar::group_list;
     let group = c.state.group(id.as_str());
-    if group_list::has_own_icon(group.and_then(|g| g.icon.as_deref())) {
-        return icon(Icon::Folder, GROUP_ICON, tint.unwrap_or(c.p.icon)).into_any_element();
+    if let Some(own) = group
+        .and_then(|g| g.icon.as_deref())
+        .filter(|own| group_list::has_own_icon(Some(own)))
+    {
+        let shown = id.clone();
+        let face = match crate::icon_picker::symbols::icon_symbol(Some(own)) {
+            Some(name) => div()
+                .debug_selector({
+                    let shown = shown.clone();
+                    let name = name.to_owned();
+                    move || format!("strip-group-symbol:{shown}:{name}")
+                })
+                .flex_none()
+                .size(px(GROUP_ICON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    crate::primitives::icons::symbol_icon(
+                        name.to_owned(),
+                        Icon::Folder,
+                        11.0,
+                        tint.unwrap_or(c.p.icon),
+                    )
+                    .weight(crate::icon_picker::symbols::SymbolWeight::Medium),
+                )
+                .into_any_element(),
+            None => div()
+                .debug_selector({
+                    let shown = shown.clone();
+                    let drawn = matches!(
+                        crate::primitives::favicon::favicon_of("", None, Some(own), ""),
+                        crate::primitives::favicon::Favicon::Emoji(_)
+                    );
+                    move || format!("strip-group-emoji:{shown}:{drawn}")
+                })
+                .child(crate::primitives::favicon::render_favicon(
+                    &crate::primitives::favicon::favicon_of("", None, Some(own), ""),
+                    GROUP_ICON,
+                    c.p,
+                ))
+                .into_any_element(),
+        };
+        return div()
+            .debug_selector(move || format!("strip-group-icon:{shown}"))
+            .child(face)
+            .into_any_element();
     }
     let theme = &c.look.theme;
     let palette = group_list::folder_art::cached_palette(
@@ -2868,13 +2913,25 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         .into_any_element()
 }
 
+pub const STRIP_LABEL_FROM: f32 = 700.0;
+
 pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
     let full_screen = c.window.is_full_screen();
     let left = strip_left(full_screen);
     let downloads = crate::sidebar::header::has_downloads(c);
-    let controls = 96.0
-        + if downloads {
+    let fit = if rect.w < STRIP_LABEL_FROM {
+        crate::sidebar::update_button::Fit::Icon
+    } else {
+        crate::sidebar::update_button::Fit::Label
+    };
+    let update = crate::sidebar::update_button::update_button(c, fit);
+    let controls =
+        96.0 + if downloads {
             CONTROLS_GAP + DOWNLOADS_BOX
+        } else {
+            0.0
+        } + if update.is_some() {
+            CONTROLS_GAP + crate::sidebar::update_button::width(c, fit)
         } else {
             0.0
         };
@@ -2914,6 +2971,7 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
                 .gap(px(CONTROLS_GAP))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(crate::sidebar::header::profile_indicator(c, PROFILE_ROOM))
+                .children(update)
                 .when(downloads, |this| {
                     this.child(crate::sidebar::header::downloads_button(c))
                 }),

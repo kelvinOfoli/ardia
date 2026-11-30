@@ -1,9 +1,21 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use ardia_ui::host::{SwitchPhase, UpdateChannel, UpdaterReport, UpdaterState};
+use ardia_ui::host::{PendingUpdate, SwitchPhase, UpdateChannel, UpdaterReport, UpdaterState};
+
+use crate::update_cadence::{
+    self, Cadence, InstallStamp, LaunchCheck, Plan, Schedule, StagedVerdict,
+};
 
 pub const CHANNEL_DEFAULTS_KEY: &str = "ACUpdateChannel";
+pub const INSTALLED_DEFAULTS_KEY: &str = "ACUpdateInstalledAt";
+pub const LAST_ATTEMPT_DEFAULTS_KEY: &str = "ACUpdateLastScheduledCheck";
+pub const FAILURES_DEFAULTS_KEY: &str = "ACUpdateScheduledCheckFailures";
+pub const SPARKLE_INTERVAL_DEFAULTS_KEY: &str = "SUScheduledCheckInterval";
+pub const TEST_PENDING_UPDATE_ENV: &str = "ARDIA_TEST_PENDING_UPDATE";
+pub const SHOWN_DEFAULTS_KEY: &str = "ACUpdateButtonShownVersion";
+pub const FIRST_TICK_AFTER: Duration = Duration::from_secs(10);
+pub const BUSY_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub const NOT_SET_UP_TITLE: &str = "Updates aren't set up for this build";
 pub const SWITCH_RETRY_EVERY: Duration = Duration::from_secs(1);
 pub const SWITCH_RETRY_LIMIT: u32 = 1800;
@@ -203,12 +215,407 @@ pub struct Updater {
     switch: SwitchCheck,
     retry: SwitchRetry,
     sparkle: Option<platform::Sparkle>,
+    installed_at: Option<i64>,
+    just_installed: bool,
+    first_tick: bool,
+    force_next: bool,
+    scheduled_check: Option<Cadence>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Staged {
+    pub build: String,
+    pub shown: String,
+    pub channel: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagedAction {
+    Drop,
+    Install,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagedAnswer {
+    Skip,
+    Install,
+    Keep,
+    Ask,
+}
+
+pub fn on_channel(item_channel: Option<&str>, current: UpdateChannel) -> bool {
+    item_channel.is_none_or(|name| allowed_channels(current).contains(&name))
+}
+
+pub fn staged_answer(
+    action: Option<&(String, StagedAction)>,
+    build: &str,
+    allowed: bool,
+    user_initiated: bool,
+) -> StagedAnswer {
+    match action {
+        _ if !allowed => StagedAnswer::Skip,
+        Some((asked, StagedAction::Drop)) if asked == build => StagedAnswer::Skip,
+        Some((asked, StagedAction::Install)) if asked == build => StagedAnswer::Install,
+        _ if user_initiated => StagedAnswer::Ask,
+        _ => StagedAnswer::Keep,
+    }
+}
+
+type PendingListener = Box<dyn Fn()>;
 
 thread_local! {
     static UPDATER: RefCell<Option<Updater>> = const { RefCell::new(None) };
     static NOTED: RefCell<Vec<SwitchEvent>> = const { RefCell::new(Vec::new()) };
     static CHANNEL: std::cell::Cell<UpdateChannel> = const { std::cell::Cell::new(UpdateChannel::Stable) };
+    static PENDING: RefCell<Option<PendingUpdate>> = const { RefCell::new(None) };
+    static ON_PENDING: RefCell<Option<PendingListener>> = const { RefCell::new(None) };
+    static TICK_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static STAGED: RefCell<Option<Staged>> = const { RefCell::new(None) };
+    static STAGED_ACTION: RefCell<Option<(String, StagedAction)>> = const { RefCell::new(None) };
+    static DROPPED_FOR: RefCell<Option<(String, String, i64)>> = const { RefCell::new(None) };
+    static READING: RefCell<Option<(String, UpdateChannel, u64)>> = const { RefCell::new(None) };
+    static READ_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static INSTALLING: RefCell<Option<String>> = const { RefCell::new(None) };
+    static SHOWN_COUNTED: RefCell<Option<String>> = const { RefCell::new(None) };
+    static FEED: RefCell<Option<String>> = const { RefCell::new(None) };
+    static FOLLOW_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ANSWERING: RefCell<Option<(String, StagedAction)>> = const { RefCell::new(None) };
+}
+
+pub fn staged() -> Option<Staged> {
+    STAGED.with(|staged| staged.borrow().clone())
+}
+
+fn staged_action_waiting() -> bool {
+    STAGED_ACTION.with(|action| action.borrow().is_some())
+}
+
+fn dropping(build: &str) -> bool {
+    STAGED_ACTION.with(|action| {
+        matches!(action.borrow().as_ref(), Some((asked, StagedAction::Drop)) if asked == build)
+    })
+}
+
+pub fn answer_for_staged(
+    build: &str,
+    shown: &str,
+    channel: Option<&str>,
+    user_initiated: bool,
+) -> StagedAnswer {
+    let allowed = on_channel(channel, current_channel());
+    let answer = STAGED_ACTION.with(|action| {
+        let mut action = action.borrow_mut();
+        let answer = staged_answer(action.as_ref(), build, allowed, user_initiated);
+        if matches!(answer, StagedAnswer::Skip | StagedAnswer::Install) {
+            *action = None;
+        }
+        answer
+    });
+    match answer {
+        StagedAnswer::Skip => {
+            log::info!(
+                "[updater] dropping the downloaded {shown}: {}",
+                if allowed {
+                    "a newer release is out"
+                } else {
+                    "it isn't on this copy's update channel"
+                }
+            );
+            answered(build);
+            STAGED.with(|staged| *staged.borrow_mut() = None);
+            set_pending(None);
+            FOLLOW_UP.with(|follow| follow.set(true));
+            if !allowed && user_initiated {
+                note_later(SwitchEvent::Switched(current_channel()));
+            }
+        }
+        StagedAnswer::Install => {
+            answered(build);
+            INSTALLING.with(|installing| *installing.borrow_mut() = Some(build.to_owned()));
+            log::info!("[updater] installing {shown} and relaunching");
+        }
+        StagedAnswer::Keep => on_staged(build, shown, channel),
+        StagedAnswer::Ask => {}
+    }
+    answer
+}
+
+fn answered(build: &str) {
+    ANSWERING.with(|answering| {
+        let mut answering = answering.borrow_mut();
+        if answering.as_ref().is_some_and(|(asked, _)| asked == build) {
+            *answering = None;
+        }
+    });
+}
+
+pub fn on_staged(build: &str, shown: &str, channel: Option<&str>) {
+    let staged = Staged {
+        build: build.to_owned(),
+        shown: shown.to_owned(),
+        channel: channel.map(str::to_owned),
+    };
+    let known = STAGED.with(|slot| slot.replace(Some(staged.clone()))) == Some(staged.clone());
+    if dropping(build) || (known && pending_update().is_some()) {
+        return;
+    }
+    read_feed_for(staged);
+}
+
+fn effective_feed() -> Option<String> {
+    Updater::feed_override()
+        .or_else(|| FEED.with(|feed| feed.borrow().clone()))
+        .or_else(|| platform::info_string("SUFeedURL"))
+}
+
+pub fn begin_read(build: &str, channel: UpdateChannel) -> Option<u64> {
+    READING.with(|reading| {
+        let mut reading = reading.borrow_mut();
+        if reading
+            .as_ref()
+            .is_some_and(|(asked, read_for, _)| asked == build && *read_for == channel)
+        {
+            return None;
+        }
+        let generation = READ_GENERATION.with(|counter| {
+            let next = counter.get().wrapping_add(1);
+            counter.set(next);
+            next
+        });
+        *reading = Some((build.to_owned(), channel, generation));
+        Some(generation)
+    })
+}
+
+fn read_feed_for(staged: Staged) {
+    let channel = current_channel();
+    let Some(generation) = begin_read(&staged.build, channel) else {
+        return;
+    };
+    log::info!(
+        "[updater] {} (build {}) is downloaded; checking it is still the newest",
+        staged.shown,
+        staged.build
+    );
+    let allowed: Vec<String> = allowed_channels(channel)
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    match effective_feed() {
+        Some(feed) => platform::read_feed(staged.build, channel, generation, feed, allowed),
+        None => staged_checked(staged.build, channel, generation, Ok(None)),
+    }
+}
+
+pub fn staged_checked(
+    build: String,
+    read_for: UpdateChannel,
+    generation: u64,
+    outcome: Result<Option<String>, ()>,
+) {
+    let current_read = READING.with(|reading| {
+        let mut reading = reading.borrow_mut();
+        let current = reading.as_ref() == Some(&(build.clone(), read_for, generation));
+        if current {
+            *reading = None;
+        }
+        current
+    });
+    if !current_read {
+        return;
+    }
+    if updater_running() {
+        let failures = match &outcome {
+            Ok(_) => 0,
+            Err(()) => {
+                ardia_telemetry::counts::count("update_checks_scheduled_failed");
+                Updater::failures().saturating_add(1)
+            }
+        };
+        platform::set_default_string(FAILURES_DEFAULTS_KEY, &failures.to_string());
+    }
+    let Some(staged) = staged().filter(|staged| staged.build == build) else {
+        return;
+    };
+    if dropping(&build) {
+        return;
+    }
+    if read_for != current_channel() {
+        return read_feed_for(staged);
+    }
+    if !on_channel(staged.channel.as_deref(), read_for) {
+        return drop_staged(&staged, None);
+    }
+    let latest = outcome.ok().flatten();
+    let now = platform::now_secs();
+    let dropped_for = DROPPED_FOR.with(|dropped| {
+        dropped
+            .borrow()
+            .as_ref()
+            .filter(|(old, _, at)| *old == build && update_cadence::drop_still_holds(*at, now))
+            .map(|(_, latest, _)| latest.clone())
+    });
+    match update_cadence::staged_verdict(&build, latest.as_deref(), dropped_for.as_deref()) {
+        StagedVerdict::Fresh | StagedVerdict::Unknown => set_pending(Some(PendingUpdate {
+            version: staged.shown,
+            downloaded: true,
+        })),
+        StagedVerdict::Stale { latest } => drop_staged(&staged, Some(latest)),
+    }
+}
+
+fn drop_staged(staged: &Staged, latest: Option<String>) {
+    match &latest {
+        Some(latest) => {
+            ardia_telemetry::counts::count("update_stale_downloads_replaced");
+            log::info!(
+                "[updater] the downloaded {} (build {}) is older than build {latest}; replacing it",
+                staged.shown,
+                staged.build
+            );
+            DROPPED_FOR.with(|dropped| {
+                *dropped.borrow_mut() =
+                    Some((staged.build.clone(), latest.clone(), platform::now_secs()))
+            });
+        }
+        None => log::info!(
+            "[updater] the downloaded {} isn't on the {} channel; dropping it",
+            staged.shown,
+            channel_name(current_channel())
+        ),
+    }
+    STAGED_ACTION
+        .with(|action| *action.borrow_mut() = Some((staged.build.clone(), StagedAction::Drop)));
+    set_pending(None);
+    answer_soon();
+}
+
+pub fn staged_skipped_by_user() {
+    log::info!("[updater] the update was skipped in the updater's window");
+    STAGED.with(|staged| *staged.borrow_mut() = None);
+    STAGED_ACTION.with(|action| *action.borrow_mut() = None);
+    set_pending(None);
+}
+
+fn forget_staged(build: &str) {
+    let was_it = STAGED.with(|staged| {
+        let mut staged = staged.borrow_mut();
+        let was_it = staged.as_ref().is_some_and(|staged| staged.build == build);
+        if was_it {
+            *staged = None;
+        }
+        was_it
+    });
+    if was_it {
+        set_pending(None);
+    }
+}
+
+fn updater_running() -> bool {
+    UPDATER.with(|cell| cell.try_borrow().map_or(true, |cell| cell.is_some()))
+}
+
+fn answer_soon() {
+    let answered = UPDATER.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut cell) => cell.as_mut().is_some_and(Updater::answer_now),
+        Err(_) => false,
+    });
+    if !answered {
+        arm_tick(Duration::from_secs(1));
+    }
+}
+
+pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>) {
+    let told = std::sync::Arc::downgrade(coordinator);
+    on_pending_change(move || {
+        if let Some(coordinator) = told.upgrade() {
+            coordinator
+                .signal
+                .emit(ardia_ui::host_data::HostTopics::UPDATES);
+        }
+    });
+    let config = &coordinator.config;
+    with(config.scratch, config.background, |_| ());
+}
+
+pub fn pending_update() -> Option<PendingUpdate> {
+    PENDING.with(|pending| pending.borrow().clone())
+}
+
+pub fn on_pending_change(listener: impl Fn() + 'static) {
+    ON_PENDING.with(|slot| *slot.borrow_mut() = Some(Box::new(listener)));
+}
+
+pub fn newly_shown(last_counted: Option<&str>, after: Option<&PendingUpdate>) -> bool {
+    after.is_some_and(|after| last_counted != Some(after.version.as_str()))
+}
+
+fn count_shown(next: Option<&PendingUpdate>) {
+    let counted = SHOWN_COUNTED.with(|slot| slot.borrow().clone());
+    let Some(next) = next.filter(|next| newly_shown(counted.as_deref(), Some(next))) else {
+        return;
+    };
+    ardia_telemetry::counts::count("update_button_shown");
+    SHOWN_COUNTED.with(|slot| *slot.borrow_mut() = Some(next.version.clone()));
+    if updater_running() {
+        platform::set_default_string(SHOWN_DEFAULTS_KEY, &next.version);
+    }
+}
+
+pub fn set_pending(next: Option<PendingUpdate>) {
+    let before = PENDING.with(|pending| pending.replace(next.clone()));
+    if before == next {
+        return;
+    }
+    count_shown(next.as_ref());
+    match &next {
+        Some(update) => log::info!(
+            "[updater] update {} is {}",
+            update.version,
+            if update.downloaded {
+                "ready to install"
+            } else {
+                "available"
+            }
+        ),
+        None => log::info!("[updater] no update is waiting"),
+    }
+    ON_PENDING.with(|slot| {
+        if let Some(listener) = slot.borrow().as_ref() {
+            listener();
+        }
+    });
+}
+
+fn arm_tick(after: Duration) {
+    if retries_stopped() {
+        return;
+    }
+    let generation = TICK_GENERATION.with(|current| {
+        let next = current.get().wrapping_add(1);
+        current.set(next);
+        next
+    });
+    platform::later(after, move || scheduled_tick(generation));
+}
+
+pub fn scheduled_tick(generation: u64) {
+    if retries_stopped() || TICK_GENERATION.with(|current| current.get()) != generation {
+        return;
+    }
+    let ran = UPDATER.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut cell) => {
+            if let Some(updater) = cell.as_mut() {
+                updater.tick();
+            }
+            true
+        }
+        Err(_) => false,
+    });
+    if !ran {
+        arm_tick(SWITCH_RETRY_EVERY);
+    }
 }
 
 pub fn with<T>(isolated: bool, background: bool, run: impl FnOnce(&mut Updater) -> T) -> T {
@@ -268,12 +675,46 @@ impl Updater {
             switch: SwitchCheck::default(),
             retry: SwitchRetry::default(),
             sparkle: None,
+            installed_at: None,
+            just_installed: false,
+            first_tick: true,
+            force_next: false,
+            scheduled_check: None,
         };
         if !isolated {
+            SHOWN_COUNTED
+                .with(|slot| *slot.borrow_mut() = platform::default_string(SHOWN_DEFAULTS_KEY));
             updater.remember_channel();
+            let (installed_at, just_installed) = Self::remember_install(platform::now_secs());
+            updater.installed_at = Some(installed_at);
+            updater.just_installed = just_installed;
+            platform::set_default_integer(
+                SPARKLE_INTERVAL_DEFAULTS_KEY,
+                update_cadence::SPARKLE_FALLBACK_EVERY,
+            );
+        }
+        if crate::cli::test_hooks_allowed(isolated)
+            && let Some(version) = std::env::var(TEST_PENDING_UPDATE_ENV)
+                .ok()
+                .filter(|version| !version.is_empty())
+        {
+            set_pending(Some(PendingUpdate {
+                version: display_version(&version),
+                downloaded: true,
+            }));
         }
         if updater.configured_by_bundle() {
             updater.sparkle = platform::Sparkle::start();
+            if let Some(feed) = updater
+                .sparkle
+                .as_ref()
+                .and_then(platform::Sparkle::feed_url)
+            {
+                FEED.with(|slot| *slot.borrow_mut() = Some(feed));
+            }
+            if updater.sparkle.is_some() {
+                arm_tick(FIRST_TICK_AFTER);
+            }
             match &updater.sparkle {
                 Some(_) => log::info!(
                     "[updater] Sparkle started on the {} channel",
@@ -283,6 +724,200 @@ impl Updater {
             }
         }
         updater
+    }
+
+    fn remember_install(now: i64) -> (i64, bool) {
+        let version = platform::info_string("CFBundleShortVersionString").unwrap_or_default();
+        let stored = platform::default_string(INSTALLED_DEFAULTS_KEY)
+            .as_deref()
+            .and_then(update_cadence::parse_stamp);
+        let (stamp, changed): (InstallStamp, bool) =
+            update_cadence::install_stamp(stored, &version, now);
+        if changed {
+            platform::set_default_string(
+                INSTALLED_DEFAULTS_KEY,
+                &update_cadence::format_stamp(&stamp),
+            );
+        }
+        (stamp.at, changed)
+    }
+
+    fn last_check(&self, now: i64) -> Option<i64> {
+        let ours =
+            platform::default_string(LAST_ATTEMPT_DEFAULTS_KEY).and_then(|at| at.parse().ok());
+        let sparkle = self
+            .sparkle
+            .as_ref()
+            .and_then(platform::Sparkle::last_check_ms)
+            .filter(|ms| ms.is_finite())
+            .map(|ms| (ms / 1000.0) as i64);
+        update_cadence::latest_past_check(ours, sparkle, now)
+    }
+
+    fn failures() -> u32 {
+        platform::default_string(FAILURES_DEFAULTS_KEY)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn plan(&self, now: i64) -> Plan {
+        update_cadence::plan(Schedule {
+            channel: self.channel(),
+            installed_at: self.installed_at,
+            now,
+            last_check: self.last_check(now),
+            failures: Self::failures(),
+        })
+    }
+
+    fn tick(&mut self) {
+        if self.sparkle.is_none() {
+            return;
+        }
+        if staged_action_waiting() {
+            if !self.answer_now() {
+                arm_tick(BUSY_RETRY_AFTER);
+            }
+            return;
+        }
+        let Some(sparkle) = &self.sparkle else {
+            return;
+        };
+        let now = platform::now_secs();
+        let plan = self.plan(now);
+        let launch = if self.first_tick {
+            update_cadence::launch_check(self.just_installed, plan, now)
+        } else {
+            LaunchCheck::Wait
+        };
+        let wanted = self.force_next || self.just_installed || plan.due(now);
+        if !wanted {
+            self.first_tick = false;
+            return arm_tick(Duration::from_secs(plan.wait_from(now) as u64));
+        }
+        if !sparkle.automatic_checks() && !self.force_next {
+            return arm_tick(Duration::from_secs(update_cadence::RECHECK_AT_MOST as u64));
+        }
+        if let Some(feed) = sparkle.feed_url() {
+            FEED.with(|slot| *slot.borrow_mut() = Some(feed));
+        }
+        if sparkle.session_in_progress() || self.switch.pending() || !sparkle.can_check() {
+            return arm_tick(BUSY_RETRY_AFTER);
+        }
+        if let Some(field) = launch.count_field() {
+            ardia_telemetry::counts::count(field);
+        }
+        self.first_tick = false;
+        self.force_next = false;
+        self.just_installed = false;
+        let channel = self.channel();
+        platform::set_default_string(LAST_ATTEMPT_DEFAULTS_KEY, &now.to_string());
+        ardia_telemetry::counts::count(plan.cadence.count_field(channel));
+        log::info!(
+            "[updater] scheduled {} check ({:?}, {:?}, every {} min)",
+            channel_name(channel),
+            plan.cadence,
+            launch,
+            plan.every / 60
+        );
+        match staged() {
+            Some(staged) => read_feed_for(staged),
+            None => {
+                self.scheduled_check = Some(plan.cadence);
+                sparkle.check_in_background();
+            }
+        }
+        let after = self.plan(now);
+        arm_tick(Duration::from_secs(after.wait_from(now).max(1) as u64));
+    }
+
+    fn answer_now(&mut self) -> bool {
+        let Some(sparkle) = &self.sparkle else {
+            return false;
+        };
+        let Some(action) = STAGED_ACTION.with(|action| action.borrow().clone()) else {
+            return false;
+        };
+        if ANSWERING.with(|answering| answering.borrow().is_some())
+            || sparkle.session_in_progress()
+            || !sparkle.can_check()
+        {
+            return false;
+        }
+        ANSWERING.with(|answering| *answering.borrow_mut() = Some(action));
+        sparkle.check_in_background();
+        true
+    }
+
+    fn cycle_finished(&mut self, failed: bool) {
+        if let Some((build, action)) = ANSWERING.with(|answering| answering.borrow_mut().take())
+            && STAGED_ACTION.with(|slot| slot.borrow().as_ref() == Some(&(build.clone(), action)))
+        {
+            log::info!(
+                "[updater] the installer for build {build} was gone before it could be asked to {}",
+                if action == StagedAction::Drop {
+                    "stop"
+                } else {
+                    "install"
+                }
+            );
+            STAGED_ACTION.with(|slot| *slot.borrow_mut() = None);
+            forget_staged(&build);
+            self.force_next = true;
+            arm_tick(Duration::from_secs(1));
+        }
+        if let Some(build) = INSTALLING.with(|installing| installing.borrow_mut().take())
+            && failed
+        {
+            log::warn!("[updater] installing build {build} failed");
+            forget_staged(&build);
+            self.force_next = true;
+            arm_tick(Duration::from_secs(1));
+        }
+        if FOLLOW_UP.with(|follow| follow.replace(false)) {
+            self.force_next = true;
+            arm_tick(Duration::from_secs(1));
+        }
+        if self.scheduled_check.take().is_none() {
+            return;
+        }
+        let failures = if failed {
+            ardia_telemetry::counts::count("update_checks_scheduled_failed");
+            Self::failures().saturating_add(1)
+        } else {
+            0
+        };
+        platform::set_default_string(FAILURES_DEFAULTS_KEY, &failures.to_string());
+        arm_tick(Duration::from_secs(1));
+    }
+
+    pub fn install_now(&mut self) {
+        let Some(pending) = pending_update() else {
+            return;
+        };
+        ardia_telemetry::counts::count("update_button_clicks");
+        if self.sparkle.is_none() {
+            return log::info!(
+                "[updater] install of {} asked, with no updater here",
+                pending.version
+            );
+        }
+        match staged().filter(|_| pending.downloaded) {
+            Some(staged) if dropping(&staged.build) => {}
+            Some(staged) => {
+                STAGED_ACTION.with(|action| {
+                    *action.borrow_mut() = Some((staged.build, StagedAction::Install))
+                });
+                if !self.answer_now() {
+                    arm_tick(Duration::from_secs(1));
+                }
+            }
+            None => {
+                if let Some(sparkle) = &self.sparkle {
+                    sparkle.check();
+                }
+            }
+        }
     }
 
     fn feed_override() -> Option<String> {
@@ -351,7 +986,10 @@ impl Updater {
 
     pub fn set_automatic(&mut self, on: bool) {
         match &self.sparkle {
-            Some(sparkle) => sparkle.set_automatic(on),
+            Some(sparkle) => {
+                sparkle.set_automatic(on);
+                arm_tick(FIRST_TICK_AFTER);
+            }
             None => {
                 platform::set_default_bool("SUEnableAutomaticChecks", on);
                 platform::set_default_bool("SUAutomaticallyUpdate", on);
@@ -364,6 +1002,11 @@ impl Updater {
         platform::set_default_string(CHANNEL_DEFAULTS_KEY, channel_name(channel));
         if !switched {
             return;
+        }
+        CHANNEL.with(|current| current.set(channel));
+        if let Some(staged) = staged() {
+            set_pending(None);
+            read_feed_for(staged);
         }
         let Some(sparkle) = &self.sparkle else {
             return;
@@ -393,6 +1036,9 @@ impl Updater {
 
     fn settle_noted(&mut self) {
         for event in NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut())) {
+            if let SwitchEvent::Finished { failed } = event {
+                self.cycle_finished(failed);
+            }
             self.switch.handle(event);
         }
         let busy = self
@@ -445,11 +1091,19 @@ pub fn allowed_channels(channel: UpdateChannel) -> &'static [&'static str] {
 #[cfg(target_os = "macos")]
 mod platform {
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject};
-    use objc2::{AnyThread, class, define_class, msg_send};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, Sel};
+    use objc2::{AnyThread, DefinedClass, class, define_class, msg_send};
     use objc2_foundation::{NSError, NSSet, NSString};
 
-    use super::{SwitchEvent, allowed_channels, current_channel, display_version, note_later};
+    use super::{
+        PendingUpdate, StagedAnswer, SwitchEvent, allowed_channels, answer_for_staged,
+        current_channel, display_version, note_later, pending_update, set_pending,
+    };
+
+    pub const STAGE_INSTALLING: isize = 2;
+    pub const CHOICE_SKIP: isize = 0;
+    pub const CHOICE_INSTALL: isize = 1;
+    pub const CHOICE_DISMISS: isize = 2;
 
     pub fn retry_after(after: std::time::Duration) {
         crate::counted::main_queue::later_under(
@@ -457,6 +1111,121 @@ mod platform {
             after,
             super::retry_switch,
         );
+    }
+
+    pub fn later(after: std::time::Duration, job: impl FnOnce() + Send + 'static) {
+        crate::counted::main_queue::later_under(crate::counted::token(), after, job);
+    }
+
+    pub fn now_secs() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64)
+    }
+
+    pub fn read_feed(
+        build: String,
+        channel: super::UpdateChannel,
+        generation: u64,
+        feed: String,
+        allowed: Vec<String>,
+    ) {
+        let os = crate::telemetry::os_version().unwrap_or_default();
+        let current = info_string("CFBundleVersion").unwrap_or_default();
+        let failed = build.clone();
+        let started =
+            crate::counted::thread_under("update-feed", crate::counted::token(), move || {
+                let names: Vec<&str> = allowed.iter().map(String::as_str).collect();
+                let outcome = crate::net::shared()
+                    .and_then(|transport| transport.send("GET", &feed, &[], None).ok())
+                    .filter(|reply| reply.ok())
+                    .ok_or(())
+                    .and_then(|reply| {
+                        crate::update_cadence::feed_read(&reply.text(), &names, &os, &current)
+                            .map_err(drop)
+                    });
+                later(std::time::Duration::ZERO, move || {
+                    super::staged_checked(build, channel, generation, outcome)
+                });
+            });
+        if let Err(problem) = started {
+            log::warn!("[updater] couldn't read the update feed: {problem}");
+            super::staged_checked(failed, channel, generation, Err(()));
+        }
+    }
+
+    pub const SKIP_KEYS: [&str; 3] = [
+        "SUSkippedVersion",
+        "SUSkippedMajorVersion",
+        "SUSkippedMajorSubreleaseVersion",
+    ];
+
+    fn default_object(key: &str) -> Option<Retained<AnyObject>> {
+        let defaults = defaults()?;
+        let key = NSString::from_str(key);
+        unsafe { msg_send![&*defaults, objectForKey: &*key] }
+    }
+
+    fn set_default_object(key: &str, value: Option<&AnyObject>) {
+        let Some(defaults) = defaults() else {
+            return;
+        };
+        let key = NSString::from_str(key);
+        match value {
+            Some(value) => {
+                let _: () = unsafe { msg_send![&*defaults, setObject: value, forKey: &*key] };
+            }
+            None => {
+                let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
+            }
+        }
+    }
+
+    fn skip_keeping_skips(reply: &block2::Block<dyn Fn(isize)>) {
+        let saved: Vec<Option<Retained<AnyObject>>> =
+            SKIP_KEYS.iter().map(|key| default_object(key)).collect();
+        reply.call((CHOICE_SKIP,));
+        let restore = RestoreSkips(saved);
+        later(std::time::Duration::ZERO, move || restore.apply());
+    }
+
+    struct RestoreSkips(Vec<Option<Retained<AnyObject>>>);
+
+    unsafe impl Send for RestoreSkips {}
+
+    impl RestoreSkips {
+        fn apply(self) {
+            for (key, value) in SKIP_KEYS.iter().zip(self.0) {
+                set_default_object(key, value.as_deref());
+            }
+        }
+    }
+
+    fn item_channel(item: &AnyObject) -> Option<String> {
+        let channel: Option<Retained<NSString>> = unsafe { msg_send![item, channel] };
+        channel
+            .map(|channel| channel.to_string())
+            .filter(|channel| !channel.is_empty())
+    }
+
+    fn item_build(item: &AnyObject) -> String {
+        let build: Option<Retained<NSString>> = unsafe { msg_send![item, versionString] };
+        build.map(|build| build.to_string()).unwrap_or_default()
+    }
+
+    fn item_version(item: &AnyObject) -> String {
+        let shown: Option<Retained<NSString>> = unsafe { msg_send![item, displayVersionString] };
+        shown
+            .map(|version| display_version(&version.to_string()))
+            .unwrap_or_default()
+    }
+
+    pub fn set_default_integer(key: &str, value: i64) {
+        let Some(defaults) = defaults() else {
+            return;
+        };
+        let key = NSString::from_str(key);
+        let _: () = unsafe { msg_send![&*defaults, setInteger: value as isize, forKey: &*key] };
     }
 
     fn defaults() -> Option<Retained<AnyObject>> {
@@ -564,8 +1333,16 @@ mod platform {
                 NSSet::from_retained_slice(&names)
             }
 
+            #[unsafe(method_id(feedURLStringForUpdater:))]
+            fn feed_override(&self, _updater: &AnyObject) -> Option<Retained<NSString>> {
+                super::Updater::feed_override().map(|feed| NSString::from_str(&feed))
+            }
+
             #[unsafe(method(updater:didFindValidUpdate:))]
             fn found(&self, _updater: &AnyObject, item: &AnyObject) {
+                if !super::on_channel(item_channel(item).as_deref(), current_channel()) {
+                    return;
+                }
                 let shown: Option<Retained<NSString>> = unsafe { msg_send![item, displayVersionString] };
                 let version = shown.map(|v| display_version(&v.to_string())).unwrap_or_default();
                 note_later(SwitchEvent::Found(version));
@@ -573,6 +1350,9 @@ mod platform {
 
             #[unsafe(method(updaterDidNotFindUpdate:error:))]
             fn not_found(&self, _updater: &AnyObject, error: &NSError) {
+                if pending_update().is_some_and(|pending| !pending.downloaded) {
+                    set_pending(None);
+                }
                 let reason_key = NSString::from_str("SPUNoUpdateFoundReason");
                 let info = error.userInfo();
                 let reason: Option<Retained<AnyObject>> = info.objectForKey(&reason_key);
@@ -580,6 +1360,17 @@ mod platform {
                     .map(|number| unsafe { msg_send![&*number, intValue] })
                     .unwrap_or(0);
                 note_later(SwitchEvent::NotFound { newer_than_latest: code == 2 });
+            }
+
+            #[unsafe(method(updater:willInstallUpdateOnQuit:immediateInstallationBlock:))]
+            fn install_on_quit(
+                &self,
+                _updater: &AnyObject,
+                item: &AnyObject,
+                _install: &block2::Block<dyn Fn()>,
+            ) -> Bool {
+                super::on_staged(&item_build(item), &item_version(item), item_channel(item).as_deref());
+                Bool::NO
             }
 
             #[unsafe(method(updater:didFinishUpdateCycleForUpdateCheck:error:))]
@@ -593,9 +1384,88 @@ mod platform {
         }
     );
 
+    pub struct DriverIvars {
+        standard: Retained<AnyObject>,
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "ArdiaGpuiUserDriver"]
+        #[ivars = DriverIvars]
+        struct QuietDriver;
+
+        impl QuietDriver {
+            #[unsafe(method(respondsToSelector:))]
+            fn responds(&self, selector: Sel) -> Bool {
+                let own: Bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
+                let standard: Bool =
+                    unsafe { msg_send![&*self.ivars().standard, respondsToSelector: selector] };
+                Bool::new(own.as_bool() || standard.as_bool())
+            }
+
+            #[unsafe(method_id(forwardingTargetForSelector:))]
+            fn forward(&self, selector: Sel) -> Option<Retained<AnyObject>> {
+                let standard: Bool =
+                    unsafe { msg_send![&*self.ivars().standard, respondsToSelector: selector] };
+                standard.as_bool().then(|| self.ivars().standard.clone())
+            }
+
+            #[unsafe(method(showUpdateFoundWithAppcastItem:state:reply:))]
+            fn found(&self, item: &AnyObject, state: &AnyObject, reply: &block2::Block<dyn Fn(isize)>) {
+                let stage: isize = unsafe { msg_send![state, stage] };
+                let user: Bool = unsafe { msg_send![state, userInitiated] };
+                let channel = item_channel(item);
+                if stage != STAGE_INSTALLING
+                    && !super::on_channel(channel.as_deref(), current_channel())
+                {
+                    if user.as_bool() {
+                        note_later(SwitchEvent::Switched(current_channel()));
+                    }
+                    return skip_keeping_skips(reply);
+                }
+                if stage == STAGE_INSTALLING {
+                    match answer_for_staged(&item_build(item), &item_version(item), channel.as_deref(), user.as_bool()) {
+                        StagedAnswer::Skip => return skip_keeping_skips(reply),
+                        StagedAnswer::Install => return reply.call((CHOICE_INSTALL,)),
+                        StagedAnswer::Keep => return reply.call((CHOICE_DISMISS,)),
+                        StagedAnswer::Ask => {}
+                    }
+                } else if !user.as_bool() {
+                    if pending_update().is_none_or(|pending| !pending.downloaded) {
+                        set_pending(Some(PendingUpdate {
+                            version: item_version(item),
+                            downloaded: false,
+                        }));
+                    }
+                    return reply.call((CHOICE_DISMISS,));
+                }
+                let reply = reply.copy();
+                let carried = crate::counted::carried();
+                let watched = block2::RcBlock::new(move |choice: isize| {
+                    let _counting = carried.enter();
+                    if choice == CHOICE_SKIP {
+                        later(std::time::Duration::ZERO, super::staged_skipped_by_user);
+                    }
+                    reply.call((choice,));
+                });
+                let _: () = unsafe {
+                    msg_send![&*self.ivars().standard, showUpdateFoundWithAppcastItem: item, state: state, reply: &*watched]
+                };
+            }
+        }
+    );
+
+    impl QuietDriver {
+        fn new(standard: Retained<AnyObject>) -> Retained<QuietDriver> {
+            let this = QuietDriver::alloc().set_ivars(DriverIvars { standard });
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
     pub struct Sparkle {
         updater: Retained<AnyObject>,
-        _controller: Retained<AnyObject>,
+        _standard: Retained<AnyObject>,
+        _driver: Retained<QuietDriver>,
         _delegate: Retained<UpdaterDelegate>,
     }
 
@@ -603,8 +1473,9 @@ mod platform {
         pub fn start() -> Option<Sparkle> {
             let bundle: Option<Retained<AnyObject>> =
                 unsafe { msg_send![class!(NSBundle), mainBundle] };
+            let bundle = bundle?;
             let frameworks: Option<Retained<NSString>> =
-                unsafe { msg_send![&*bundle?, privateFrameworksPath] };
+                unsafe { msg_send![&*bundle, privateFrameworksPath] };
             let path = NSString::from_str(&format!("{}/Sparkle.framework", frameworks?));
             let sparkle: Option<Retained<AnyObject>> =
                 unsafe { msg_send![class!(NSBundle), bundleWithPath: &*path] };
@@ -613,20 +1484,46 @@ mod platform {
             if !loaded.as_bool() {
                 return None;
             }
-            let controller_class = AnyClass::get(c"SPUStandardUpdaterController")?;
+            let standard_class = AnyClass::get(c"SPUStandardUserDriver")?;
+            let updater_class = AnyClass::get(c"SPUUpdater")?;
             let delegate: Retained<UpdaterDelegate> =
                 unsafe { msg_send![UpdaterDelegate::alloc(), init] };
-            let controller: Option<Retained<AnyObject>> = unsafe {
-                let made: *mut AnyObject = msg_send![controller_class, alloc];
+            let standard: Option<Retained<AnyObject>> = unsafe {
+                let made: *mut AnyObject = msg_send![standard_class, alloc];
                 Retained::from_raw(
-                    msg_send![made, initWithStartingUpdater: Bool::YES, updaterDelegate: &*delegate, userDriverDelegate: std::ptr::null::<AnyObject>()],
+                    msg_send![made, initWithHostBundle: &*bundle, delegate: &*delegate],
                 )
             };
-            let controller = controller?;
-            let updater: Option<Retained<AnyObject>> = unsafe { msg_send![&*controller, updater] };
+            let standard = standard?;
+            let driver = QuietDriver::new(standard.clone());
+            if let Some(protocol) = objc2::runtime::AnyProtocol::get(c"SPUUserDriver") {
+                let class: *const AnyClass = <QuietDriver as objc2::ClassType>::class();
+                unsafe { objc2::ffi::class_addProtocol(class.cast_mut(), protocol) };
+            }
+            let updater: Option<Retained<AnyObject>> = unsafe {
+                let made: *mut AnyObject = msg_send![updater_class, alloc];
+                Retained::from_raw(msg_send![
+                    made,
+                    initWithHostBundle: &*bundle,
+                    applicationBundle: &*bundle,
+                    userDriver: &*driver,
+                    delegate: &*delegate
+                ])
+            };
+            let updater = updater?;
+            let mut error: *mut NSError = std::ptr::null_mut();
+            let started: Bool = unsafe { msg_send![&*updater, startUpdater: &mut error] };
+            if !started.as_bool() {
+                let reason = unsafe { error.as_ref() }
+                    .map(|error| error.localizedDescription().to_string())
+                    .unwrap_or_default();
+                log::warn!("[updater] Sparkle didn't start: {reason}");
+                return None;
+            }
             Some(Sparkle {
-                updater: updater?,
-                _controller: controller,
+                updater,
+                _standard: standard,
+                _driver: driver,
                 _delegate: delegate,
             })
         }
@@ -670,6 +1567,16 @@ mod platform {
         pub fn check(&self) {
             let _: () = unsafe { msg_send![&*self.updater, checkForUpdates] };
         }
+
+        pub fn check_in_background(&self) {
+            let _: () = unsafe { msg_send![&*self.updater, checkForUpdatesInBackground] };
+        }
+
+        pub fn feed_url(&self) -> Option<String> {
+            let url: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.updater, feedURL] };
+            let text: Option<Retained<NSString>> = unsafe { msg_send![&*url?, absoluteString] };
+            text.map(|text| text.to_string())
+        }
     }
 }
 
@@ -688,6 +1595,22 @@ mod platform {
     pub fn set_default_bool(_key: &str, _on: bool) {}
     pub fn show_not_set_up() {}
     pub fn retry_after(_after: std::time::Duration) {}
+    pub fn later(_after: std::time::Duration, _job: impl FnOnce() + Send + 'static) {}
+    pub fn now_secs() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64)
+    }
+    pub fn read_feed(
+        build: String,
+        channel: super::UpdateChannel,
+        generation: u64,
+        _feed: String,
+        _allowed: Vec<String>,
+    ) {
+        super::staged_checked(build, channel, generation, Ok(None))
+    }
+    pub fn set_default_integer(_key: &str, _value: i64) {}
 
     pub struct Sparkle;
 
@@ -712,6 +1635,10 @@ mod platform {
             None
         }
         pub fn check(&self) {}
+        pub fn check_in_background(&self) {}
+        pub fn feed_url(&self) -> Option<String> {
+            None
+        }
     }
 }
 
@@ -910,6 +1837,237 @@ mod tests {
         quiet.handle(SwitchEvent::Started);
         quiet.handle(SwitchEvent::Finished { failed: false });
         assert_eq!(quiet.report(), None);
+    }
+
+    #[test]
+    fn a_staged_update_is_kept_dropped_or_installed_only_as_asked() {
+        let drop = ("142".to_owned(), StagedAction::Drop);
+        let install = ("142".to_owned(), StagedAction::Install);
+        assert_eq!(
+            staged_answer(Some(&drop), "142", true, false),
+            StagedAnswer::Skip
+        );
+        assert_eq!(
+            staged_answer(Some(&install), "142", true, false),
+            StagedAnswer::Install
+        );
+        assert_eq!(
+            staged_answer(Some(&drop), "143", true, false),
+            StagedAnswer::Keep
+        );
+        assert_eq!(staged_answer(None, "142", true, false), StagedAnswer::Keep);
+        assert_eq!(staged_answer(None, "142", true, true), StagedAnswer::Ask);
+        assert_eq!(
+            staged_answer(Some(&install), "142", false, true),
+            StagedAnswer::Skip,
+            "a build off this copy's channel is dropped even when asked to install"
+        );
+        assert!(on_channel(None, UpdateChannel::Stable));
+        assert!(on_channel(Some("nightly"), UpdateChannel::Nightly));
+        assert!(!on_channel(Some("nightly"), UpdateChannel::Stable));
+    }
+
+    fn reset() {
+        STAGED.with(|slot| *slot.borrow_mut() = None);
+        STAGED_ACTION.with(|slot| *slot.borrow_mut() = None);
+        DROPPED_FOR.with(|slot| *slot.borrow_mut() = None);
+        READING.with(|slot| *slot.borrow_mut() = None);
+        INSTALLING.with(|slot| *slot.borrow_mut() = None);
+        FOLLOW_UP.with(|slot| slot.set(false));
+        ANSWERING.with(|slot| *slot.borrow_mut() = None);
+        CHANNEL.with(|slot| slot.set(UpdateChannel::Nightly));
+        set_pending(None);
+    }
+
+    fn stage(build: &str, shown: &str, channel: Option<&str>) {
+        STAGED.with(|staged| {
+            *staged.borrow_mut() = Some(Staged {
+                build: build.into(),
+                shown: shown.into(),
+                channel: channel.map(str::to_owned),
+            })
+        });
+    }
+
+    const NIGHTLY: UpdateChannel = UpdateChannel::Nightly;
+
+    fn read(build: &str, channel: UpdateChannel, outcome: Result<Option<String>, ()>) {
+        let generation = begin_read(build, channel).expect("no read in flight");
+        staged_checked(build.into(), channel, generation, outcome);
+    }
+
+    #[test]
+    fn a_stale_download_is_dropped_through_the_updater_and_the_newer_one_shown() {
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        read("142", NIGHTLY, Ok(Some("143".into())));
+        assert_eq!(
+            pending_update(),
+            None,
+            "the stale build never lights the button"
+        );
+        assert!(staged_action_waiting());
+        assert_eq!(
+            answer_for_staged("142", "0.2.50 Nightly 1", Some("nightly"), false),
+            StagedAnswer::Skip
+        );
+        assert_eq!(staged(), None);
+        assert!(FOLLOW_UP.with(|follow| follow.replace(false)));
+        assert!(!staged_action_waiting());
+        stage("143", "0.2.50 Nightly 2", Some("nightly"));
+        read("143", NIGHTLY, Ok(Some("143".into())));
+        assert_eq!(
+            pending_update(),
+            Some(PendingUpdate {
+                version: "0.2.50 Nightly 2".into(),
+                downloaded: true
+            })
+        );
+        reset();
+    }
+
+    #[test]
+    fn a_second_read_of_a_build_being_dropped_never_brings_its_button_back() {
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        read("142", NIGHTLY, Ok(Some("143".into())));
+        read("142", NIGHTLY, Ok(Some("143".into())));
+        assert_eq!(pending_update(), None);
+        assert!(staged_action_waiting());
+        on_staged("142", "0.2.50 Nightly 1", Some("nightly"));
+        assert_eq!(pending_update(), None);
+        assert!(READING.with(|reading| reading.borrow().is_none()));
+        reset();
+    }
+
+    #[test]
+    fn an_older_read_finishing_after_a_newer_one_started_changes_nothing() {
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        let first = begin_read("142", NIGHTLY).expect("first read");
+        assert_eq!(
+            begin_read("142", NIGHTLY),
+            None,
+            "the same read isn't started twice"
+        );
+        READING.with(|slot| *slot.borrow_mut() = None);
+        let second = begin_read("142", NIGHTLY).expect("second read");
+        staged_checked("142".into(), NIGHTLY, first, Ok(Some("143".into())));
+        assert!(!staged_action_waiting(), "the outdated result is ignored");
+        staged_checked("142".into(), NIGHTLY, second, Ok(Some("142".into())));
+        assert!(pending_update().is_some());
+        reset();
+    }
+
+    #[test]
+    fn the_same_old_build_coming_back_for_that_release_is_kept_not_dropped_again() {
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        read("142", NIGHTLY, Ok(Some("143".into())));
+        assert_eq!(
+            answer_for_staged("142", "x", Some("nightly"), false),
+            StagedAnswer::Skip
+        );
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        read("142", NIGHTLY, Ok(Some("143".into())));
+        assert!(!staged_action_waiting());
+        assert!(pending_update().is_some());
+        reset();
+    }
+
+    #[test]
+    fn a_nightly_left_staged_after_switching_to_stable_is_dropped() {
+        reset();
+        CHANNEL.with(|slot| slot.set(UpdateChannel::Stable));
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        read("142", UpdateChannel::Stable, Ok(Some("140".into())));
+        assert_eq!(pending_update(), None);
+        assert!(staged_action_waiting());
+        reset();
+    }
+
+    #[test]
+    fn a_read_for_the_old_channel_is_redone_for_the_new_one() {
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        CHANNEL.with(|slot| slot.set(UpdateChannel::Stable));
+        read("142", NIGHTLY, Ok(Some("142".into())));
+        assert_eq!(
+            pending_update(),
+            None,
+            "a nightly verdict doesn't light the button on stable"
+        );
+        reset();
+    }
+
+    #[test]
+    fn an_unreadable_feed_shows_the_download_it_has_and_counts_a_failure() {
+        reset();
+        stage("150", "0.2.52", None);
+        read("150", NIGHTLY, Err(()));
+        assert_eq!(pending_update().map(|p| p.version), Some("0.2.52".into()));
+        read("999", NIGHTLY, Ok(Some("1000".into())));
+        assert!(
+            !staged_action_waiting(),
+            "a verdict for another build changes nothing"
+        );
+        reset();
+    }
+
+    #[test]
+    fn a_vanished_installer_clears_only_its_own_build() {
+        reset();
+        let mut updater = Updater::new(true, true);
+        STAGED_ACTION.with(|slot| *slot.borrow_mut() = Some(("142".into(), StagedAction::Drop)));
+        ANSWERING.with(|slot| *slot.borrow_mut() = Some(("142".into(), StagedAction::Drop)));
+        stage("143", "0.2.50 Nightly 2", Some("nightly"));
+        set_pending(Some(PendingUpdate {
+            version: "0.2.50 Nightly 2".into(),
+            downloaded: true,
+        }));
+        updater.cycle_finished(false);
+        assert_eq!(staged().map(|s| s.build), Some("143".into()));
+        assert!(pending_update().is_some());
+        assert!(!staged_action_waiting());
+        assert!(updater.force_next);
+        reset();
+    }
+
+    #[test]
+    fn a_failed_install_forgets_its_build_and_button() {
+        reset();
+        let mut updater = Updater::new(true, true);
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        set_pending(Some(PendingUpdate {
+            version: "0.2.50 Nightly 1".into(),
+            downloaded: true,
+        }));
+        INSTALLING.with(|slot| *slot.borrow_mut() = Some("142".into()));
+        updater.cycle_finished(true);
+        assert_eq!(staged(), None);
+        assert_eq!(pending_update(), None);
+        reset();
+    }
+
+    #[test]
+    fn the_button_counts_as_shown_once_per_new_version() {
+        let ready = |version: &str| PendingUpdate {
+            version: version.into(),
+            downloaded: true,
+        };
+        let found = PendingUpdate {
+            downloaded: false,
+            ..ready("0.2.51")
+        };
+        assert!(newly_shown(None, Some(&found)));
+        assert!(!newly_shown(Some("0.2.51"), Some(&ready("0.2.51"))));
+        assert!(
+            !newly_shown(Some("0.2.51"), Some(&found)),
+            "a relaunch or a cleared and relit button doesn't count the same version again"
+        );
+        assert!(newly_shown(Some("0.2.51"), Some(&ready("0.2.52"))));
+        assert!(!newly_shown(Some("0.2.51"), None));
+        assert!(!newly_shown(None, None));
     }
 
     #[test]

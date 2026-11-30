@@ -993,3 +993,51 @@ fn the_sidebar_still_renames_a_group_inline(cx: &mut TestAppContext) {
         .expect("ui");
     assert_eq!(inline, Some(crate::msg::RenameTarget::Group(trip)));
 }
+
+#[gpui::test]
+fn a_group_with_its_own_icon_shows_that_icon_on_its_strip_chip(cx: &mut TestAppContext) {
+    let browser = top_strip(cx);
+    let t: Vec<TabId> = (0..4)
+        .map(|i| browser.new_tab(cx, &format!("https://own{i}.test/")))
+        .collect();
+    let symbol = group(&browser, cx, &[&t[0], &t[1]], "Symbol");
+    let emoji = group(&browser, cx, &[&t[2], &t[3]], "Emoji");
+    for (id, own) in [(&symbol, "symbol:book"), (&emoji, "1\u{FE0F}\u{20E3}")] {
+        browser.act(
+            cx,
+            Action::UpdateGroup {
+                group: id.clone(),
+                patch: GroupPatch {
+                    icon: Some(Some(own.into())),
+                    ..GroupPatch::default()
+                },
+            },
+        );
+    }
+    settle(&browser, cx);
+    let symbol_face = format!("{}:book", symbol.as_str());
+    assert!(
+        browser
+            .bounds(cx, key("strip-group-symbol", &symbol_face))
+            .is_some(),
+        "the symbol group's chip draws its book symbol, as the old StripGroupIcon did"
+    );
+    let emoji_face = format!("{}:true", emoji.as_str());
+    assert!(
+        browser
+            .bounds(cx, key("strip-group-emoji", &emoji_face))
+            .is_some(),
+        "the emoji group's chip draws its keycap emoji, not the New Tab mark"
+    );
+    for id in [&symbol, &emoji] {
+        for open in [false, true] {
+            let folder = format!("{}:{open}", id.as_str());
+            assert!(
+                browser
+                    .bounds(cx, key("strip-group-folder", &folder))
+                    .is_none(),
+                "no folder art for a group with its own icon"
+            );
+        }
+    }
+}

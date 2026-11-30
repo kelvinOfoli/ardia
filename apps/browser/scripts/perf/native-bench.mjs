@@ -186,6 +186,7 @@ import { frameTable, framesLibrary, framesRun } from "./frames-phase.mjs";
 import { LOADING_FIXTURE, summary } from "./native-summary.mjs";
 import { appIdentity, copyCachedTemplate, defaultCacheDir, fileSha256, keyProblems, lookupTemplate, sourceChanged, storePair, TEMPLATE_MAX_AGE_HOURS, templateKey, cachedAgeHours } from "./template-cache.mjs";
 import { sideLaunchEnv } from "./launch-env.mjs";
+import { GpuiControl, gpuiOps, gpuiPhaseProblems, gpuiSeedSession, isGpuiApp, readyForGpui, writeGpuiAccess } from "./gpui-driver.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(here, "../..");
@@ -256,7 +257,7 @@ function markerLibrary() {
   const src = join(here, "acmark.m");
   if (!existsSync(lib) || readFileSync(src, "utf8") !== (existsSync(lib + ".src") ? readFileSync(lib + ".src", "utf8") : "")) {
     mkdirSync(toolDir, { recursive: true });
-    execFileSync("clang", ["-dynamiclib", "-fobjc-arc", "-framework", "AppKit", "-framework", "QuartzCore", "-arch", "arm64", src, "-o", lib], { stdio: "inherit" });
+    execFileSync("clang", ["-dynamiclib", "-fobjc-arc", "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "Metal", "-arch", "arm64", src, "-o", lib], { stdio: "inherit" });
     execFileSync("codesign", ["--force", "--sign", "-", lib]);
     writeFileSync(lib + ".src", readFileSync(src, "utf8"));
   }
@@ -484,6 +485,7 @@ class Instance {
   constructor(side, dataDir) {
     this.side = side;
     this.app = side.app;
+    this.gpui = !!side.gpui;
     this.dataDir = dataDir;
     this.port = +opt.port;
     this.feed = `${base()}/appcast.xml`;
@@ -515,6 +517,7 @@ class Instance {
     const env = appEnv(this.app, mergeLaunchEnv({
       ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: this.dataDir, ARDIA_REMOTE_DEBUGGING_PORT: String(this.port),
       ...launchVariables({ instance: { updateFeed: this.feed } }), DYLD_INSERT_LIBRARIES: dyld,
+      ...(this.gpui ? { AC_MARK_METAL: "1", ARDIA_TEST_INPUT: "1" } : {}),
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
     execFileSync("open", ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
       "--args", "--mute-audio", ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
@@ -527,8 +530,14 @@ class Instance {
     live.add(this);
     const w = acperf("waitwindow", String(this.pid), "60");
     this.windowAt = w.code === 0 ? +w.out : NaN;
-    const boot = await this.waitFile("bench-boot.json", 60_000);
-    this.jsStart = boot?.jsStart ?? NaN;
+    if (this.gpui) {
+      this.ctl = await GpuiControl.open(this.dataDir, { alive: () => this.alive() });
+      this.jsStart = NaN;
+      this.uiAt = this.ctl.answeredAt;
+    } else {
+      const boot = await this.waitFile("bench-boot.json", 60_000);
+      this.jsStart = boot?.jsStart ?? NaN;
+    }
     await this.confirmOwnBrowser();
     return this;
   }
@@ -562,6 +571,7 @@ class Instance {
     return null;
   }
   async run(body, timeout = +(process.env.BENCH_CMD_TIMEOUT_MS ?? 30_000)) {
+    if (this.gpui) throw new Error(`the GPUI app has no JS bench channel; this step needs a gpuiOps equivalent: ${body.slice(0, 80)}`);
     const id = `b${process.pid}-${++this.seq}-${Date.now()}`;
     writeFileSync(join(this.dataDir, "bench-cmd.js"), `// ${id}\nvar ac = typeof ac === "undefined" ? nn : ac;\n${body}`);
     const r = await this.waitFile("bench-result.json", timeout, (v) => v.id === id);
@@ -589,6 +599,7 @@ class Instance {
   }
   async quit() {
     this.cdp.close();
+    this.ctl?.close();
     live.delete(this);
     if (!this.pid) return;
     const app = realpathSync(this.app);
@@ -610,6 +621,37 @@ let server;
 
 const FOCUSED = `(s.ui.focusOrder?.[0] ?? s.ui.focusedWindowId)`;
 const WINDOW = `(() => { const s = ac.store.getState(); const f = ${FOCUSED}; return f && s.windows[f] ? f : s.windowOrder.find((id) => s.windows[id] && (!s.windows[id].kind || s.windows[id].kind === "main")); })()`;
+
+const ops = {
+  newTab: (app, url) => (app.gpui ? gpuiOps.newTab(app.ctl, url) : app.run(`const t = ac.now(); ac.store.getState().newTab(${WINDOW}, { url: "${url}" }); return t;`)),
+  tabIds: (app) => (app.gpui ? gpuiOps.tabIds(app.ctl) : app.run(`const s = ac.store.getState(); return s.windows[${WINDOW}].tabIds.map((id) => [id, s.tabs[id].url]);`)),
+  switchTo: (app, id) => (app.gpui ? gpuiOps.switchTo(app.ctl, id) : app.run(`const t = ac.now(); ac.actions.switchToTab(${JSON.stringify(id)}); return t;`)),
+  openWindow: (app, url) => (app.gpui ? gpuiOps.openWindow(app.ctl, url) : app.run(`const t = ac.now(); ac.actions.openWindow({ url: "${url}" }); return t;`)),
+  closeWindowOf: (app, id) => (app.gpui ? gpuiOps.closeWindowOf(app.ctl, `id=${id}&`) : app.run(`const s = ac.store.getState(); const t = Object.values(s.tabs).find((t) => t.url.includes("id=${id}"));
+    if (t) ac.store.getState().closeWindow(t.windowId); return true;`)),
+  closeNewTabs: (app) => (app.gpui ? gpuiOps.closeTabsWhere(app.ctl, (url) => !url.includes("id=n")) : app.run(`const s = ac.store.getState(); for (const id of Object.keys(s.tabs)) if (s.tabs[id].url.includes("id=n")) ac.store.getState().closeTab(id); return true;`)),
+  closeToSeed: (app) => (app.gpui ? gpuiOps.closeTabsWhere(app.ctl, (url) => url.includes("id=seed")) : app.run(`const s = ac.store.getState(); const w = ${WINDOW}; const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
+        ac.store.getState().activate(keep); for (const id of s.windows[w].tabIds) if (id !== keep) ac.store.getState().closeTab(id); return true;`)),
+  activateSeed: (app) => (app.gpui ? gpuiOps.activateWhere(app.ctl, (url) => url.includes("id=seed")) : app.run(`const s = ac.store.getState(); const w = ${WINDOW}; ac.store.getState().activate(s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"))); return true;`)),
+  pause: async (app, ms) => {
+    if (!app.gpui) return app.run(`ac.pause(${ms}); return true;`);
+    app.ctl.close();
+  },
+  resume: async (app) => {
+    if (app.gpui && !app.ctl?.s) app.ctl = await GpuiControl.open(app.dataDir, { alive: () => app.alive() });
+  },
+  afterIdle: async (app) => {
+    if (!app.gpui) {
+      const asked = Date.now();
+      const late = await app.run(`return new Promise((r) => { const t = Date.now(); setTimeout(() => r(Date.now() - t - 100), 100); });`);
+      return { commandMs: Date.now() - asked, timerLateMs: late };
+    }
+    const asked = Date.now();
+    app.ctl = await GpuiControl.open(app.dataDir, { alive: () => app.alive() });
+    await app.ctl.must("status");
+    return { commandMs: Date.now() - asked, timerLateMs: NaN };
+  },
+};
 
 const sideSettings = (side) => parseSettings(side.role === "control" ? opt["control-setting"] : opt.setting);
 
@@ -639,26 +681,37 @@ async function makeTemplate(side) {
     writeFileSync(join(dir, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
     return;
   }
-  if (opt.seed) return writeBigSeed(side);
+  if (opt.seed) {
+    writeBigSeed(side);
+    if (side.gpui) readyForGpui(dir);
+    return;
+  }
   log(`seeding a session (${side.label})`);
   writeFileSync(join(dir, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
+  if (side.gpui) {
+    writeFileSync(join(dir, "session.json"), JSON.stringify(gpuiSeedSession(`${base()}/static?id=seed`)));
+    writeGpuiAccess(dir);
+  }
   const app = await new Instance(side, dir).launch();
   const waited = {};
   try {
-    await app.run(`const w = ${WINDOW}; ac.store.getState().newTab(w, { url: "${base()}/static?id=seed" }); return w;`);
-    await app.pageState("id=seed", 30_000, (s) => s.fcp);
-    await app.run(`const s = ac.store.getState(); const w = ${WINDOW};
-      const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
-      for (const id of s.windows[w].tabIds) if (id !== keep) ac.store.getState().closeTab(id);
-      for (const id of s.windowOrder) if (id !== w) ac.store.getState().closeWindow(id);
-      ac.store.getState().activate(keep); return keep;`);
+    if (side.gpui) await app.pageState("id=seed", 30_000, (s) => s.fcp);
+    else {
+      await app.run(`const w = ${WINDOW}; ac.store.getState().newTab(w, { url: "${base()}/static?id=seed" }); return w;`);
+      await app.pageState("id=seed", 30_000, (s) => s.fcp);
+      await app.run(`const s = ac.store.getState(); const w = ${WINDOW};
+        const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
+        for (const id of s.windows[w].tabIds) if (id !== keep) ac.store.getState().closeTab(id);
+        for (const id of s.windowOrder) if (id !== w) ac.store.getState().closeWindow(id);
+        ac.store.getState().activate(keep); return keep;`);
+    }
     await sleep(4000);
     waited.ubo = await waitForUboEngine({ port: +opt.port, dataDir: dir, log });
     waited.components = await waitForStartupComponents({ dataDir: dir, launchedAt: app.t0, log });
   } finally {
     await app.quit();
   }
-  for (const f of ["bench-cmd.js", "bench-result.json", "bench-boot.json"]) rmSync(join(dir, f), { force: true });
+  for (const f of ["bench-cmd.js", "bench-result.json", "bench-boot.json", "bench-marks.jsonl"]) rmSync(join(dir, f), { force: true });
   const record = { waitedSecs: { ubo: waited.ubo.secs, components: waited.components.secs }, uboSelfies: waited.ubo.selfies, sizes: templateSizes(dir), components: componentsState(dir).components };
   useTemplateRecord(side, record, "made now");
 }
@@ -671,7 +724,7 @@ function templateCache(side) {
     log(`${side.label}: not caching its template (--env or --control-env changes what the template's launch ran with)`);
     return null;
   }
-  const key = templateKey({ identity: appIdentity(side.app), bundleSha: fileSha256(join(side.app, "Contents/Resources/main.jsbundle")), pagePort: server.address().port === +opt["page-port"] ? +opt["page-port"] : 0 });
+  const key = templateKey({ identity: appIdentity(side.app), bundleSha: side.results.meta.bundleSha, pagePort: server.address().port === +opt["page-port"] ? +opt["page-port"] : 0 });
   const problems = keyProblems(key);
   if (problems.length) {
     log(`${side.label}: not caching its template (${problems.join("; ")})`);
@@ -725,6 +778,7 @@ function freshDir(side, name) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("cp", ["-Rc", side.template, dir]);
+  if (side.gpui) writeGpuiAccess(dir);
   return dir;
 }
 
@@ -777,7 +831,7 @@ async function launchRun(side, i) {
 }
 
 async function idleWindow(app, secs) {
-  await app.run(`ac.pause(${secs * 1000 + 1500}); return true;`);
+  await ops.pause(app, secs * 1000 + 1500);
   const probe = spawn(join(toolDir, "acperf"), ["input", String(app.pid), String(secs)], { stdio: ["ignore", "pipe", "ignore"] });
   let said = "";
   probe.stdout.on("data", (d) => (said += d));
@@ -792,9 +846,7 @@ async function idleWindow(app, secs) {
   } catch {}
   if (!Number.isFinite(input?.inputSecs)) input = null;
   await sleep(2000);
-  const asked = Date.now();
-  const late = await app.run(`return new Promise((r) => { const t = Date.now(); setTimeout(() => r(Date.now() - t - 100), 100); });`);
-  return { ...usageDelta(a, b), input, afterIdle: { commandMs: Date.now() - asked, timerLateMs: late } };
+  return { ...usageDelta(a, b), input, afterIdle: await ops.afterIdle(app) };
 }
 
 async function throttled(app) {
@@ -812,15 +864,13 @@ async function throttled(app) {
 
 async function openTabs(app, from, to, kind = "static") {
   for (let i = from; i < to; i++) {
-    await app.run(`ac.store.getState().newTab(${WINDOW}, { url: "${base()}/${kind}?id=t${i}" }); return true;`);
+    await ops.newTab(app, `${base()}/${kind}?id=t${i}`);
     await app.pageState(`id=t${i}`, 30_000, (s) => s.fcp);
   }
   app.track();
 }
 
-async function tabIds(app) {
-  return app.run(`const s = ac.store.getState(); return s.windows[${WINDOW}].tabIds.map((id) => [id, s.tabs[id].url]);`);
-}
+const tabIds = (app) => ops.tabIds(app);
 
 async function newWindow(app, id) {
   const watcher = spawn(join(toolDir, "acperf"), ["newwindow", String(app.pid), "20"], { stdio: ["ignore", "pipe", "ignore"] });
@@ -828,15 +878,14 @@ async function newWindow(app, id) {
   watcher.stdout.on("data", (d) => (said += d));
   const exited = new Promise((done) => watcher.on("exit", done));
   for (const end = Date.now() + 10_000; !said.includes("ready") && Date.now() < end; ) await Promise.race([exited, sleep(5)]);
-  const at = await app.run(`const t = ac.now(); ac.actions.openWindow({ url: "${base()}/static?id=${id}" }); return t;`);
+  const at = await ops.openWindow(app, `${base()}/static?id=${id}`);
   await exited;
   const shown = JSON.parse(said.split("\n").find((l) => l.startsWith("{")) ?? "null");
   const s = await app.pageState(`id=${id}`, 20_000, (st) => st.fcp);
   const marks = app.marks();
   const content = marks.find((m) => m.content >= at && (!shown || m.window === shown.id));
   const committed = content && marks.find((m) => m.committed >= content.content && m.window === content.window);
-  await app.run(`const s = ac.store.getState(); const t = Object.values(s.tabs).find((t) => t.url.includes("id=${id}"));
-    if (t) ac.store.getState().closeWindow(t.windowId); return true;`);
+  await ops.closeWindowOf(app, id);
   await sleep(1500);
   return {
     window: shown ? shown.at - at : NaN,
@@ -1107,7 +1156,7 @@ async function profilesRun(side, i) {
 
 const SESSION_PARTS = ["idle", "memory", "switch", "newtab", "newwindow"];
 
-const jsHeap = (app) => app.run(`const s = globalThis.HermesInternal?.getInstrumentedStats?.(); return s ? { heapMB: s.js_heapSize / 1048576, allocatedMB: s.js_allocatedBytes / 1048576 } : null;`).catch(() => null);
+const jsHeap = (app) => app.gpui ? Promise.resolve(null) : app.run(`const s = globalThis.HermesInternal?.getInstrumentedStats?.(); return s ? { heapMB: s.js_heapSize / 1048576, allocatedMB: s.js_allocatedBytes / 1048576 } : null;`).catch(() => null);
 
 async function sessionRun(side, i, parts) {
   const has = (part) => parts.has(part);
@@ -1139,7 +1188,7 @@ async function sessionRun(side, i, parts) {
       const target = await app.cdp.find(`id=${marker}`);
       const before = (await app.cdp.state(target))?.shown?.length ?? 0;
       const hidden = await throttled(app);
-      const at = await app.run(`const t = ac.now(); ac.actions.switchToTab(${JSON.stringify(id)}); return t;`);
+      const at = await ops.switchTo(app, id);
       const s = await app.pageState(`id=${marker}`, 5000, (st) => (st.shown?.length ?? 0) > before);
       const shown = s?.shown.at(-1);
       if (hidden) r.throttled.tabSwitch++;
@@ -1150,22 +1199,20 @@ async function sessionRun(side, i, parts) {
 
     for (let k = 0; k < (has("newtab") ? 5 : 0); k++) {
       const hidden = await throttled(app);
-      const at = await app.run(`const t = ac.now(); ac.store.getState().newTab(${WINDOW}, { url: "${base()}/static?id=n${k}" }); return t;`);
+      const at = await ops.newTab(app, `${base()}/static?id=n${k}`);
       const s = await app.pageState(`id=n${k}`, 20_000, (st) => st.fcp);
       if (hidden) r.throttled.newTab++;
       r.newTab.push(s && !hidden ? s.fcp - at : NaN);
       r.newTabFrame.push(s?.frame && !hidden ? s.frame - at : NaN);
       await sleep(800);
     }
-    if (has("newtab"))
-      await app.run(`const s = ac.store.getState(); for (const id of Object.keys(s.tabs)) if (s.tabs[id].url.includes("id=n")) ac.store.getState().closeTab(id); return true;`);
+    if (has("newtab")) await ops.closeNewTabs(app);
 
     for (let k = 0; k < (has("newwindow") ? 3 : 0); k++) r.newWindow.push(await newWindow(app, `w${k}`));
 
     if (has("memory")) {
       r.processes.tabs20 = usage(app.pid).length;
-      await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
-        ac.store.getState().activate(keep); for (const id of s.windows[w].tabIds) if (id !== keep) ac.store.getState().closeTab(id); return true;`);
+      await ops.closeToSeed(app);
       await sleep(+opt["close-settle"] * 1000);
       r.memory.closed = footprint(usage(app.pid));
       r.heap.closed = await jsHeap(app);
@@ -1233,7 +1280,7 @@ async function throttleRun(side) {
     await app.launch();
     await app.pageState("id=seed", 30_000, (s) => s.fcp);
     await openTabs(app, 0, 4, "anim");
-    await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; ac.store.getState().activate(s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"))); return true;`);
+    await ops.activateSeed(app);
     await sleep(12_000);
     const read = async () => {
       const out = {};
@@ -1273,8 +1320,7 @@ async function churnRun(side) {
     rounds.push(measure());
     for (let round = 0; round < 5; round++) {
       await openTabs(app, round * 10, round * 10 + 10);
-      await app.run(`const s = ac.store.getState(); const w = ${WINDOW}; const keep = s.windows[w].tabIds.find((id) => s.tabs[id].url.includes("id=seed"));
-        ac.store.getState().activate(keep); for (const id of s.windows[w].tabIds) if (id !== keep) ac.store.getState().closeTab(id); return true;`);
+      await ops.closeToSeed(app);
       await sleep(15_000);
       rounds.push(measure());
     }
@@ -1294,14 +1340,15 @@ async function sampleRun(side) {
     await app.pageState("id=seed", 30_000, (s) => s.fcp);
     await openTabs(app, 1, 20);
     await sleep(15_000);
-    await app.run(`ac.pause(40000); return true;`);
+    await ops.pause(app, 40000);
     execFileSync("sample", [String(app.pid), "10", "-mayDie", "-file", join(dir, "idle.txt")], { stdio: "ignore" });
+    await ops.resume(app);
     const tabs = await tabIds(app);
     const sampler = spawn("sample", [String(app.pid), "12", "-mayDie", "-file", join(dir, "switch-scroll.txt")], { stdio: "ignore" });
     const end = Date.now() + 11_000;
     for (let k = 0; Date.now() < end; k++) {
       const [id, url] = tabs[(k * 7 + 3) % tabs.length];
-      await app.run(`ac.actions.switchToTab(${JSON.stringify(id)}); return true;`);
+      await ops.switchTo(app, id);
       const target = await app.cdp.find(url.match(/id=\w+/)[0]);
       if (target) for (let n = 0; n < 6; n++) await app.cdp.send(target, "Input.dispatchMouseEvent", { type: "mouseWheel", x: 400, y: 300, deltaX: 0, deltaY: 120 });
       await sleep(150);
@@ -1379,7 +1426,7 @@ const labelOf = (app) => basename(dirname(dirname(resolve(app))));
 function makeSide(app, label, role) {
   const dir = join(opt.out, label);
   mkdirSync(dir, { recursive: true });
-  return { role, label, tag: "", src: resolve(app), dir, template: join(dir, "template"), app: null, bundle: null,
+  return { role, label, tag: "", src: resolve(app), gpui: isGpuiApp(resolve(app)), dir, template: join(dir, "template"), app: null, bundle: null,
     results: { meta: {}, profiles: [], launch: [], session: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
 }
 const candidate = makeSide(opt.app, opt.label ?? labelOf(opt.app), "candidate");
@@ -1392,9 +1439,18 @@ if (opt.control) {
   control.tag = `${control.label} `;
 }
 const sides = control ? [candidate, control] : [candidate];
+for (const side of sides.filter((s) => s.gpui)) for (const problem of gpuiPhaseProblems(only)) fail(`${side.label}: ${problem}`);
+
+const saveResults = () => {
+  for (const side of sides) if (side.results.meta.app) writeFileSync(join(side.dir, "results.json"), JSON.stringify(side.results, null, 1));
+};
 
 async function interleaved(n, fn) {
-  for (let i = 0; i < n; i++) for (const side of !control ? sides : i % 2 ? [candidate, control] : [control, candidate]) await fn(side, i);
+  try {
+    for (let i = 0; i < n; i++) for (const side of !control ? sides : i % 2 ? [candidate, control] : [control, candidate]) await fn(side, i);
+  } finally {
+    saveResults();
+  }
 }
 
 const cleanup = async () => {
@@ -1414,16 +1470,20 @@ try {
     if (opt.prepared) {
       const from = checkPrepared(side.src);
       side.app = side.src;
-      side.bundle = join(side.app, "Contents/Resources/main.jsbundle");
+      side.bundle = side.gpui ? null : join(side.app, "Contents/Resources/main.jsbundle");
       side.results.meta.preparedFrom = from;
     } else {
       const own = side === control ? opt["control-bundle"] : opt.bundle;
-      side.bundle = own ? resolve(own) : side === control ? candidate.bundle : buildBundle(join(side.dir, "bundle"));
+      if (side.gpui && own) fail(`${side.label} is the GPUI app, which runs no bench bundle: drop its --bundle or --control-bundle`);
+      if (!side.gpui && !own && side === control && !candidate.bundle)
+        fail(`${side.label} is the React Native app and the candidate is the GPUI app, so there's no candidate bundle to run on it: build its own bench bundle in a worktree of its tag and pass it as --control-bundle (its shipped main.jsbundle has no bench channel)`);
+      side.bundle = side.gpui ? null : own ? resolve(own) : side === control ? candidate.bundle : buildBundle(join(side.dir, "bundle"));
       side.app = prepareBenchApp(side.src, join(side.dir, "app"), side.bundle);
     }
     const other = sides.find((s) => s !== side);
     side.results.meta.source = side.results.meta.preparedFrom?.source ?? appIdentity(side.src);
-    side.results.meta.bundleSha = fileSha256(join(side.app, "Contents/Resources/main.jsbundle"));
+    side.results.meta.kind = side.gpui ? "gpui" : "react-native";
+    side.results.meta.bundleSha = side.gpui ? `gpui:${fileSha256(join(side.app, "Contents/MacOS", execFileSync("defaults", ["read", join(side.app, "Contents/Info.plist"), "CFBundleExecutable"], { encoding: "utf8" }).trim()))}` : fileSha256(join(side.app, "Contents/Resources/main.jsbundle"));
     Object.assign(side.results.meta, { app: side.src, bundle: side.bundle, label: side.label, date: new Date().toISOString(),
       runs: +opt.runs, launchRuns: +opt["launch-runs"], idleSecs: +opt.idle, launchSettleSecs: +opt["launch-settle"], closeSettleSecs: +opt["close-settle"], only: [...only], env: opt.env, seed: opt.seed ?? null, freshCopy: !!opt["fresh-copy"], ...(other ? { role: side.role, interleavedWith: other.label } : {}) });
   }
@@ -1446,7 +1506,7 @@ try {
   if (only.has("churn")) await interleaved(1, churnRun);
   if (only.has("loading")) await interleaved(+opt.runs, loadingRun);
   if (only.has("sample")) await interleaved(1, sampleRun);
-  for (const side of sides) writeFileSync(join(side.dir, "results.json"), JSON.stringify(side.results, null, 1));
+  saveResults();
   const rows = summary(candidate.results);
   if (control) printTable(rows, summary(control.results), [`${control.label} (control)`, candidate.label]);
   else printTable(rows, opt.compare ? summary(JSON.parse(readFileSync(opt.compare, "utf8"))) : null);

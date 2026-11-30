@@ -310,6 +310,107 @@ mod macos {
         pump(Duration::from_millis(50));
     }
 
+    fn hidden_page_shelves(run: &mut Run) {
+        use ardia_app::hidden_pages::mac;
+        use ardia_engine::EngineTabId;
+        use objc2::rc::{Retained, Weak, autoreleasepool};
+        use std::ffi::c_void;
+
+        let view = || -> Retained<AnyObject> { unsafe { msg_send![class!(NSView), new] } };
+        let ptr =
+            |v: &Retained<AnyObject>| -> *mut c_void { Retained::as_ptr(v).cast_mut().cast() };
+        let host = view();
+        let dropped = autoreleasepool(|_| {
+            let page = view();
+            mac::park(
+                ptr(&host),
+                EngineTabId::from_raw(41).unwrap(),
+                ptr(&page),
+                false,
+            );
+            unsafe {
+                let _: () = msg_send![&*page, removeFromSuperview];
+            }
+            Weak::from_retained(&page)
+        });
+        run.check(
+            "a parked page the engine took off its shelf stays alive while it is listed",
+            dropped.load().is_some(),
+        );
+        autoreleasepool(|_| mac::release_closed(|_| false));
+        run.check(
+            "releasing a closed tab's parked page lets it go",
+            mac::parked_count() == 0 && dropped.load().is_none(),
+        );
+        autoreleasepool(|_| mac::forget_host(ptr(&host)));
+
+        let mock = Arc::new(MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("native-shelves"),
+        ));
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        app.pump();
+        let opened = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://shelf.example/".into()),
+                frame: None,
+            })
+            .expect("window")
+            .window
+            .expect("window id");
+        app.pump();
+        let Some(engine_window) = app.engine_window(&opened) else {
+            run.check("the engine opened the window", false);
+            return;
+        };
+        let native = window(40.0, 40.0, 500.0, 400.0, TITLED);
+        let host = view();
+        let held = autoreleasepool(|_| {
+            let page = view();
+            app.host_engine_window(
+                engine_window,
+                ardia_engine::NativeWindow::borrowed(handle(native)),
+                ardia_engine::NativeView::borrowed(ardia_engine::NativeViewHandle(ptr(&host))),
+            );
+            mac::park(
+                ptr(&host),
+                EngineTabId::from_raw(42).unwrap(),
+                ptr(&page),
+                false,
+            );
+            Weak::from_retained(&page)
+        });
+        autoreleasepool(|_| {
+            mock.emit(ardia_engine::EngineEvent::WindowClosed {
+                window: engine_window,
+            });
+            app.pump();
+            app.pump();
+        });
+        let subviews: usize = unsafe {
+            let list: *mut AnyObject = msg_send![&*host, subviews];
+            msg_send![list, count]
+        };
+        run.check(
+            "a window the engine closed drops its shelf and the pages parked on it",
+            mac::parked_count() == 0
+                && mac::shelf_count() == 0
+                && subviews == 0
+                && held.load().is_none(),
+        );
+        app.begin_shutdown();
+        close(native);
+    }
+
     pub fn run() -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -455,6 +556,7 @@ mod macos {
 
         utility_windows(&mut run);
         intro_cover(&mut run);
+        hidden_page_shelves(&mut run);
 
         let _ = std::fs::remove_dir_all(&scratch);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());

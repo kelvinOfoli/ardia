@@ -1,6 +1,6 @@
 import { act } from "react-test-renderer";
 import { Surfaces } from "../App";
-import { beginInteraction, enableInteractionPerf, finishInteraction, INTERACTION_WINDOW_MS } from "../state/app/interactionPerf";
+import { appResumed, beginInteraction, enableInteractionPerf, finishInteraction, GESTURE_PERF, INTERACTION_WINDOW_MS, RESUME_PERF, touchesEnded, touchStarted } from "../state/app/interactionPerf";
 import { sendDeckCommand } from "../state/browse/deckCommands";
 import { useBrowse } from "../state/browse/store";
 import { presentSearch } from "../state/search/store";
@@ -64,4 +64,59 @@ test("opening the tray over a page prints one lab line with its renders", () => 
   expect(line).toBeDefined();
   act(() => finishInteraction());
   unmount(root);
+});
+
+test("a touch no named interaction claims becomes one gesture line that ends a second after the last finger lifts", () => {
+  touchStarted();
+  touchStarted();
+  frames(300);
+  touchesEnded(1);
+  frames(200);
+  touchesEnded(0);
+  frames(INTERACTION_WINDOW_MS.gestureAfterRelease + 100);
+  const line = lines.find((text) => text.startsWith(`PAGELAB perf ${GESTURE_PERF} `));
+  expect(line).toBeDefined();
+  expect(Number(/PAGELAB perf gesture (\d+)ms/.exec(line ?? "")?.[1])).toBeGreaterThanOrEqual(1400);
+  expect(lines.filter((text) => text.startsWith(`PAGELAB perf ${GESTURE_PERF} released`))).toEqual([expect.stringMatching(/released (49\d|5\d\d)$/)]);
+});
+
+test("a named interaction that starts during a gesture ends the gesture line and keeps its own", () => {
+  touchStarted();
+  frames(100);
+  beginInteraction("card open", INTERACTION_WINDOW_MS.cardOpen);
+  touchesEnded(0);
+  frames(INTERACTION_WINDOW_MS.cardOpen + 100);
+  expect(lines.filter((text) => /^PAGELAB perf (gesture|card open) \d+ms/.test(text)).map((text) => /^PAGELAB perf (gesture|card open)/.exec(text)?.[1])).toEqual(["gesture", "card open"]);
+  expect(Number(/^PAGELAB perf gesture (\d+)ms/.exec(lines.find((text) => text.startsWith("PAGELAB perf gesture ")) ?? "")?.[1])).toBeLessThan(200);
+});
+
+test("a touch that starts while the last gesture runs out after its release opens its own gesture line", () => {
+  touchStarted();
+  frames(100);
+  touchesEnded(0);
+  frames(500);
+  touchStarted();
+  frames(1000);
+  touchesEnded(0);
+  frames(INTERACTION_WINDOW_MS.gestureAfterRelease + 100);
+  const gestures = lines.filter((text) => /^PAGELAB perf gesture \d+ms/.test(text)).map((text) => Number(/(\d+)ms/.exec(text)?.[1]));
+  expect(gestures).toHaveLength(2);
+  expect(gestures[0]).toBeLessThan(700);
+  expect(gestures[1]).toBeGreaterThanOrEqual(2000);
+  expect(lines.filter((text) => /^PAGELAB perf gesture released \d+$/.test(text))).toHaveLength(2);
+});
+
+test("coming back to the app opens a resume window", () => {
+  appResumed();
+  frames(INTERACTION_WINDOW_MS.resume + 100);
+  expect(lines.some((text) => text.startsWith(`PAGELAB perf ${RESUME_PERF} ${INTERACTION_WINDOW_MS.resume}ms`))).toBe(true);
+});
+
+test("a gesture held almost to its longest window reports the second after its release too", () => {
+  touchStarted();
+  frames(7500);
+  touchesEnded(0);
+  frames(INTERACTION_WINDOW_MS.gestureAfterRelease + 100);
+  const line = lines.find((text) => /^PAGELAB perf gesture \d+ms/.test(text));
+  expect(Number(/(\d+)ms/.exec(line ?? "")?.[1])).toBeGreaterThanOrEqual(8500);
 });

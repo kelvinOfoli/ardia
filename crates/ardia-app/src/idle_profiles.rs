@@ -45,6 +45,20 @@ pub fn shown_engine_profiles(state: &BrowserState) -> HashSet<String> {
         .collect()
 }
 
+pub fn cli_held_engine_profiles(state: &BrowserState) -> HashSet<String> {
+    crate::control_tabs::holds_left()
+        .into_iter()
+        .filter_map(|held| state.tab(held.tab.as_str()))
+        .map(|tab| state.engine_profile(&tab.profile_id))
+        .collect()
+}
+
+pub fn profiles_in_use(state: &BrowserState) -> HashSet<String> {
+    let mut in_use = shown_engine_profiles(state);
+    in_use.extend(cli_held_engine_profiles(state));
+    in_use
+}
+
 pub fn engine_profile_count(state: &BrowserState) -> usize {
     state
         .profiles
@@ -121,6 +135,7 @@ pub struct ProfileUnloading {
     pub last_release_at: Option<Millis>,
     pub eager_loaded: bool,
     pub reopened_at: HashMap<String, Instant>,
+    pub kept_for_cli: HashSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,13 +220,15 @@ impl AppCoordinator {
             }
             (check, release)
         };
-        let shown = shown_engine_profiles(state);
-        self.bridge
-            .lock()
-            .lifecycle
-            .profiles
-            .idle
-            .note_shown(&shown, now);
+        let held = cli_held_engine_profiles(state);
+        let mut in_use = shown_engine_profiles(state);
+        in_use.extend(held.iter().cloned());
+        {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.lifecycle.profiles;
+            book.idle.note_shown(&in_use, now);
+            book.kept_for_cli.retain(|folder| held.contains(folder));
+        }
         if check {
             self.check_idle_profiles(state, now);
         }
@@ -222,7 +239,6 @@ impl AppCoordinator {
 
     fn check_idle_profiles(&self, state: &BrowserState, now: Millis) {
         let delay = profile_unload_delay(&state.settings);
-        let shown = shown_engine_profiles(state);
         if delay.is_none() {
             let mut bridge = self.bridge.lock();
             bridge
@@ -240,13 +256,24 @@ impl AppCoordinator {
             .into_iter()
             .filter(|folder| unloadable(folder))
             .collect();
-        let due = self
-            .bridge
-            .lock()
-            .lifecycle
-            .profiles
-            .idle
-            .ready(&loaded, &shown, now, delay);
+        let shown = shown_engine_profiles(state);
+        let held = cli_held_engine_profiles(state);
+        let mut in_use = shown.clone();
+        in_use.extend(held.iter().cloned());
+        let due = {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.lifecycle.profiles;
+            book.kept_for_cli.retain(|folder| held.contains(folder));
+            for folder in &held {
+                if loaded.contains(folder)
+                    && !shown.contains(folder)
+                    && book.kept_for_cli.insert(folder.clone())
+                {
+                    ardia_telemetry::counts::count("profiles_kept_for_cli");
+                }
+            }
+            book.idle.ready(&loaded, &in_use, now, delay)
+        };
         for folder in due {
             self.unload_idle_profile(&folder, now, false);
         }
@@ -295,7 +322,7 @@ impl AppCoordinator {
     ) -> UnloadOutcome {
         let state = self.store().snapshot();
         let delay = profile_unload_delay(&state.settings);
-        let in_use = shown_engine_profiles(&state).contains(folder);
+        let in_use = profiles_in_use(&state).contains(folder);
         let due = self
             .bridge
             .lock()
@@ -556,6 +583,83 @@ mod tests {
         assert_eq!(field(&counts, "profiles_unloaded"), 1);
         assert_eq!(field(&counts, "unloaded_profiles_reopened"), 1);
         assert!(field(&counts, "unloaded_profile_reload_ms") >= 20);
+        drop(started);
+    }
+
+    #[test]
+    fn a_profile_holding_cli_tabs_stays_loaded_and_is_counted_once() {
+        use ardia_state::actions::Action;
+        let _serial = crate::control_tabs::HOLD_TESTS.lock();
+        let _scope = crate::control_scope::ControlScope::isolated();
+        crate::control_tabs::release_all_holds();
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let work = app
+            .dispatch_quietly(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .and_then(|outcome| outcome.profile)
+            .expect("a profile");
+        app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("memorySaver", true)
+                .set("unloadProfilesAfter", "5m"),
+            from_sync: false,
+        });
+        let tab = world.hidden[0].clone();
+        app.dispatch_quietly(Action::MoveTabsToProfile {
+            tabs: vec![tab.clone()],
+            profile: work.clone(),
+            before: None,
+            background: true,
+        });
+        world.pump();
+        let state = app.store().snapshot();
+        assert_eq!(state.tab(tab.as_str()).map(|t| &t.profile_id), Some(&work));
+        let folder = state.engine_profile(&work);
+        assert!(!shown_engine_profiles(&state).contains(&folder));
+        assert!(app.resolve_profile(&work).is_some(), "work is loaded");
+        crate::control_tabs::hold_tabs_for_tests("agent", vec![tab.clone()]);
+        assert!(cli_held_engine_profiles(&state).contains(&folder));
+        let delay = 5 * 60_000;
+        let kept = || {
+            ardia_telemetry::counts::take(consent.as_ref())
+                .get("profiles_kept_for_cli")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let due = |at: Millis| {
+            app.bridge
+                .lock()
+                .lifecycle
+                .profiles
+                .idle
+                .due(&folder, at, Some(delay))
+        };
+        kept();
+        app.check_idle_profiles(&state, 1_000_000);
+        app.check_idle_profiles(&state, 1_000_000 + delay);
+        assert!(!due(1_000_000 + delay), "a held profile isn't idle");
+        assert!(app.engine_profile(&work).is_some(), "work stays loaded");
+        assert_eq!(
+            app.unload_idle_profile(&folder, 1_000_000 + delay, false),
+            UnloadOutcome::Busy("notDue".into())
+        );
+        assert_eq!(kept(), 1);
+        app.check_idle_profiles(&state, 1_000_000 + 2 * delay);
+        assert_eq!(kept(), 0, "counted once per hold");
+        crate::control_tabs::release_all_holds();
+        app.tend_profiles(&state, 1_000_000 + 3 * delay);
+        assert!(app.bridge.lock().lifecycle.profiles.kept_for_cli.is_empty());
+        assert!(due(1_000_000 + 4 * delay), "idle once the hold ends");
+        crate::control_tabs::hold_tabs_for_tests("agent", vec![tab]);
+        app.check_idle_profiles(&state, 1_000_000 + 4 * delay);
+        assert_eq!(kept(), 1, "a new hold counts again");
+        crate::control_tabs::release_all_holds();
         drop(started);
     }
 

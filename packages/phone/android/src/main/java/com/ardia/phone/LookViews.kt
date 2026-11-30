@@ -261,6 +261,8 @@ internal object LookActivity {
     @Volatile
     var tickNanos = 0L
     @Volatile
+    var deckParks = 0L
+    @Volatile
     var sceneWorkerNanos = 0L
     @Volatile
     var scenesOffMain = 0L
@@ -598,11 +600,54 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
 
     private val noBlobs: Boolean get() = reduceTransparency || budgetDegraded || themed
 
-    internal val isAnimating: Boolean get() = isShown && !lookIsOff && !still && !noBlobs
+    internal val wantsMotion: Boolean get() = isShown && !lookIsOff && !still && !noBlobs
+
+    internal val isAnimating: Boolean get() = wantsMotion && onScreen()
+
+    private fun keepsMoving(): Boolean {
+        if (isAnimating) return true
+        if (wantsMotion) park() else stopMotion()
+        return false
+    }
+
+    private val seenArea = Rect()
+
+    private fun onScreen(): Boolean = isAttachedToWindow && width > 0 && height > 0 && getGlobalVisibleRect(seenArea)
+
+    internal var parkedOffScreen = false
+        private set
+
+    private fun markParked() {
+        if (!parkedOffScreen) LookActivity.deckParks += 1
+        parkedOffScreen = true
+    }
+
+    private fun park() {
+        markParked()
+        stopMotion()
+    }
+
+    private fun parkAfterDraw() {
+        markParked()
+        sceneGeneration += 1
+        sceneInFlight = false
+        keyInFlight = false
+        blendInFlight = false
+        stopMotionAfterDraw()
+    }
+
+    private fun wakeIfSeen() {
+        if (!parkedOffScreen || !isShown || !onScreen()) return
+        parkedOffScreen = false
+        invalidate()
+        judgeTraversal()
+    }
 
     internal fun forgetPaint() {
         sceneGeneration += 1
         sceneInFlight = false
+        keyInFlight = false
+        blendInFlight = false
         sceneBuffers.clear()
         previousScene = null
         keyFrom = null
@@ -655,7 +700,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private var ownDrawPending = false
     private val foreignDraws = ForeignDraws()
     private val counted = ViewTreeObserver.OnPreDrawListener {
-        judgeTraversal()
+        if (parkedOffScreen) wakeIfSeen() else if (layered.isNotEmpty() || isAnimating) judgeTraversal()
         true
     }
 
@@ -748,7 +793,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     }
 
     internal fun advanceBlobs() {
-        if (!isAnimating) return stopMotion()
+        if (!keepsMoving()) return
         val now = SystemClock.uptimeMillis()
         if (LookRules.othersMovedRecently(lastOthersDrew, now)) {
             holdStill(now)
@@ -793,6 +838,10 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private var keyRetired: Bitmap? = null
     private var keyInFlight = false
     private var blendInFlight = false
+
+    internal val blendPending: Boolean get() = blendInFlight
+
+    internal val holdsScene: Boolean get() = scene != null || keyFrom != null || keyTo != null
     private var fadeLook: ProfileLook? = null
     private var fadeDark = false
     private val keyBuffers = ArrayList<Bitmap>(5)
@@ -895,8 +944,9 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
             LookActivity.blendsOffMain += 1
             work.toMain(NamedRunnable("deck blend hand-back") {
                 val applied = SystemClock.elapsedRealtimeNanos()
+                if (generation != sceneGeneration) return@NamedRunnable
                 blendInFlight = false
-                if (made == null || generation != sceneGeneration || !isAnimating) return@NamedRunnable
+                if (!keepsMoving() || made == null) return@NamedRunnable
                 if (blendBuffers.none { it === made }) {
                     blendBuffers.removeAll { it.width != made.width || it.height != made.height }
                     blendBuffers += made
@@ -998,8 +1048,9 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
             LookActivity.sceneWorkerNanos += SystemClock.elapsedRealtimeNanos() - started
             work.toMain(NamedRunnable("deck scene hand-back") {
                 val applied = SystemClock.elapsedRealtimeNanos()
+                if (generation != sceneGeneration) return@NamedRunnable
                 sceneInFlight = false
-                if (made == null || generation != sceneGeneration || !isAnimating) return@NamedRunnable
+                if (!keepsMoving() || made == null) return@NamedRunnable
                 if (sceneBuffers.none { it === made }) {
                     sceneBuffers.removeAll { it.width != sceneWidth || it.height != sceneHeight }
                     sceneBuffers += made
@@ -1088,7 +1139,10 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
         removeCallbacks(tick)
         if (!animated || !isShown) {
             stopMotionAfterDraw()
+        } else if (!onScreen()) {
+            parkAfterDraw()
         } else {
+            parkedOffScreen = false
             when (val delay = if (fades) LookRules.FADE_FRAME_MILLIS else LookRules.nextBlobFrameMillis(LookSwitch.blobFramesPerSecond(context), w, h)) {
                 0L -> postOnAnimation(tick)
                 else -> {
@@ -2665,7 +2719,7 @@ internal object LookMemory {
             layerBytes = layered.sumOf { it.layerWidth.toLong() * it.layerHeight * 4 } + strips.sumOf { it.bytes },
             strips = strips.sumOf { it.count },
             decks = decks.size,
-            animating = decks.count { it.isAnimating && !it.heldStill },
+            animating = decks.count { it.wantsMotion && !it.parkedOffScreen && !it.heldStill },
             recordingNames = sources.filter { it.isRecording }.map { it.sourceId ?: "?" },
             layerNames = layered.map { it.logLabel },
             heldStill = decks.count { it.heldStill },
@@ -2685,7 +2739,7 @@ internal object LookMemory {
     fun trim(): String {
         val hidden = FrostSources.frosts().filter { !it.isShown && it.holdsLayer }
         hidden.forEach { it.forgetLayer() }
-        DeckBackdrops.all().filter { !it.isShown }.forEach { it.forgetPaint() }
+        DeckBackdrops.all().filter { !it.isShown || it.parkedOffScreen }.forEach { it.forgetPaint() }
         LookPaint.forgetCaches()
         return "look trimmed: dropped ${hidden.size} hidden frost layer(s) and the look's paint caches"
     }

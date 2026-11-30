@@ -340,7 +340,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before the push. It takes a check slot, or runs on CI
   when the Mac is busy; `GPUI_CHECKS_CI=1` sends it to CI for a test that fails only from this Mac's load (FSEvents).
   `scripts/agent/guard-git` blocks a Rust push until a passing run covered the same Rust changes (against the merge base
-  with origin/main, so merging main needs no re-run) and the touched crates' tests.
+  with origin/main, so merging main needs no re-run) and the touched crates' tests. The Claude hook runs it through
+  `scripts/agent/guard-launch` (origin/main's copy, so old worktrees get today's rules), and the common git dir's
+  `pre-push` hook runs it for every plain `git push` too.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
   builds (in a build slot, like cargo), and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through

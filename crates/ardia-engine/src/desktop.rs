@@ -11,10 +11,12 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 use crate::BrowserEngine;
-use crate::abi::{
-    self, AcEngineDispatch, AcEngineReply, AcEngineSetEventSink, ServiceRoute, c_string, text_of,
+use crate::abi::{self, AcEngineDispatch, AcEngineSetEventSink, ServiceRoute, c_string, text_of};
+use crate::bridge_event::{
+    DECIMAL_ID_FIELDS, MAC_ONLY_EVENTS, TAB_TOPIC_EVENTS, decode_bridge_value,
 };
 use crate::commands::*;
+use crate::engine_api::host_reply_error;
 use crate::error::{EngineError, EngineResult};
 use crate::events::{EngineEvent, EventBus, PromptKey};
 use crate::loader::EngineLibrary;
@@ -23,29 +25,13 @@ use crate::reply::{Finally, Reply};
 use crate::services::{SecretValue, ServiceArgs, ServiceName};
 use crate::types::*;
 
-pub const ARDIA_ENGINE_API_VERSION: u32 = 1;
+pub use crate::engine_api::{
+    ARDIA_ENGINE_API_VERSION, ArdiaEngineApi, HostCallFn, SetSinkFn, TestGateFn,
+};
+
 pub const API_ENTRY_SYMBOL: &str = "ardia_engine_api";
 
-pub type HostCallFn = unsafe extern "C" fn(
-    verb: *const c_char,
-    args_json: *const c_char,
-    window: u64,
-    reply: AcEngineReply,
-    context: *mut c_void,
-);
-pub type SetSinkFn = AcEngineSetEventSink;
-pub type TestGateFn = unsafe extern "C" fn() -> *const c_char;
 pub type ApiEntry = unsafe extern "C" fn() -> *const ArdiaEngineApi;
-
-#[repr(C)]
-pub struct ArdiaEngineApi {
-    pub version: u32,
-    pub size: u32,
-    pub set_event_sink: Option<SetSinkFn>,
-    pub host_call: Option<HostCallFn>,
-    pub engine_call: Option<AcEngineDispatch>,
-    pub test_gate_refusal: Option<TestGateFn>,
-}
 
 pub type Done = Box<dyn FnOnce(EngineResult<Value>) + Send>;
 
@@ -159,15 +145,8 @@ impl NativeLink {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ApiPrefix {
-    version: u32,
-    size: u32,
-}
-
 pub struct ApiTransport {
-    api: &'static ArdiaEngineApi,
+    api: ArdiaEngineApi,
     backend: EngineBackend,
     link: NativeLink,
     instance: u64,
@@ -216,25 +195,7 @@ fn close_late_open(host_call: HostCallFn, owner: ThreadId, args: &Value, window:
 impl ApiTransport {
     #[allow(clippy::missing_safety_doc)]
     pub unsafe fn new(api: *const ArdiaEngineApi, backend: EngineBackend) -> EngineResult<Self> {
-        if api.is_null() || !api.is_aligned() {
-            return Err(EngineError::NotLoaded(
-                "the engine gave no API table".into(),
-            ));
-        }
-        let prefix = unsafe { api.cast::<ApiPrefix>().read() };
-        if prefix.version != ARDIA_ENGINE_API_VERSION {
-            return Err(EngineError::NotLoaded(format!(
-                "the engine speaks API version {}, this app speaks {ARDIA_ENGINE_API_VERSION}",
-                prefix.version
-            )));
-        }
-        if (prefix.size as usize) < std::mem::size_of::<ArdiaEngineApi>() {
-            return Err(EngineError::NotLoaded(format!(
-                "the engine API table is {} bytes, too small",
-                prefix.size
-            )));
-        }
-        let api: &'static ArdiaEngineApi = unsafe { &*api };
+        let api = unsafe { ArdiaEngineApi::read(api) }?;
         let (Some(set_sink), Some(_), Some(_)) =
             (api.set_event_sink, api.host_call, api.engine_call)
         else {
@@ -293,7 +254,7 @@ impl DesktopTransport for ApiTransport {
         abi::call_owned(
             self.instance,
             verb,
-            done,
+            move |answer| done(answer.map_err(host_reply_error)),
             if_abandoned,
             |reply, context| unsafe {
                 host_call(verb_c.as_ptr(), args_c.as_ptr(), window, reply, context)
@@ -664,6 +625,7 @@ impl DesktopShared {
         match topic {
             "tab" => self.deliver_tab(json),
             "tab.opened" => self.deliver_offer(json),
+            "bridge" => self.deliver_bridge(json),
             "engine" => {
                 let payload: Value = serde_json::from_str(json).unwrap_or(Value::Null);
                 let inner = payload
@@ -677,6 +639,66 @@ impl DesktopShared {
                 }
             }
             _ => self.bus.publish(abi::decode_service_event(topic, json)),
+        }
+    }
+
+    fn deliver_bridge(&self, json: &str) {
+        let Ok(Value::Object(mut event)) = serde_json::from_str::<Value>(json) else {
+            return;
+        };
+        let Some(name) = event.get("event").and_then(Value::as_str) else {
+            return;
+        };
+        if TAB_TOPIC_EVENTS.contains(&name) || MAC_ONLY_EVENTS.contains(&name) {
+            log::debug!("the desktop host sent {name} on the bridge topic, which doesn't carry it");
+            return;
+        }
+        event.remove("tab");
+        event.remove("window");
+        for field in DECIMAL_ID_FIELDS {
+            if let Some(Value::String(text)) = event.get(*field) {
+                let Ok(number) = text.parse::<u64>() else {
+                    return;
+                };
+                event.insert((*field).into(), json!(number));
+            }
+        }
+        {
+            let state = self.state.lock();
+            if let Some(key) = event.remove("key") {
+                let Some(&tab) = key.as_str().and_then(|key| state.keys.get(key)) else {
+                    return;
+                };
+                event.insert("tab".into(), json!(tab.get()));
+            }
+            if let Some(handle) = event.remove("windowHandle") {
+                let native = handle.as_str().and_then(|text| text.parse::<u64>().ok());
+                let Some(window) = native.and_then(|native| {
+                    state
+                        .windows
+                        .iter()
+                        .find(|(_, window)| window.native == native)
+                        .map(|(id, _)| *id)
+                }) else {
+                    return;
+                };
+                event.insert("window".into(), json!(window.get()));
+            }
+            if let Some(profile) = event.remove("profile") {
+                let Some(id) = profile.as_str().and_then(|name| {
+                    state
+                        .profiles
+                        .iter()
+                        .find(|(_, known)| known.as_str() == name)
+                        .map(|(id, _)| *id)
+                }) else {
+                    return;
+                };
+                event.insert("profile".into(), json!(id.get()));
+            }
+        }
+        if let Some(decoded) = decode_bridge_value(&Value::Object(event)) {
+            self.bus.publish(decoded);
         }
     }
 
@@ -1422,14 +1444,14 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             EngineQuery::ChromiumVersion | EngineQuery::KeepAliveState => {
                 self.require_host("describe the engine")?;
                 let info = self.sync("host.info", json!({}), 0)?;
-                let field = if query == EngineQuery::ChromiumVersion {
-                    "chromiumVersion"
+                let fields: &[&str] = if query == EngineQuery::ChromiumVersion {
+                    &["chromiumVersion", "chromium"]
                 } else {
-                    "keepAlive"
+                    &["keepAlive"]
                 };
-                Ok(info
-                    .get(field)
-                    .cloned()
+                Ok(fields
+                    .iter()
+                    .find_map(|field| info.get(*field).cloned())
                     .unwrap_or(Value::String(String::new())))
             }
             _ => Err(EngineError::Unsupported(
@@ -2074,7 +2096,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abi::AcEngineEvent;
+    use crate::abi::{AcEngineEvent, AcEngineReply};
     use futures::executor::block_on;
     use std::ffi::CString;
     use std::sync::LazyLock;
@@ -2775,6 +2797,101 @@ mod tests {
     }
 
     #[test]
+    fn bridge_events_decode_the_mac_names_with_desktop_ids() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let events = engine.subscribe();
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "permissionRequest", "key": key_of(&engine, tab), "request": {} }),
+        );
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "closeCancelled", "windowHandle": (0x5000_u64).to_string() }),
+        );
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "permissionDismissed", "requestId": "r1" }),
+        );
+        let drained = events.drain();
+        assert!(
+            matches!(&drained[0], EngineEvent::PermissionRequested { tab: Some(t), .. } if *t == tab)
+        );
+        assert_eq!(
+            drained[1..],
+            [
+                EngineEvent::WindowCloseCancelled { window },
+                EngineEvent::PermissionDismissed {
+                    request_id: "r1".into()
+                },
+            ]
+        );
+        for dropped in [
+            json!({ "event": "permissionRequest", "key": "t-gone", "request": {} }),
+            json!({ "event": "closeCancelled", "windowHandle": "77" }),
+            json!({ "event": "closeCancelled", "windowHandle": 20480 }),
+            json!({ "event": "title", "key": key_of(&engine, tab), "title": "x" }),
+            json!({ "name": "closeCancelled" }),
+            json!({ "event": "closeCancelled", "window": window.get() }),
+        ] {
+            send(&host, "bridge", dropped.clone());
+            assert!(events.drain().is_empty(), "{dropped} is dropped");
+        }
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "permissionRequest", "tab": tab.get(), "request": {} }),
+        );
+        assert!(
+            matches!(
+                events.drain().as_slice(),
+                [EngineEvent::PermissionRequested { tab: None, .. }]
+            ),
+            "an engine's own numeric tab id never names an app tab"
+        );
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "confirmCloseWithDownloads", "windowHandle": "20480", "count": 1, "request": "4294967296" }),
+        );
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "shownTitle", "key": key_of(&engine, tab), "title": "Shown" }),
+        );
+        let drained = events.drain();
+        assert_eq!(
+            drained[0],
+            EngineEvent::ConfirmCloseWithDownloads {
+                window,
+                count: 1,
+                request: 4_294_967_296
+            }
+        );
+        assert!(matches!(&drained[1], EngineEvent::ShownTitleChanged { tab: t, .. } if *t == tab));
+        let profiles = engine.shared.state.lock().profiles.len();
+        for dropped in [
+            json!({ "event": "windowCreatedByEngine", "windowHandle": "20480", "profile": "" }),
+            json!({ "event": "windowClosed", "windowHandle": "20480" }),
+            json!({ "event": "confirmCloseWithDownloads", "windowHandle": "20480", "request": "x" }),
+            json!({ "event": "extensionInstallPrompt", "profile": "ghost" }),
+        ] {
+            send(&host, "bridge", dropped.clone());
+            assert!(events.drain().is_empty(), "{dropped} is dropped");
+        }
+        assert_eq!(
+            engine.shared.state.lock().profiles.len(),
+            profiles,
+            "an engine event never mints a profile"
+        );
+        send(&host, "bridge", Value::String("not an object".into()));
+        assert!(events.drain().is_empty());
+    }
+
+    #[test]
     fn native_closes_and_offers_reach_the_app() {
         let (engine, host, window, profile) = desktop();
         let opener = open(&engine, window, profile, true);
@@ -3039,6 +3156,7 @@ void ac_engine_call(const char *name, const char *profile, const char *args, voi
             host_call: Some(held_host),
             engine_call: Some(table_engine),
             test_gate_refusal: None,
+            ..ArdiaEngineApi::EMPTY
         }));
         let transport = unsafe { ApiTransport::new(table, EngineBackend::Linux) }.unwrap();
         let engine = DesktopEngine::new(transport).unwrap();
@@ -3148,6 +3266,7 @@ void ac_engine_call(const char *name, const char *profile, const char *args, voi
             host_call,
             engine_call: Some(table_engine),
             test_gate_refusal: None,
+            ..ArdiaEngineApi::EMPTY
         }))
     }
 
@@ -3156,8 +3275,13 @@ void ac_engine_call(const char *name, const char *profile, const char *args, voi
         let _attached = ATTACHING.lock();
         let size = std::mem::size_of::<ArdiaEngineApi>() as u32;
         assert!(
-            unsafe { ApiTransport::new(table(9, size, Some(table_host)), EngineBackend::Windows) }
+            unsafe { ApiTransport::new(table(0, size, Some(table_host)), EngineBackend::Windows) }
                 .is_err()
+        );
+        assert!(
+            unsafe { ApiTransport::new(table(9, size, Some(table_host)), EngineBackend::Windows) }
+                .is_ok(),
+            "a newer engine whose table starts with every field this app reads is accepted"
         );
         assert!(
             unsafe { ApiTransport::new(table(1, 8, Some(table_host)), EngineBackend::Windows) }

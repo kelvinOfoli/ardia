@@ -1,4 +1,3 @@
-mod decode;
 pub mod dialogs;
 pub mod dock_menu;
 mod ffi;
@@ -31,7 +30,7 @@ use crate::reply::{Completion, CompletionStatus, Finally, PendingRequests, Reply
 use crate::services::{SecretValue, ServiceArgs, ServiceName};
 use crate::types::*;
 
-pub use decode::decode_bridge_event;
+pub use crate::bridge_event::decode_bridge_event;
 pub use hosted::{
     HostedWindowHooks, HostedWindowRoutes, SuperCall, hosted_hooks_installed,
     install_hosted_window_hooks, style_browser_window,

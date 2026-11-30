@@ -503,7 +503,6 @@ impl AppCoordinator {
             {
                 log::warn!("{window}'s engine window didn't close: {problem}");
             }
-            self.forget_hidden_page_shelf(engine_window);
             self.forget_hosted(engine_window);
             self.effect(ShellEffect::CloseWindow { window });
         }

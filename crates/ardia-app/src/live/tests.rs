@@ -204,6 +204,55 @@ fn each_source_a_folder_refresh_asks_is_counted_as_a_fetch() {
 }
 
 #[test]
+fn refreshes_asked_while_a_source_fetch_runs_share_it() {
+    let _started = crate::telemetry::test_client::start(true);
+    let dir = tempfile::tempdir().expect("dir");
+    let hub = hub_with(dir.path(), github_stub(), None);
+    hub.connect(LiveSourceId::Github, "tok", None, None)
+        .expect("connected");
+    hub.update(false, |s| {
+        for id in ["lf-a", "lf-b"] {
+            s.create_folder(
+                id.into(),
+                "p",
+                LiveFolderKind::PullRequests,
+                Some(vec![LiveSourceId::Github]),
+                0,
+            );
+        }
+    });
+    let fetches = || {
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        let field = |name: &str| counts.get(name).and_then(Value::as_u64).unwrap_or(0);
+        (
+            field("live_source_fetches"),
+            field("live_source_fetches_shared"),
+        )
+    };
+    let _ = fetches();
+    hub.refresh_folders(vec!["lf-a".into(), "lf-b".into()], false);
+    assert_eq!(fetches(), (1, 1), "folders refreshed together");
+    for folder in ["lf-a", "lf-b"] {
+        assert_eq!(hub.snapshot().items[folder].len(), 1, "{folder}");
+    }
+    hub.refresh_folder("lf-b", true);
+    assert_eq!(fetches(), (1, 0), "a refresh asked after the fetch landed");
+    let asked = hub.fetch_clock.load(Ordering::Acquire);
+    hub.refresh_folder("lf-a", false);
+    hub.refresh_folder_asked("lf-b", false, asked);
+    assert_eq!(fetches(), (1, 1), "a refresh queued while the fetch ran");
+    hub.update(false, |s| {
+        s.update_folder("lf-b", |f| f.filters.authored = !f.filters.authored)
+    });
+    let asked = hub.fetch_clock.load(Ordering::Acquire);
+    hub.refresh_folder("lf-a", false);
+    hub.refresh_folder_asked("lf-b", false, asked);
+    assert_eq!(fetches(), (2, 0), "other filters fetch on their own");
+    hub.forget_shared_fetches();
+    assert!(hub.shared_fetches.lock().is_empty());
+}
+
+#[test]
 fn signed_out_sources_report_an_error_on_first_fetch() {
     let dir = tempfile::tempdir().expect("dir");
     let hub = hub_with(dir.path(), github_stub(), None);

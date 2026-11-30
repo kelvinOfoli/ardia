@@ -134,6 +134,7 @@ class LookModule : Module() {
                 "strips" to counts.strips,
                 "retints" to LookActivity.retints,
                 "restingLayerHolds" to LookActivity.restingLayerHolds,
+                "deckParks" to LookActivity.deckParks,
                 "restingLayered" to LookActivity.restingLayered,
             )
         }

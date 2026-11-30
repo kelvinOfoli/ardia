@@ -254,10 +254,14 @@ fn indicator_plate(c: &Chrome, id: &'static str, incognito: bool) -> gpui::State
         })
 }
 
+pub fn indicator_wanted(c: &Chrome) -> bool {
+    c.window.kind == WindowKind::Incognito || c.state.profile_order.len() >= 2
+}
+
 pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
     let p = *c.p;
     let incognito = c.window.kind == WindowKind::Incognito;
-    let wanted = incognito || c.state.profile_order.len() >= 2;
+    let wanted = indicator_wanted(c);
     let name = if incognito {
         SharedString::new_static("Incognito")
     } else {
@@ -510,16 +514,39 @@ pub fn header(c: &Chrome) -> AnyElement {
     if arc {
         return base.children(header_tools(c)).into_any_element();
     }
-    let room = indicator_room(c.layout.sidebar_width, downloads_here);
+    let profile_shown = !ardia_theme::theme_look::hides("profile");
+    let buttons_room = indicator_room(c.layout.sidebar_width, downloads_here);
+    let fit = crate::sidebar::update_button::fit_for(
+        buttons_room,
+        crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
+        if profile_shown && indicator_wanted(c) {
+            INDICATOR_ICON_WIDTH
+        } else {
+            0.0
+        },
+    );
+    let update = crate::sidebar::update_button::update_button(c, fit);
+    let room = buttons_room - crate::sidebar::update_button::slot(c, fit);
     base.pl(px(INDICATOR_X - sidebar::INSET))
         .pr(px(HEADER_RIGHT - sidebar::INSET))
         .pt(px(lights_y(c) - INDICATOR_HEIGHT / 2.0))
         .flex()
         .items_start()
-        .when(!ardia_theme::theme_look::hides("profile"), |this| {
-            this.child(profile_indicator(c, room))
-        })
+        .when(profile_shown, |this| this.child(profile_indicator(c, room)))
         .child(div().flex_1())
+        .when_some(update, |this, update| {
+            this.child(
+                div()
+                    .flex_none()
+                    .h(px(DOWNLOADS_SIZE))
+                    .flex()
+                    .items_center()
+                    .when(downloads_here, |this| {
+                        this.mr(px(crate::sidebar::update_button::GAP))
+                    })
+                    .child(update),
+            )
+        })
         .when(downloads_here, |this| this.child(downloads_button(c)))
         .into_any_element()
 }

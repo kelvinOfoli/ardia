@@ -149,6 +149,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     let wanted = small && frame == nil ? smallSize ?? Self.smallDefaultSize : nil
     if let wanted { placeSmall(window, id: id, size: wanted, pointer: smallPointer) } else if frame != nil || !window.isVisible { place(window, frame: frame, display: display) }
     let placement = wanted.map { (wanted: $0, placed: window.frame) }
+    if placement != nil { Self.logSmallPlacement(of: window, pointer: smallPointer) }
     relayoutRoot(window)
     managed[id] = entry
     if !small { lastPlaced = window }
@@ -190,6 +191,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
       entry.whenRevealed { [weak window] in if let window { SummonedWindow.checkLanding(window) } }
     }
     observeFrame(window)
+    syncInitialFullScreen(window, entry)
     reportFrame(window)
     if small { fitToLanding(entry, placement: placement) }
     fullScreen.windowShown(id)
@@ -283,6 +285,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if lastKeyBrowser === from { lastKeyBrowser = to }
     observeDelegateNotifications(to)
     observeFrame(to)
+    syncInitialFullScreen(to, entry)
     reportFrame(to)
   }
 
@@ -303,6 +306,19 @@ final class WindowManager: NSObject, NSWindowDelegate {
     guard let visible = screen?.visibleFrame else { return window.center() }
     window.setFrame(ArdiaChromeWindowHost.littleFrame(for: size, minimumSize: window.minSize, visibleFrame: visible), display: false)
     hostFitSizes[id] = window.frame.size
+  }
+  private static func logSmallPlacement(of window: NSWindow, pointer: NSPoint?) {
+    let screens = NSScreen.screens
+    let mouse = pointer ?? NSEvent.mouseLocation
+    let pointed = screens.first { NSMouseInRect(mouse, $0.frame, false) }
+    let placed = window.screen
+    let report = LittlePlacementReport(
+      pointer: pointed.map(reportScreen), placed: placed.map(reportScreen),
+      screenCount: screens.count, matches: pointed != nil && pointed === placed)
+    NSLog("%@", report.line)
+  }
+  private static func reportScreen(_ screen: NSScreen) -> LittlePlacementReport.Screen {
+    LittlePlacementReport.Screen(id: ArdiaDisplayIdentity.identifier(of: screen), scale: Double(screen.backingScaleFactor))
   }
   func moveToSavedDisplay(_ id: String) {
     guard let entry = managed[id], !entry.window.styleMask.contains(.fullScreen),
@@ -483,6 +499,15 @@ final class WindowManager: NSObject, NSWindowDelegate {
           managed[id]?.isFullScreen == true, isMainWindow(window)
     else { return }
     sendFullScreen(window, id: id, on: true)
+  }
+
+  private func syncInitialFullScreen(_ window: NSWindow, _ entry: ManagedWindow) {
+    guard isMainWindow(window), !entry.isFullScreen, ArdiaChromeWindowHost.windowIsFullScreen(window),
+          !FullScreenLifecycle.shared.isUnresolved(window)
+    else { return }
+    entry.isFullScreen = true
+    sendFullScreen(window, id: entry.id, on: true)
+    fullScreen.entered(entry.id)
   }
 
   private func sendFullScreen(_ window: NSWindow, id: String, on: Bool) {

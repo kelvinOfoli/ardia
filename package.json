@@ -21,7 +21,8 @@
   "devDependencies": {
     "tsrs": "7.1.0-beta.tsrs4",
     "turbo": "^2.11.13",
-    "typescript": "~5.9.2"
+    "typescript": "~5.9.2",
+    "yaml": "2.9.1"
   },
   "license": "SEE LICENSE IN NOTICE"
 }

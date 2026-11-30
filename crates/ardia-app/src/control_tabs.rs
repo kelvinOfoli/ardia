@@ -239,6 +239,11 @@ struct HoldsStarted {
     live: usize,
 }
 
+#[cfg(test)]
+pub(crate) fn hold_tabs_for_tests(session: &str, tabs: Vec<TabId>) {
+    hold(session, tabs, 120, None, false).expect("held");
+}
+
 fn hold(
     session: &str,
     tabs: Vec<TabId>,
