@@ -124,6 +124,22 @@ pub trait BrowserEngine {
     ) -> Reply<()>;
 
     fn create_window(&self, frame: Rect) -> EngineResult<EngineWindowId>;
+    fn app_owns_windows(&self) -> bool {
+        false
+    }
+    fn attach_app_window(
+        &self,
+        native: NativeWindowHandle,
+        content: Option<Rect>,
+    ) -> EngineResult<EngineWindowId> {
+        let _ = (native, content);
+        Err(EngineError::Unsupported(
+            "attach app windows: this engine makes its own",
+        ))
+    }
+    fn detach_app_window(&self, window: EngineWindowId) {
+        let _ = window;
+    }
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo>;
     fn native_window_handle(&self, window: EngineWindowId) -> EngineResult<NativeWindow>;
     fn window_host_view(&self, window: EngineWindowId) -> EngineResult<NativeView>;

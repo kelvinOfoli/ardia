@@ -185,6 +185,10 @@ impl AppCoordinator {
             if failures >= WINDOW_ATTEMPTS {
                 continue;
             }
+            if engine.app_owns_windows() {
+                self.request_gpui_window(&window.id, window.kind, None);
+                continue;
+            }
             let fallback = if window.kind == WindowKind::LittleArdia {
                 little_ardia_frame(state.settings.little_ardia_size)
             } else {
@@ -253,6 +257,54 @@ impl AppCoordinator {
             crate::acted_full_screen::join_full_screen_spaces(native.handle());
         }
         self.request_gpui_window(window, kind, host);
+    }
+
+    pub fn attach_app_window(
+        &self,
+        window: &WindowId,
+        native: ardia_engine::NativeWindowHandle,
+        content: Rect,
+    ) {
+        let Some(engine) = self.engine().filter(|engine| engine.app_owns_windows()) else {
+            return;
+        };
+        if self.engine_window(window).is_some() {
+            return;
+        }
+        match engine.attach_app_window(native, Some(content)) {
+            Ok(engine_window) => {
+                self.bridge
+                    .lock()
+                    .windows
+                    .insert(window.clone(), engine_window);
+                self.mark_dirty();
+            }
+            Err(problem) => {
+                log::warn!("{window} couldn't take page content: {problem}");
+                *self
+                    .bridge
+                    .lock()
+                    .window_failures
+                    .entry(window.clone())
+                    .or_default() += 1;
+            }
+        }
+    }
+
+    pub fn detach_app_windows(&self) {
+        let Some(engine) = self.engine().filter(|engine| engine.app_owns_windows()) else {
+            return;
+        };
+        let windows: Vec<EngineWindowId> = self
+            .bridge
+            .lock()
+            .windows
+            .iter()
+            .map(|(_, window)| *window)
+            .collect();
+        for window in windows {
+            engine.detach_app_window(window);
+        }
     }
 
     pub(crate) fn frame_sink(&self) -> crate::window_frames::FrameSink {

@@ -1,0 +1,121 @@
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::sync::Arc;
+
+use ardia_engine::BrowserEngine;
+use futures::channel::mpsc::unbounded;
+
+use crate::boot::{HostedBoot, QUIT_DRAIN, drain_profile_writers_within, hosted_coordinator};
+use crate::cli::{self, CliOutcome, LaunchConfig};
+use crate::coordinator::AppCoordinator;
+use crate::shell::{self, ShellMode};
+
+struct Hosted {
+    coordinator: Arc<AppCoordinator>,
+    app: Option<gpui::ApplicationHandle>,
+    kept: Vec<Box<dyn std::any::Any>>,
+}
+
+thread_local! {
+    static HOSTED: RefCell<Option<Hosted>> = const { RefCell::new(None) };
+}
+
+pub fn launch_config(args: impl IntoIterator<Item = OsString>) -> LaunchConfig {
+    let env = |name: &str| std::env::var(name).ok();
+    let args: Vec<OsString> = args.into_iter().collect();
+    let program = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| OsString::from("ardia"));
+    match cli::parse(args, &env) {
+        CliOutcome::Run(config) => *config,
+        CliOutcome::Exit { message, .. } => {
+            log::warn!(
+                "the engine's command line isn't one the app reads, so only the environment counts: {}",
+                message.lines().next().unwrap_or_default()
+            );
+            match cli::parse([program], &env) {
+                CliOutcome::Run(config) => *config,
+                CliOutcome::Exit { message, .. } => {
+                    unreachable!("a bare program name always parses: {message}")
+                }
+            }
+        }
+    }
+}
+
+pub fn is_running() -> bool {
+    HOSTED.with(|slot| slot.try_borrow().map(|slot| slot.is_some()).unwrap_or(true))
+}
+
+pub fn start(
+    engine: Arc<dyn BrowserEngine>,
+    app: gpui::Application,
+    config: LaunchConfig,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(!is_running(), "the app already runs on this thread");
+    crate::telemetry_events::mark_main();
+    if !engine.is_started() {
+        engine.run_with_args(&config.launch_options().to_args())?;
+    }
+    crate::telemetry_events::mark_engine_started();
+    let HostedBoot {
+        coordinator,
+        once_owned,
+    } = hosted_coordinator(&config, engine, false, Vec::new())?;
+    let (sender, wakes) = unbounded();
+    coordinator.set_waker(move || {
+        let _ = sender.unbounded_send(());
+    });
+    let kept = once_owned();
+    let installing = coordinator.clone();
+    let app = app.run_embedded(move |cx| shell::install(cx, installing, wakes, ShellMode::Hosted));
+    HOSTED.with_borrow_mut(|slot| {
+        *slot = Some(Hosted {
+            coordinator,
+            app: Some(app),
+            kept,
+        })
+    });
+    Ok(())
+}
+
+pub fn request_quit() {
+    let engine = HOSTED.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|slot| slot.as_ref().and_then(|hosted| hosted.coordinator.engine()))
+    });
+    match engine {
+        Some(engine) => {
+            if let Err(problem) = engine.quit() {
+                log::warn!("the engine didn't take the quit: {problem}");
+            }
+        }
+        None => log::debug!("a quit came before the app started or after it stopped"),
+    }
+}
+
+pub fn stop() -> bool {
+    let Some(mut hosted) = HOSTED.with_borrow_mut(Option::take) else {
+        return true;
+    };
+    hosted.coordinator.begin_shutdown();
+    let drained = drain_profile_writers_within(&hosted.coordinator, QUIT_DRAIN);
+    if !drained {
+        log::warn!("the profile writers weren't drained before the engine stopped");
+    }
+    hosted.coordinator.detach_app_windows();
+    if let Some(app) = hosted.app.take() {
+        app.update(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+        drop(app);
+    }
+    hosted.kept.clear();
+    crate::profiling::stop();
+    log::info!("the engine is stopping: the app has let go of its windows and writers");
+    drained
+}

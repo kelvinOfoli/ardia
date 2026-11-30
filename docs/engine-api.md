@@ -40,9 +40,31 @@ browser shuts down.
 | `ArdiaAppPreTranslateMessage` | `int32_t (const void *message)` | Windows only. Called with an `MSG *` before Chromium dispatches it; nonzero means the app consumed it. |
 | `ArdiaAppStop` | `void (void)` | Once, on the UI thread, only after a start that returned 0. See [Shutdown](#shutdown). |
 
-`crates/ardia-engine/src/engine_api.rs` has the matching `extern "C"` types (`ArdiaAppStartFn` and friends). When
-`boot.rs` exports these (after #5074), it pins each one with `const _: ArdiaAppStartFn = ArdiaAppStart;` so the
-signatures can't drift from the header.
+`crates/ardia-engine/src/engine_api.rs` has the matching `extern "C"` types (`ArdiaAppStartFn` and friends). The
+exports live in `crates/ardia-app-host` (#5494), a cdylib over `ardia-app`, which pins each one with
+`const _: ArdiaAppStartFn = ArdiaAppStart;` so the signatures can't drift from the header. Cargo names the library
+`ardia_app_host` (`ardia_app_host.dll`, `libardia_app_host.so`); packaging installs it as `ArdiaApp.dll` or
+`libardia_app.so`.
+
+### What the app does in `ArdiaAppStart` and `ArdiaAppStop`
+
+- **Start** reads the table, builds `DesktopEngine` over it and starts GPUI attached to the engine's loop:
+  `gpui_platform::attached_windows_application` on Windows, `attached_linux_application` on Linux with a host loop made
+  of `postTask`, `watchFd` and `unwatchFd` (a Linux engine without them is refused, as is one drawing on Wayland or on
+  another X display). It then boots the coordinator the way the Mac's hosted path does (`boot::hosted_coordinator`,
+  `ShellMode::Hosted`, `run_embedded`) and returns. A start that fails undoes what it set up before it returns.
+- **Windows come from the app.** `create_window` stays unsupported on desktop: the coordinator opens a GPUI window
+  first, then `attachWindow`s its `HWND` or XID (`BrowserEngine::attach_app_window`), and that handle is the
+  `windowHandle` of every later call. Closing a window `detachWindow`s it before the GPUI window goes. Until the web
+  slot reports where the page goes, a tab shown without a frame of its own fills the window's content area.
+- **Stop** drains the profile writers (the same 10 s budget as a Mac quit), detaches every window, closes the GPUI
+  windows and drops the app, then removes the event sink, cancels every host and service reply still waiting, and
+  unwatches its fds and drops its queued tasks, so nothing calls the table after it returns. The quit flow itself
+  (`terminateRequested`, `askBeforeTerminating`, `answerTerminate`) is #5463's.
+- `crates/ardia-app-host/tests/fake_engine.rs` loads the built library, hands it a fake table, pumps a loop (Xvfb on
+  Linux, a Win32 message loop with `ArdiaAppPreTranslateMessage` on Windows) and checks a window attaches, a `bridge`
+  `openUrls` event opens a tab with `tab.create` and `tab.show` in that window, and stop leaves no calls behind
+  (`scripts/gpui-checks.sh apphost`, the GPUI workflow's attached jobs).
 
 ## The table
 
@@ -505,9 +527,14 @@ answer, or no handler, means the engine's default (the Mac's `-1`/`null`). The a
 - `bridge_event.rs`: the Mac decoder moved out of `macos/` unchanged, with `decode_bridge_value`,
   `TAB_TOPIC_EVENTS`, `MAC_ONLY_EVENTS` and `DECIMAL_ID_FIELDS` added.
 
-Not yet: the `op` verbs in `DesktopEngine` (they follow the engine work), the app exports in `boot.rs` (after #5074),
-and removing `loader.rs`'s `ardia_engine_api` lookup, which looks for an engine table no engine exports. With the app
-loaded by the engine, the app never looks for the engine; `boot.rs` drops `standalone_engine` for the app-entry path.
+With #5494: `DesktopEngine` sends the `op` verbs for the methods in [Coverage](#coverage) (in
+`crates/ardia-engine/src/desktop_ops.rs`; ids go out as keys, handles and profile names and come back the same way),
+keeping `tab.call` and `host.info` where v1 engines answer them and falling back to the old answer where an
+`unsupported` reply means a v1 engine (`ask_before_leaving`, `profile_info`, the prompts, `sleep_if_unused`). The
+quit-flow commands (`askBeforeTerminating`, `answerTerminate`, `resolveCloseWithDownloads`) stay with #5463. The
+app exports moved into `crates/ardia-app-host`, and `loader.rs` no longer looks for `ardiacore.dll` or
+`libardiacore.so` exporting `ardia_engine_api`: the engine loads the app, and the `ardia` binary on Linux and Windows
+runs only on the mock engine, in a scratch folder.
 
 ## Open questions
 

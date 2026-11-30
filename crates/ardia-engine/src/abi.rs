@@ -113,6 +113,10 @@ pub(crate) fn abandon_host_calls(owner: u64) -> usize {
     HOST_REPLIES.abandon(owner)
 }
 
+pub fn cancel_host_replies() -> usize {
+    HOST_REPLIES.cancel_all()
+}
+
 pub(crate) unsafe extern "C" fn ignore_reply(_: *mut c_void, _: *const c_char) {}
 
 #[cfg(test)]

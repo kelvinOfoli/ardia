@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The GPUI crates checks, exactly as .github/workflows/gpui.yml runs them. Run it before pushing port changes.
 #
-#   scripts/gpui-checks.sh [options] [fmt|check|clippy|test|schema|bundle|attached]...   the steps (default: fmt clippy test schema bundle)
+#   scripts/gpui-checks.sh [options] [fmt|check|clippy|test|schema|bundle|attached|apphost]...   the steps (default: fmt clippy test schema bundle)
 #
 #   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed)
 #   --crates a,b     test only these crates (`all` for every crate, `none` for none)
@@ -18,6 +18,7 @@
 # Linux and Windows run check, clippy and test; fmt, schema and bundle run on macOS. On Windows the test groups
 # run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
 # attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
+# apphost loads the ArdiaApp library (crates/ardia-app-host) into a fake engine and drives it (Linux under xvfb-run, Windows).
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
 # A run whose steps include fmt and clippy and all pass records, in $(git rev-parse --git-dir)/gpui-checks-ok, the Rust
@@ -29,7 +30,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 . "$repo/scripts/lib/current-copy.sh"
 refuse_old_copy "$0"
 cd "$repo"
-all_crates=(ardia-app ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile)
+all_crates=(ardia-app ardia-app-host ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile)
 rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml)
 
 package_flags() {
@@ -263,7 +264,14 @@ PY
         *) echo "gpui-checks: no attached harness for $(uname -s)" >&2; exit 64 ;;
       esac
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, check, clippy, test, schema, bundle, attached)" >&2; exit 64 ;;
+    apphost)
+      case "$(uname -s)" in
+        Linux) GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked -p ardia-app-host --test fake_engine ;;
+        MINGW* | MSYS* | CYGWIN*) cargo test --locked -p ardia-app-host --test fake_engine ;;
+        *) echo "gpui-checks: the app library runs inside the Linux and Windows engines; apphost runs there" >&2 ;;
+      esac
+      ;;
+    *) echo "gpui-checks: no step '$step' (fmt, check, clippy, test, schema, bundle, attached, apphost)" >&2; exit 64 ;;
   esac
 done
 

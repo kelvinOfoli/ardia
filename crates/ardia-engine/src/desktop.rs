@@ -19,7 +19,6 @@ use crate::commands::*;
 use crate::engine_api::host_reply_error;
 use crate::error::{EngineError, EngineResult};
 use crate::events::{EngineEvent, EventBus, PromptKey};
-use crate::loader::EngineLibrary;
 use crate::policy::{DefaultPolicy, HostPolicy};
 use crate::reply::{Finally, Reply};
 use crate::services::{SecretValue, ServiceArgs, ServiceName};
@@ -28,21 +27,17 @@ use crate::types::*;
 pub use crate::engine_api::{
     ARDIA_ENGINE_API_VERSION, ArdiaEngineApi, HostCallFn, SetSinkFn, TestGateFn,
 };
+use crate::engine_api::{
+    ARDIA_ENGINE_ERROR_BAD_ARGUMENT, ARDIA_ENGINE_ERROR_STOPPING, ARDIA_ENGINE_ERROR_UNSUPPORTED,
+    ARDIA_ENGINE_ERROR_WRONG_THREAD, ARDIA_ENGINE_OK, ARDIA_ENGINE_SURFACE_WIN32,
+    ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface,
+};
 
-pub const API_ENTRY_SYMBOL: &str = "ardia_engine_api";
-
-pub type ApiEntry = unsafe extern "C" fn() -> *const ArdiaEngineApi;
+#[path = "desktop_ops.rs"]
+mod ops;
 
 pub type Done = Box<dyn FnOnce(EngineResult<Value>) + Send>;
 
-pub fn standalone_api_entry(library: &EngineLibrary) -> EngineResult<ApiEntry> {
-    library.api_entry().ok_or_else(|| {
-        EngineError::NotLoaded(format!(
-            "{} has no {API_ENTRY_SYMBOL}; its service-only calls need Chromium's own UI thread, so a standalone app can't drive it",
-            library.path().display()
-        ))
-    })
-}
 pub type Sink = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 pub trait DesktopTransport: Send + Sync + 'static {
@@ -59,6 +54,28 @@ pub trait DesktopTransport: Send + Sync + 'static {
     fn install_sink(&self, sink: Sink) -> EngineResult<()>;
     fn remove_sink(&self) {}
     fn abandon_host_calls(&self);
+    fn attach_surface(&self, _window_handle: u64) -> EngineResult<()> {
+        Ok(())
+    }
+    fn detach_surface(&self, _window_handle: u64) {}
+    fn speaks_v2(&self) -> bool {
+        false
+    }
+}
+
+pub fn surface_status(status: i32) -> EngineResult<()> {
+    match status {
+        ARDIA_ENGINE_OK => Ok(()),
+        ARDIA_ENGINE_ERROR_UNSUPPORTED => Err(EngineError::Unsupported("attach this window")),
+        ARDIA_ENGINE_ERROR_BAD_ARGUMENT => Err(EngineError::bad_argument(
+            "the engine refused that window surface",
+        )),
+        ARDIA_ENGINE_ERROR_WRONG_THREAD => Err(EngineError::WrongThread),
+        ARDIA_ENGINE_ERROR_STOPPING => Err(EngineError::NotStarted),
+        other => Err(EngineError::failed(format!(
+            "attaching the window failed with status {other}"
+        ))),
+    }
 }
 
 static ATTACHMENT: Mutex<Option<(u64, Sink)>> = Mutex::new(None);
@@ -310,6 +327,34 @@ impl DesktopTransport for ApiTransport {
     fn abandon_host_calls(&self) {
         abi::abandon_host_calls(self.instance);
     }
+
+    fn speaks_v2(&self) -> bool {
+        self.api.speaks_v2()
+    }
+
+    fn attach_surface(&self, window_handle: u64) -> EngineResult<()> {
+        self.link.check()?;
+        let Some(attach) = self.api.attach_window else {
+            return Ok(());
+        };
+        let kind = match self.backend {
+            EngineBackend::Linux => ARDIA_ENGINE_SURFACE_X11,
+            _ => ARDIA_ENGINE_SURFACE_WIN32,
+        };
+        let surface = ArdiaEngineWindowSurface::new(kind, window_handle);
+        let status = catch_unwind(AssertUnwindSafe(|| unsafe { attach(&surface) }))
+            .map_err(|_| EngineError::failed("the engine failed while attaching the window"))?;
+        surface_status(status)
+    }
+
+    fn detach_surface(&self, window_handle: u64) {
+        if self.link.check().is_err() {
+            return;
+        }
+        if let Some(detach) = self.api.detach_window {
+            let _ = catch_unwind(AssertUnwindSafe(|| unsafe { detach(window_handle) }));
+        }
+    }
 }
 
 pub struct ServiceTransport {
@@ -422,6 +467,8 @@ struct DesktopWindow {
     tabs: Vec<EngineTabId>,
     shown: Option<EngineTabId>,
     shows: u64,
+    content: Option<Rect>,
+    attached: bool,
 }
 
 #[derive(Default)]
@@ -1140,6 +1187,24 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.shared.deliver(topic, json);
     }
 
+    pub fn stop(&self) {
+        if self.on_owner().is_err() {
+            return;
+        }
+        self.transport.remove_sink();
+        {
+            let mut state = self.shared.state.lock();
+            state.keys.clear();
+            state.tabs.clear();
+            for window in state.windows.values_mut() {
+                window.tabs.clear();
+                window.shown = None;
+            }
+        }
+        self.transport.abandon_host_calls();
+        self.shared.bus.close();
+    }
+
     pub fn attach_window(&self, native: NativeWindowHandle) -> EngineResult<EngineWindowId> {
         self.on_owner()?;
         if native.is_null() {
@@ -1159,6 +1224,8 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 tabs: Vec::new(),
                 shown: None,
                 shows: 0,
+                content: None,
+                attached: false,
             },
         );
         Ok(id)
@@ -1348,6 +1415,13 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 }
 
+fn unsupported_or<R>(answer: EngineResult<R>, fallback: R) -> EngineResult<R> {
+    match answer {
+        Err(EngineError::Unsupported(_)) => Ok(fallback),
+        other => other,
+    }
+}
+
 fn quietly(verb: &str) -> impl FnOnce(EngineResult<Value>) + Send + 'static {
     let verb = verb.to_owned();
     move |result| {
@@ -1454,23 +1528,36 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                     .find_map(|field| info.get(*field).cloned())
                     .unwrap_or(Value::String(String::new())))
             }
-            _ => Err(EngineError::Unsupported(
-                "answer that query on this platform",
-            )),
+            query => self.query_op(query),
         }
     }
 
-    fn set_page_script(&self, _script: Option<&str>) -> EngineResult<()> {
-        Err(EngineError::Unsupported(
-            "swap the page script: the desktop host injects its own",
-        ))
+    fn set_page_script(&self, script: Option<&str>) -> EngineResult<()> {
+        self.set_page_script_op(script)
     }
 
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {
         command.validate()?;
-        Err(EngineError::Unsupported(
-            "resolve engine prompts outside the desktop host",
-        ))
+        match command {
+            GlobalCommand::AskBeforeTerminating
+            | GlobalCommand::AnswerTerminate { .. }
+            | GlobalCommand::ResolveCloseWithDownloads { .. } => Err(EngineError::Unsupported(
+                "resolve engine prompts outside the desktop host",
+            )),
+            command => self.global_op(command),
+        }
+    }
+
+    fn begin_tracing(&self) -> Reply<bool> {
+        self.begin_tracing_op()
+    }
+
+    fn end_tracing(&self, keep: bool) -> Reply<Option<String>> {
+        self.end_tracing_op(keep)
+    }
+
+    fn hold_tabs_for_cli(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept> {
+        self.hold_tabs_for_cli_op(holds)
     }
 
     fn default_profile(&self) -> EngineResult<EngineProfileId> {
@@ -1489,26 +1576,16 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         Reply::ok(state.profile_named(directory_name))
     }
 
-    fn off_the_record_profile(&self, _profile: EngineProfileId) -> Reply<EngineProfileId> {
-        Reply::err(EngineError::Unsupported(
-            "open private profiles from the app on this platform",
-        ))
+    fn off_the_record_profile(&self, profile: EngineProfileId) -> Reply<EngineProfileId> {
+        self.off_the_record_op(profile)
     }
 
-    fn delete_profile(&self, _profile: EngineProfileId) -> Reply<bool> {
-        Reply::err(EngineError::Unsupported(
-            "delete profiles from the app on this platform",
-        ))
+    fn delete_profile(&self, profile: EngineProfileId) -> Reply<bool> {
+        self.delete_profile_op(profile)
     }
 
     fn profile_info(&self, profile: EngineProfileId) -> EngineResult<ProfileInfo> {
-        let state = self.shared.state.lock();
-        let name = state.profile(profile)?.to_owned();
-        Ok(ProfileInfo {
-            path: name.clone(),
-            name,
-            ..ProfileInfo::default()
-        })
+        self.profile_info_op(profile)
     }
 
     fn profile_command(
@@ -1522,54 +1599,46 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 self.require_host("release profiles")?;
                 self.fire("profile.release", json!({ "profile": name }), 0)
             }
-            _ => Err(EngineError::Unsupported(
-                "change that profile setting on this platform",
-            )),
+            command => self.profile_command_op(profile, command),
         }
     }
 
     fn load_component_extension(
         &self,
-        _profile: EngineProfileId,
-        _path: &str,
+        profile: EngineProfileId,
+        path: &str,
     ) -> EngineResult<Option<String>> {
-        Err(EngineError::Unsupported(
-            "load component extensions on this platform",
-        ))
+        self.load_component_extension_op(profile, path)
     }
 
     fn sleep_idle_profile(
         &self,
-        _profile: EngineProfileId,
-        _hosted_tabs: &[EngineTabId],
+        profile: EngineProfileId,
+        hosted_tabs: &[EngineTabId],
     ) -> EngineResult<Option<String>> {
-        Err(EngineError::Unsupported(
-            "put profiles to sleep on this platform",
-        ))
+        self.sleep_idle_profile_op(profile, hosted_tabs)
     }
 
-    fn unload_idle_profile(&self, _profile: EngineProfileId) -> EngineResult<String> {
-        Err(EngineError::Unsupported("unload profiles on this platform"))
+    fn unload_idle_profile(&self, profile: EngineProfileId) -> EngineResult<String> {
+        self.unload_idle_profile_op(profile)
     }
 
     fn fetch_icon(
         &self,
-        _profile: EngineProfileId,
-        _url: &str,
-        _max_bytes: usize,
+        profile: EngineProfileId,
+        url: &str,
+        max_bytes: usize,
     ) -> Reply<Option<Vec<u8>>> {
-        Reply::err(EngineError::Unsupported("fetch icons on this platform"))
+        self.fetch_icon_op(profile, url, max_bytes)
     }
 
     fn clear_browsing_data(
         &self,
-        _profile: EngineProfileId,
-        _kinds: &[BrowsingDataKind],
-        _since_ms: Option<f64>,
+        profile: EngineProfileId,
+        kinds: &[BrowsingDataKind],
+        since_ms: Option<f64>,
     ) -> Reply<()> {
-        Reply::err(EngineError::Unsupported(
-            "clear browsing data through the host on this platform",
-        ))
+        self.clear_browsing_data_op(profile, kinds, since_ms)
     }
 
     fn create_window(&self, _frame: Rect) -> EngineResult<EngineWindowId> {
@@ -1622,12 +1691,15 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 self.require_host("show tabs")?;
                 let (key, native, frame, request) = {
                     let mut state = self.shared.state.lock();
-                    let native = state.window(window)?.native;
+                    let (native, content) = {
+                        let entry = state.window(window)?;
+                        (entry.native, entry.content)
+                    };
                     let entry = state.live_tab(tab)?;
                     if entry.window != Some(window) {
                         return Err(EngineError::UnknownTab(tab));
                     }
-                    let frame = entry.frame.ok_or_else(|| {
+                    let frame = entry.frame.or(content).ok_or_else(|| {
                         EngineError::bad_argument("show the tab with a frame before activating it")
                     })?;
                     let key = entry.key.clone();
@@ -1661,6 +1733,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 for tab in tabs.into_iter().chain(opening) {
                     self.tab_command(tab, TabCommand::Close)?;
                 }
+                self.detach_app_window(window);
                 self.shared.state.lock().windows.remove(&window);
                 self.shared
                     .bus
@@ -1670,12 +1743,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             WindowCommand::PrepareProfile { profile } => {
                 self.shared.state.lock().profile(profile).map(|_| ())
             }
-            WindowCommand::ShowInactive
+            command @ (WindowCommand::ShowInactive
             | WindowCommand::SetActedFullScreen { .. }
             | WindowCommand::SetInternal { .. }
-            | WindowCommand::SetAutomation { .. } => Err(EngineError::Unsupported(
-                "change engine window state: the app owns its windows here",
-            )),
+            | WindowCommand::SetAutomation { .. }) => self.window_op_command(window, command),
         }
     }
 
@@ -1695,38 +1766,32 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn open_extension_view(
         &self,
-        _: EngineWindowId,
-        _: &str,
-        _: EngineProfileId,
-        _: ExtensionViewKind,
+        window: EngineWindowId,
+        url: &str,
+        profile: EngineProfileId,
+        kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>> {
-        Err(EngineError::Unsupported(
-            "open extension views on this platform",
-        ))
+        self.open_extension_view_op(window, url, profile, kind)
     }
 
     fn restore_tab(
         &self,
-        _: EngineWindowId,
-        _: Option<&str>,
-        _: EngineProfileId,
-        _: bool,
+        window: EngineWindowId,
+        state: Option<&str>,
+        profile: EngineProfileId,
+        foreground: bool,
     ) -> EngineResult<Option<EngineTabId>> {
-        Err(EngineError::Unsupported(
-            "restore tabs through the host on this platform",
-        ))
+        self.restore_tab_op(window, state, profile, foreground)
     }
 
     fn duplicate_tab(
         &self,
-        _: EngineWindowId,
-        _: EngineTabId,
-        _: EngineProfileId,
-        _: bool,
+        window: EngineWindowId,
+        source: EngineTabId,
+        profile: EngineProfileId,
+        foreground: bool,
     ) -> EngineResult<Option<EngineTabId>> {
-        Err(EngineError::Unsupported(
-            "duplicate tabs through the host on this platform",
-        ))
+        self.duplicate_tab_op(window, source, profile, foreground)
     }
 
     fn adopt_tab(&self, window: EngineWindowId, tab: EngineTabId) -> EngineResult<Adoption> {
@@ -1808,21 +1873,21 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             .collect())
     }
 
-    fn chrome_window_id(&self, _: EngineWindowId, _: EngineProfileId) -> EngineResult<i32> {
-        Err(EngineError::Unsupported(
-            "report Chrome window ids on this platform",
-        ))
+    fn chrome_window_id(
+        &self,
+        window: EngineWindowId,
+        profile: EngineProfileId,
+    ) -> EngineResult<i32> {
+        self.chrome_window_id_op(window, profile)
     }
 
     fn execute_chrome_command(
         &self,
-        _: EngineWindowId,
-        _: i32,
-        _: EngineProfileId,
+        window: EngineWindowId,
+        command: i32,
+        profile: EngineProfileId,
     ) -> EngineResult<bool> {
-        Err(EngineError::Unsupported(
-            "run Chrome commands on this platform",
-        ))
+        self.execute_chrome_command_op(window, command, profile)
     }
 
     fn tab_info(&self, tab: EngineTabId) -> EngineResult<TabInfo> {
@@ -1831,14 +1896,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn native_view_handle(&self, tab: EngineTabId) -> EngineResult<NativeView> {
         self.shared.state.lock().tab(tab)?;
-        Err(EngineError::Unsupported(
-            "hand out page views: place pages with show_tab",
-        ))
+        self.native_view_op(tab, 0)?
+            .ok_or_else(|| EngineError::failed("the tab has no page view yet"))
     }
 
     fn devtools_view_handle(&self, tab: EngineTabId) -> EngineResult<Option<NativeView>> {
         self.shared.state.lock().tab(tab)?;
-        Ok(None)
+        unsupported_or(self.native_view_op(tab, 1), None)
     }
 
     fn navigation_entries(&self, tab: EngineTabId) -> EngineResult<Vec<NavigationEntry>> {
@@ -1865,13 +1929,11 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn password_prompt(&self, tab: EngineTabId) -> EngineResult<Option<PasswordPrompt>> {
-        self.shared.state.lock().tab(tab)?;
-        Ok(None)
+        self.prompt_op(tab, "passwordPrompt")
     }
 
     fn autofill_prompt(&self, tab: EngineTabId) -> EngineResult<Option<AutofillPrompt>> {
-        self.shared.state.lock().tab(tab)?;
-        Ok(None)
+        self.prompt_op(tab, "autofillPrompt")
     }
 
     fn tab_command(&self, tab: EngineTabId, command: TabCommand) -> EngineResult<()> {
@@ -1930,13 +1992,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 }
                 Ok(())
             }
-            other => {
-                let (method, args) = tab_method(&other).ok_or(EngineError::Unsupported(
-                    "run that tab command on this platform",
-                ))?;
-                let (args, native) = self.tab_call(tab, method, args)?;
-                self.fire("tab.call", args, native)
-            }
+            other => match tab_method(&other) {
+                Some((method, args)) => {
+                    let (args, native) = self.tab_call(tab, method, args)?;
+                    self.fire("tab.call", args, native)
+                }
+                None => self.tab_op_command(tab, other),
+            },
         }
     }
 
@@ -1945,11 +2007,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         let unload = match action {
             TabAction::Discard => false,
             TabAction::UnloadKeepingHistory => true,
-            _ => {
-                return Err(EngineError::Unsupported(
-                    "run that tab action on this platform",
-                ));
-            }
+            action => return self.tab_action_op(tab, action),
         };
         let (args, native) = self.tab_call(tab, "discard", json!({ "unload": unload }))?;
         let answer = self.sync("tab.call", args, native)?;
@@ -1976,26 +2034,79 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             .collect())
     }
 
-    fn execute_extension_action(&self, _: EngineTabId, _: &str) -> EngineResult<String> {
-        Err(EngineError::Unsupported(
-            "run extension actions on this platform",
-        ))
+    fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
+        self.sleep_if_unused_op(tab, seconds)
+    }
+
+    fn wake_if_sleeping(&self, tab: EngineTabId) -> EngineResult<bool> {
+        unsupported_or(
+            self.tab_query(tab, json!({ "op": "wakeIfSleeping" })),
+            false,
+        )
+    }
+
+    fn execute_extension_action(
+        &self,
+        tab: EngineTabId,
+        extension_id: &str,
+    ) -> EngineResult<String> {
+        self.tab_query(
+            tab,
+            json!({ "op": "executeExtensionAction", "extensionId": extension_id }),
+        )
     }
 
     fn extension_action_states(
         &self,
-        _: EngineTabId,
-        _: &[String],
+        tab: EngineTabId,
+        extension_ids: &[String],
     ) -> EngineResult<ExtensionActionStates> {
-        Err(EngineError::Unsupported(
-            "read extension actions on this platform",
-        ))
+        self.tab_query(tab, json!({ "op": "actionStates", "ids": extension_ids }))
     }
 
-    fn side_panel_url(&self, _: EngineTabId, _: &str) -> EngineResult<Option<String>> {
-        Err(EngineError::Unsupported(
-            "read side panels on this platform",
-        ))
+    fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>> {
+        self.tab_query(
+            tab,
+            json!({ "op": "sidePanelUrl", "extensionId": extension_id }),
+        )
+    }
+
+    fn resolve_password_prompt(
+        &self,
+        tab: EngineTabId,
+        action: PasswordPromptAction,
+        username: Option<&str>,
+        password: Option<&str>,
+    ) -> EngineResult<()> {
+        self.resolve_password_op(tab, action, username, password)
+    }
+
+    fn cover_page(&self, tab: EngineTabId, keep_shape: bool) -> Reply<Option<u64>> {
+        self.cover_page_op(tab, keep_shape)
+    }
+
+    fn uncover_page(&self, tab: EngineTabId, cover: u64, fade: bool) -> EngineResult<()> {
+        self.uncover_page_op(tab, cover, fade)
+    }
+
+    fn devtools_layout(&self, tab: EngineTabId, size: Size) -> EngineResult<DevToolsLayout> {
+        self.devtools_layout_op(tab, size)
+    }
+
+    fn app_owns_windows(&self) -> bool {
+        self.transport.has_host_calls()
+    }
+
+    fn attach_app_window(
+        &self,
+        native: NativeWindowHandle,
+        content: Option<Rect>,
+    ) -> EngineResult<EngineWindowId> {
+        self.attach_app_window_now(native, content)
+    }
+
+    fn detach_app_window(&self, window: EngineWindowId) {
+        self.detach_app_window_now(window)
     }
 
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {
@@ -2030,29 +2141,21 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
-        match self.shared.state.lock().tab(tab) {
-            Ok(_) => Reply::ok(true),
-            Err(error) => Reply::err(error),
-        }
+        self.ask_before_leaving_op(tab)
     }
 
-    fn enter_pip(&self, _: EngineTabId, _: f64) -> Reply<PipEntry> {
-        Reply::err(EngineError::Unsupported(
-            "open picture in picture on this platform",
-        ))
+    fn enter_pip(&self, tab: EngineTabId, click_time: f64) -> Reply<PipEntry> {
+        self.enter_pip_op(tab, click_time)
     }
 
     fn devtools_call(
         &self,
         tab: EngineTabId,
-        _method: &str,
-        _params: Option<Value>,
-        _timeout: Duration,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
     ) -> Reply<Value> {
-        match self.shared.state.lock().tab(tab) {
-            Ok(_) => Reply::err(EngineError::Unsupported("call DevTools on this platform")),
-            Err(error) => Reply::err(error),
-        }
+        self.devtools_call_op(tab, method, params, timeout)
     }
 
     fn call_service(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Value> {
@@ -3104,48 +3207,6 @@ mod tests {
         }
         let answer = CString::new("{\"ok\":true}").unwrap();
         unsafe { reply(context, answer.as_ptr()) };
-    }
-
-    #[cfg(unix)]
-    const LEGACY_ENGINE: &str = r#"
-#include <stdlib.h>
-void ac_engine_set_event_sink(void *sink, void *context) { abort(); }
-void ac_engine_call(const char *name, const char *profile, const char *args, void *reply, void *context) { abort(); }
-"#;
-
-    #[cfg(unix)]
-    fn legacy_only_library() -> &'static EngineLibrary {
-        let dir = std::env::temp_dir().join(format!("ardia-legacy-engine-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("legacy.c");
-        let library = dir.join(if cfg!(target_os = "macos") {
-            "liblegacy.dylib"
-        } else {
-            "liblegacy.so"
-        });
-        std::fs::write(&source, LEGACY_ENGINE).unwrap();
-        let built = std::process::Command::new("cc")
-            .args(["-shared", "-fPIC", "-o"])
-            .arg(&library)
-            .arg(&source)
-            .status()
-            .expect("a C compiler builds the stand-in engine");
-        assert!(built.success());
-        unsafe { EngineLibrary::open(&library) }.unwrap()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_services_only_engine_is_refused_before_its_sink_is_touched() {
-        let library = legacy_only_library();
-        assert!(library.dispatcher().is_some() && library.set_event_sink().is_some());
-        match standalone_api_entry(library) {
-            Err(EngineError::NotLoaded(problem)) => assert!(problem.contains(API_ENTRY_SYMBOL)),
-            other => panic!(
-                "a services-only engine was accepted: {:?}",
-                other.map(|_| ())
-            ),
-        }
     }
 
     #[test]

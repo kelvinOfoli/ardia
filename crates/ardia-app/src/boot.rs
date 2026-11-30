@@ -486,36 +486,68 @@ pub fn take_adoption(
 
 #[allow(clippy::arc_with_non_send_sync)]
 fn standalone_engine(config: &LaunchConfig) -> (Arc<dyn BrowserEngine>, bool) {
-    if config.engine == EngineChoice::Auto {
-        #[cfg(target_os = "linux")]
-        match unsafe { ardia_engine::linux::load() } {
-            Ok(engine) => return (Arc::new(engine), true),
-            Err(problem) => log::warn!("the Linux engine isn't available: {problem}"),
-        }
-        #[cfg(target_os = "windows")]
-        match windows_engine() {
-            Ok(engine) => return (Arc::new(engine), true),
-            Err(problem) => log::warn!("the Windows engine isn't available: {problem}"),
-        }
+    if config.engine == EngineChoice::Auto && !cfg!(target_os = "macos") {
+        log::warn!(
+            "on Linux and Windows the engine loads this app as a library; the ardia binary runs only on the mock engine"
+        );
     }
     (Arc::new(MockBrowserEngine::started()), false)
 }
 
-#[cfg(target_os = "windows")]
-fn windows_engine() -> ardia_engine::EngineResult<ardia_engine::windows::WindowsEngine> {
-    use ardia_engine::EngineError;
-    use ardia_engine::loader::{EngineLibrary, LoaderEnvironment, Platform, describe_attempts};
-    let library = unsafe {
-        EngineLibrary::find(
-            Platform::Windows,
-            &LoaderEnvironment::current(Platform::Windows),
-        )
-    }
-    .map_err(|attempts| EngineError::NotLoaded(describe_attempts(&attempts)))?;
-    let entry = library
-        .api_entry()
-        .ok_or_else(|| EngineError::NotLoaded("the engine has no ardia_engine_api".into()))?;
-    unsafe { ardia_engine::windows::from_api(entry()) }
+pub type Owned = Box<dyn FnOnce() -> Vec<Box<dyn std::any::Any>>>;
+
+pub struct HostedBoot {
+    pub coordinator: Arc<AppCoordinator>,
+    pub once_owned: Owned,
+}
+
+pub fn hosted_coordinator(
+    config: &LaunchConfig,
+    engine: Arc<dyn BrowserEngine>,
+    hosts_native_windows: bool,
+    reserved: Vec<ardia_engine::KeyChord>,
+) -> anyhow::Result<HostedBoot> {
+    let (store, onboarding, owner_writes) = open_store(config)?;
+    let coordinator = AppCoordinator::new(
+        store,
+        engine.clone(),
+        CoordinatorConfig {
+            hosts_native_windows,
+            background: config.background,
+            onboarding,
+            data_dir: Some(config.data_dir.clone()),
+            scratch: config.scratch,
+            favicon_dir: Some(config.data_dir.join("Favicons")),
+            delays_new_tab_pages: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
+    ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
+    coordinator.queue_urls(config.open_urls.clone());
+    let once_owned: Owned = {
+        let coordinator = coordinator.clone();
+        let config = config.clone();
+        Box::new(move || {
+            let store = coordinator.store().clone();
+            crate::telemetry::start(&config.data_dir, config.scratch);
+            let mut kept: Vec<Box<dyn std::any::Any>> = vec![
+                Box::new(crate::telemetry::watch_store(&store)),
+                Box::new(crate::telemetry_snapshot::start(&store, &config.data_dir)),
+            ];
+            note_session_counts(&store);
+            crate::telemetry::started(&coordinator);
+            kept.push(Box::new(crate::auto_clean_up::start(&store)));
+            owner_writes.run();
+            coordinator.start_plugins(&config.data_dir, config.scratch);
+            kept.push(Box::new(start_ipc(&config, &coordinator)));
+            kept
+        })
+    };
+    Ok(HostedBoot {
+        coordinator,
+        once_owned,
+    })
 }
 
 fn run_standalone(
@@ -636,15 +668,13 @@ mod chromium {
     use ardia_engine::{BrowserEngine, EngineResult};
     use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
-    use super::{main_queue, open_store, start_ipc};
+    use super::{HostedBoot, Owned, main_queue};
     use crate::cli::LaunchConfig;
-    use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+    use crate::coordinator::AppCoordinator;
     use crate::hosted_input::GpuiInputRoutes;
     use crate::menu_bridge::native;
-    use crate::policy::{AppPolicy, reserved_chords};
+    use crate::policy::reserved_chords;
     use crate::shell::{self, ShellMode};
-
-    type Owned = Box<dyn FnOnce() -> Vec<Box<dyn std::any::Any>>>;
 
     struct Boot {
         coordinator: Arc<AppCoordinator>,
@@ -740,45 +770,12 @@ mod chromium {
         config: &LaunchConfig,
         engine: &Arc<MacEngine>,
     ) -> anyhow::Result<(Arc<AppCoordinator>, Arc<AtomicBool>)> {
-        let (store, onboarding, owner_writes) = open_store(config)?;
         let shared: Arc<dyn BrowserEngine> = engine.clone();
-        let coordinator = AppCoordinator::new(
-            store,
-            shared,
-            CoordinatorConfig {
-                hosts_native_windows: true,
-                background: config.background,
-                onboarding,
-                data_dir: Some(config.data_dir.clone()),
-                scratch: config.scratch,
-                favicon_dir: Some(config.data_dir.join("Favicons")),
-                delays_new_tab_pages: true,
-                ..CoordinatorConfig::default()
-            },
-        );
         let reserved = reserved_chords(&native::menu_bar(&MenuContext::default()));
-        engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
-        ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
-        coordinator.queue_urls(config.open_urls.clone());
-        let once_owned: Owned = {
-            let coordinator = coordinator.clone();
-            let config = config.clone();
-            Box::new(move || {
-                let store = coordinator.store().clone();
-                crate::telemetry::start(&config.data_dir, config.scratch);
-                let mut kept: Vec<Box<dyn std::any::Any>> = vec![
-                    Box::new(crate::telemetry::watch_store(&store)),
-                    Box::new(crate::telemetry_snapshot::start(&store, &config.data_dir)),
-                ];
-                super::note_session_counts(&store);
-                crate::telemetry::started(&coordinator);
-                kept.push(Box::new(crate::auto_clean_up::start(&store)));
-                owner_writes.run();
-                coordinator.start_plugins(&config.data_dir, config.scratch);
-                kept.push(Box::new(start_ipc(&config, &coordinator)));
-                kept
-            })
-        };
+        let HostedBoot {
+            coordinator,
+            once_owned,
+        } = super::hosted_coordinator(config, shared, true, reserved)?;
         let (sender, wakes) = unbounded();
         let booted = Arc::new(AtomicBool::new(false));
         BOOT.with_borrow_mut(|slot| {
