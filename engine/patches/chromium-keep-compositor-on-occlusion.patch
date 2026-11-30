@@ -31,7 +31,7 @@ embedder sets at startup, `g_ardia_kept_frame_counted(const char*)` with "held",
  #include "base/time/time.h"
  #include "base/timer/timer.h"
  #include "components/viz/client/frame_evictor.h"
-@@ -52,8 +53,10 @@
+@@ -52,8 +53,10 @@ class BrowserCompositorMacClient {
  //   is visible.
  // - The RenderWidgetHostViewMac that is used to display these frames is
  //   attached to the NSView hierarchy of an NSWindow.
@@ -44,20 +44,19 @@ embedder sets at startup, `g_ardia_kept_frame_counted(const char*)` with "held",
   public:
    BrowserCompositorMac(
        ui::AcceleratedWidgetMacNSView* accelerated_widget_mac_ns_view,
-@@ -181,7 +184,12 @@
+@@ -181,6 +184,11 @@ class CONTENT_EXPORT BrowserCompositorMac : public DelegatedFrameHostClient,
    State state_ = HasNoCompositor;
    void UpdateState();
    void TransitionToState(State new_state);
 +  void HoldForOcclusion();
 +  void ReleaseHeldCompositor();
- 
++
 +  void OnReleaseMemory() override;
 +  void OnUpdateMemoryLimit() override;
-+
+ 
    // Weak pointer to the layer supplied and reset via SetParentUiLayer. |this|
    // is an observer of |parent_ui_layer_|, to ensure that |parent_ui_layer_|
-   // always be valid when non-null. The UpdateState function will re-parent
-@@ -196,6 +204,8 @@
+@@ -196,6 +204,8 @@ class CONTENT_EXPORT BrowserCompositorMac : public DelegatedFrameHostClient,
    std::unique_ptr<ui::RecyclableCompositorMac> retired_compositor_;
    gfx::CALayerParams retired_ca_layer_params_;
    base::OneShotTimer retired_compositor_timer_;
@@ -155,24 +154,21 @@ embedder sets at startup, `g_ardia_kept_frame_counted(const char*)` with "held",
  }
  
  void BrowserCompositorMac::UpdateState() {
-@@ -245,13 +281,54 @@
-   // If the host is visible and a compositor is required then create one.
-   if (!render_widget_host_is_hidden_) {
-     TransitionToState(HasOwnCompositor);
-+    return;
-+  }
-+
+@@ -248,10 +284,51 @@
+     return;
+   }
+ 
 +  if (state_ == HasOwnCompositor && root_layer_->visible() &&
 +      memory_limit() >= base::MemoryLimit::NoPressureThreshold() &&
 +      base::FeatureList::IsEnabled(kHoldCompositorWhileOccluded)) {
 +    HoldForOcclusion();
-     return;
-   }
- 
-   // Otherwise put the compositor up for recycling.
-+  TransitionToState(HasNoCompositor);
-+}
++    return;
++  }
 +
+   // Otherwise put the compositor up for recycling.
+   TransitionToState(HasNoCompositor);
+ }
+ 
 +void BrowserCompositorMac::HoldForOcclusion() {
 +  if (held_compositor_timer_.IsRunning()) {
 +    return;
@@ -196,9 +192,9 @@ embedder sets at startup, `g_ardia_kept_frame_counted(const char*)` with "held",
 +                                   ? "releasedUnderPressure"
 +                                   : "releasedAtLimit");
 +  }
-   TransitionToState(HasNoCompositor);
- }
- 
++  TransitionToState(HasNoCompositor);
++}
++
 +void BrowserCompositorMac::OnReleaseMemory() {
 +  if (memory_limit() < base::MemoryLimit::NoPressureThreshold()) {
 +    ReleaseHeldCompositor();

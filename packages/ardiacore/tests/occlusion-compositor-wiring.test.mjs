@@ -80,13 +80,33 @@ test("a held compositor is let go after 10 minutes occluded, from a timer starte
   const start = block("void BrowserCompositorMac::HoldForOcclusion() {");
   assert.deepEqual(start.slice(1, 4), ["if (held_compositor_timer_.IsRunning()) {", "return;", "}"]);
   assert.equal(start[4], 'TRACE_EVENT_INSTANT("content", "BrowserCompositorMac::HoldForOcclusion");');
-  assert.equal(start[5], "held_compositor_timer_.Start(FROM_HERE,");
-  assert.equal(start[6], "kHoldCompositorWhileOccludedFor.Get(), this,");
-  assert.equal(start[7], "&BrowserCompositorMac::ReleaseHeldCompositor);");
+  assert.deepEqual(start.slice(5, 8), ["if (g_ardia_kept_frame_counted) {", 'g_ardia_kept_frame_counted("held");', "}"]);
+  assert.equal(start[8], "held_compositor_timer_.Start(FROM_HERE,");
+  assert.equal(start[9], "kHoldCompositorWhileOccludedFor.Get(), this,");
+  assert.equal(start[10], "&BrowserCompositorMac::ReleaseHeldCompositor);");
   const release = block("void BrowserCompositorMac::ReleaseHeldCompositor() {");
   assert.equal(release[1], "if (state_ != HasOwnCompositor || !render_widget_host_is_hidden_) {");
   assert.equal(release[4], 'TRACE_EVENT_INSTANT("content", "BrowserCompositorMac::ReleaseHeld");');
-  assert.equal(release[5], "TransitionToState(HasNoCompositor);");
+  assert.equal(release[10], "TransitionToState(HasNoCompositor);");
+});
+
+test("each hold and each release, at the time limit or under memory pressure, is reported to the embedder", () => {
+  requirePatch();
+  assert.ok(added.includes("void (*g_ardia_kept_frame_counted)(const char* what) = nullptr;"));
+  const release = block("void BrowserCompositorMac::ReleaseHeldCompositor() {");
+  assert.deepEqual(release.slice(5, 10), [
+    "if (g_ardia_kept_frame_counted) {",
+    "g_ardia_kept_frame_counted(held_compositor_timer_.IsRunning()",
+    '? "releasedUnderPressure"',
+    ': "releasedAtLimit");',
+    "}",
+  ]);
+  const counts = read("../../../engine/ardiacore/src/ardia/core/ac_engine_counts.mm");
+  for (const what of ['"held"', '"releasedAtLimit"', '"releasedUnderPressure"']) {
+    assert.ok(counts.includes(`std::strcmp(what, ${what}) == 0`), `ArdiaCore counts ${what}`);
+  }
+  assert.ok(counts.includes("g_ardia_kept_frame_counted = &KeptFrameCounted;"));
+  assert.ok(read("../../../engine/ardiacore/src/ardia/core/ac_seams.mm").includes("InstallEngineCounts();"));
 });
 
 test("the hold timer stops when the host shows again, on any real state change and on destruction", () => {
