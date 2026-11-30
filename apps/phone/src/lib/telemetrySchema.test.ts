@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HOSTILE_VALUES } from "../../../../scripts/security/hostile-inputs.mjs";
-import { appVersionOf, backdropProps, browseForMeCounts, COUNTED, geminiNanoMissingCount, glassClarityBucket, launchProps, launchTrayProps, legacyImportOutcome, osVersionOf, pageSummaryOpenedCount, pageSummarySettledCount, pageSummarySettledCounts, parseDaily, pendingUsage, rollOver, scrollCaptureCount, talkToMeCount } from "./telemetrySchema.ts";
+import { appVersionOf, backdropProps, browseForMeCounts, COUNTED, geminiNanoMissingCount, glassClarityBucket, launchPageProps, launchProps, launchTrayProps, legacyImportOutcome, osVersionOf, pageSummaryOpenedCount, pageSummarySettledCount, pageSummarySettledCounts, parseDaily, pendingUsage, rollOver, scrollCaptureCount, talkToMeCount } from "./telemetrySchema.ts";
 
 test("launch timings are measured from the process start, and dropped when it is unknown or out of range", () => {
   assert.deepEqual(launchProps(1000, 1300, 1900), { launch_ms: 900, js_ms: 300 });
@@ -54,6 +54,11 @@ test("the launch tray's time runs from the process start to the tray being up, a
   assert.deepEqual(launchTrayProps(1000, 1900), { tray_ms: 900 });
   assert.equal(launchTrayProps(null, 1900), null);
   assert.equal(launchTrayProps(3000, 1900), null);
+  assert.deepEqual(launchPageProps(1000, 2250, "drawn"), { page_ms: 1250, page_cover: "drawn" });
+  assert.deepEqual(launchPageProps(1000, 5000, "cap"), { page_ms: 4000, page_cover: "cap" });
+  assert.equal(launchPageProps(null, 2250, "drawn"), null);
+  assert.equal(launchPageProps(3000, 1900, "drawn"), null);
+  assert.equal(launchPageProps(1000, 1000 + 15_001, "drawn"), null);
 });
 
 test("a Browse for Me answer counts once under the writer that wrote it, and a ChatGPT answer that fell back counts its fallback too", () => {

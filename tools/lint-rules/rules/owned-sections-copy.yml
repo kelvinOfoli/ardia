@@ -1,0 +1,18 @@
+id: owned-sections-copy
+language: rust
+severity: error
+message: "sections_for deep-copies the sidebar model; draw code takes shared_sections_for (an Rc of the memoized sections)"
+note: "Building a profile page from a fresh copy every frame made profile swipes cost the size of the profile instead of what is on screen (#5075). Only the model and its tests may build an owned copy."
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/**/test_support.rs
+  - crates/**/src/bin/**
+  - crates/ardia-ui/src/sidebar/model.rs
+  - third_party/**
+rule:
+  any:
+    - pattern: sections_for($$$)
+    - pattern: model::sections_for($$$)
+    - pattern: crate::sidebar::model::sections_for($$$)

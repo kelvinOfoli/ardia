@@ -48,6 +48,12 @@ pub enum Step {
         phase: gpui::ScrollPhase,
     },
     NativeScroll(NativeScroll),
+    Pinch {
+        x: f32,
+        y: f32,
+        delta: f32,
+        phase: TouchPhase,
+    },
     KeyDown(Keystroke),
     KeyUp(Keystroke),
     NativeKey(NativeKey),
@@ -187,6 +193,12 @@ impl Step {
                 gesture_phase: scroll.phase,
                 momentum_phase: scroll.momentum,
                 ..ScrollEvent::default()
+            }),
+            Step::Pinch { x, y, delta, phase } => PlatformInput::Pinch(gpui::PinchEvent {
+                position: point(px(x), px(y)),
+                delta,
+                phase,
+                ..gpui::PinchEvent::default()
             }),
             Step::KeyDown(keystroke) => PlatformInput::KeyDown(KeyDownEvent {
                 keystroke,
@@ -372,6 +384,18 @@ fn parse_action(action: &Value, steps: &mut Vec<Step>) -> Result<(), String> {
                 momentum: scroll_phase(action, "momentum")?,
             }))
         }
+        "pinch" => steps.push(Step::Pinch {
+            x: number(action, "x")?,
+            y: number(action, "y")?,
+            delta: optional_number(action, "delta")?.clamp(-1.0, 1.0),
+            phase: match action.get("phase").and_then(Value::as_str) {
+                Some("began") => TouchPhase::Started,
+                None | Some("changed") => TouchPhase::Moved,
+                Some("ended") => TouchPhase::Ended,
+                Some("cancelled") => TouchPhase::Cancelled,
+                Some(other) => return Err(format!("unknown pinch phase {other}")),
+            },
+        }),
         "scroll" => steps.push(Step::Scroll {
             x: number(action, "x")?,
             y: number(action, "y")?,
@@ -1268,6 +1292,36 @@ mod tests {
     #[test]
     fn hostile_input_is_refused() {
         assert!(parse(&json!({ "type": "click", "x": "1", "y": 2 })).is_err());
+        let pinch = parse(&json!({ "actions": [
+            { "type": "pinch", "x": 5, "y": 6, "phase": "began" },
+            { "type": "pinch", "x": 5, "y": 6, "delta": -0.1 },
+            { "type": "pinch", "x": 5, "y": 6, "delta": 9, "phase": "ended" },
+        ] }))
+        .unwrap();
+        assert_eq!(
+            pinch,
+            vec![
+                Step::Pinch {
+                    x: 5.0,
+                    y: 6.0,
+                    delta: 0.0,
+                    phase: TouchPhase::Started
+                },
+                Step::Pinch {
+                    x: 5.0,
+                    y: 6.0,
+                    delta: -0.1,
+                    phase: TouchPhase::Moved
+                },
+                Step::Pinch {
+                    x: 5.0,
+                    y: 6.0,
+                    delta: 1.0,
+                    phase: TouchPhase::Ended
+                },
+            ]
+        );
+        assert!(parse(&json!({ "type": "pinch", "x": 1, "y": 1, "phase": "twist" })).is_err());
         assert!(parse(&json!({ "type": "click", "x": 1e12, "y": 2 })).is_err());
         assert!(parse(&json!({ "type": "click", "x": 1, "y": 2, "clicks": 9 })).is_err());
         assert!(parse(&json!({ "type": "teleport" })).is_err());

@@ -1845,6 +1845,37 @@ type DropTables = (
 
 thread_local! {
     static DROP_TABLES: RefCell<Option<(TablesKey, DropTables)>> = const { RefCell::new(None) };
+    static OTHER_PAGE_TABLES: RefCell<Vec<(TablesKey, DropTables)>> = const { RefCell::new(Vec::new()) };
+}
+
+const OTHER_PAGES_KEPT: usize = 4;
+
+thread_local! {
+    static TABLE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn drop_table_builds() -> u64 {
+    TABLE_BUILDS.with(std::cell::Cell::get)
+}
+
+fn other_page_tables(key: &TablesKey, build: impl FnOnce() -> DropTables) -> DropTables {
+    if let Some(found) = OTHER_PAGE_TABLES.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|(cached, _)| cached == key)
+            .map(|(_, tables)| tables.clone())
+    }) {
+        return found;
+    }
+    let tables = build();
+    OTHER_PAGE_TABLES.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        cached.retain(|(old, _)| old.4 != key.4 || old.5 != key.5);
+        cached.push((key.clone(), tables.clone()));
+        let over = cached.len().saturating_sub(OTHER_PAGES_KEPT);
+        cached.drain(..over);
+    });
+    tables
 }
 
 impl DropContext {
@@ -1872,7 +1903,7 @@ impl DropContext {
         });
         let (pins, groups, tiles, order, splits, folded) = match cached {
             Some(tables) => tables,
-            None if !current => Self::tables(c),
+            None if !current => other_page_tables(&key, || Self::tables(c)),
             None => {
                 let tables = Self::tables(c);
                 let previous = DROP_TABLES.with(|cell| {
@@ -1980,6 +2011,7 @@ impl DropContext {
     }
 
     fn tables(c: &Chrome) -> DropTables {
+        TABLE_BUILDS.with(|builds| builds.set(builds.get() + 1));
         Self::tables_for(c.state, c.sections)
     }
 

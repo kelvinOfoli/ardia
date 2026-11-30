@@ -73,9 +73,10 @@ fn active_of(state: &BrowserState, group: &TabGroup) -> Option<TabId> {
 }
 
 fn in_pinned_container(state: &BrowserState, groups: &Groups, tab: &TabId) -> bool {
-    state.tabs.get(tab).is_some_and(|t| {
-        t.pin.is_some() || groups.values().any(|g| g.pinned && g.tab_ids.contains(tab))
-    })
+    state
+        .tabs
+        .get(tab)
+        .is_some_and(|t| t.pin.is_some() || crate::groups::in_pinned_group(groups, tab.as_str()))
 }
 
 fn newly_shown(next: &BrowserState, prev: &BrowserState) -> Vec<TabId> {

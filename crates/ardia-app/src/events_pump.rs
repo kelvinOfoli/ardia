@@ -542,6 +542,9 @@ impl AppCoordinator {
                         },
                     });
                 }
+                if let Some(engine) = self.engine() {
+                    self.apply_auto_pip_for(&self.store().snapshot(), &engine);
+                }
                 if let Some(window) = self.state_window(window) {
                     self.touch(window);
                 }

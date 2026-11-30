@@ -504,7 +504,11 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
                     Some(max_fps) if max_fps.is_finite() && max_fps > 0.0 && !handed_off => {
                         state.render_at(now + Duration::from_secs_f32(1.0 / max_fps), window, cx)
                     }
-                    _ => window.request_animation_frame(),
+                    _ => {
+                        #[cfg(any(test, feature = "test-support"))]
+                        crate::note_animation_frame_request(&self.id);
+                        window.request_animation_frame()
+                    }
                 }
             }
 

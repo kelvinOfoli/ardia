@@ -3154,9 +3154,13 @@ struct MenuRoles {
 
 void ApplyShortcut(NSMenuItem *item, NSDictionary *spec) {
   NSString *key = OptStr(spec, @"key");
-  if (!key.length) return;
+  NSEventModifierFlags modifiers = (NSEventModifierFlags)OptNum(spec, @"modifiers", 0) & NSEventModifierFlagDeviceIndependentFlagsMask;
+  if (!key.length) {
+    if (Flag(spec, @"alternate") && modifiers) item.keyEquivalentModifierMask = modifiers;
+    return;
+  }
   item.keyEquivalent = key;
-  item.keyEquivalentModifierMask = (NSEventModifierFlags)OptNum(spec, @"modifiers", 0) & NSEventModifierFlagDeviceIndependentFlagsMask;
+  item.keyEquivalentModifierMask = modifiers;
 }
 
 NSMenu *BuildMenu(NSDictionary *spec, MenuRoles &roles);
@@ -3186,6 +3190,9 @@ NSMenuItem *BuildItem(NSDictionary *spec, MenuRoles &roles) {
   }
   ApplyShortcut(item, spec);
   item.hidden = Flag(spec, @"hidden");
+  if (item.hidden && [item respondsToSelector:@selector(setAllowsKeyEquivalentWhenHidden:)]) {
+    item.allowsKeyEquivalentWhenHidden = YES;
+  }
   item.alternate = Flag(spec, @"alternate");
   return item;
 }
@@ -3229,6 +3236,7 @@ NSDictionary *DescribeItem(NSMenuItem *item) {
     @"key" : item.keyEquivalent ?: @"",
     @"modifiers" : @(item.keyEquivalent.length ? item.keyEquivalentModifierMask : 0),
     @"hidden" : @(item.hidden),
+    @"keyWhenHidden" : @([item respondsToSelector:@selector(allowsKeyEquivalentWhenHidden)] && item.allowsKeyEquivalentWhenHidden),
     @"alternate" : @(item.alternate),
     @"checked" : @(item.state == NSControlStateValueOn),
     @"action" : item.action ? NSStringFromSelector(item.action) : NSNull.null,

@@ -1,4 +1,5 @@
 import { launchArguments, probes } from "../../state/app/launchFlags";
+import { whenIdle } from "../../lib/whenIdle";
 import { createContext, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { labLog, labTrace, markShownFrame, traceSlice } from "../../platform/lab";
 import { hardwareKeyboardShown, system, type KeyboardWarmUp } from "@ardia/phone-native";
@@ -53,7 +54,7 @@ import { presentVoiceSearchFrom } from "./VoiceSearchView";
 import { commandBarMotion, commandPanelPlace, useCommandBar } from "../duo/CommandBar";
 
 const LARGE_FONT_SCALE = 1.5;
-import { useTrayKeyboard } from "./useTrayKeyboard";
+import { rememberedKeyboardHeight, useTrayKeyboard } from "./useTrayKeyboard";
 import { tabSwitchCuts } from "../../state/browse/tabSwitch";
 import { useKeyboardTopFromBottom } from "./useKeyboardHeight";
 import { chromeInk, chromeLayout, nativeClassicChrome } from "../ui/tokens";
@@ -354,7 +355,8 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     };
   }, [standby, origin, incognito, tabId, standbyLayout, phone]);
   useEffect(() => {
-    if (standby || furnished) return;
+    if (furnished) return;
+    if (standby) return whenIdle(() => startTransition(() => setFurnished(true)), STANDBY_FURNISH_AFTER_MS, STANDBY_FURNISH_IDLE_MS);
     const frame = requestAnimationFrame(() => setFurnished(true));
     return () => cancelAnimationFrame(frame);
   }, [standby, furnished]);
@@ -365,12 +367,13 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const safeBottom = insets.bottom;
   const panel = useDesign() === "redesigned";
-  const commandPlacement = useCommandBar(Math.max(keyboard.target, safeBottom));
+  const keyboardRoom = useKeyboardRoom(keyboard.target, closing, standby, window.width, window.height);
+  const resting = Math.max(keyboardRoom, safeBottom);
+  const commandPlacement = useCommandBar(resting);
   const command = panel ? commandPlacement : null;
   const arcPanel = panel && command === null;
   const fieldHeight = searchFieldHeight(window.fontScale);
   const panelRadius = searchPanelRadius(fieldHeight);
-  const resting = Math.max(keyboard.target, safeBottom);
   const placement = searchPanelPlacement(arcPanel, command !== null);
   const place = searchPanelPlace(placement, resting);
   const corners = place.corners;
@@ -383,7 +386,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     if (!standby) setSearchClearsPagePrefill(arcPanel);
   }, [arcPanel, standby]);
   const baseTrayHeight = searchTrayHeight({ commandBarMaxHeight: command?.maxHeight ?? null, placement, place, fieldHeight, fontScale: window.fontScale, rowsHeight, windowHeight: window.height, safeTop: insets.top, resting });
-  const pinsBlock = usePanelPins({ closing, room: arcPanel && !standby && furnished ? pinsRoom(window.height, insets.top, place, resting, baseTrayHeight) : 0 });
+  const pinsBlock = usePanelPins({ closing, standby, room: arcPanel && furnished ? pinsRoom(window.height, insets.top, place, resting, baseTrayHeight) : 0 });
   const trayHeight = baseTrayHeight + pinsBlock.height;
   const extend = placement === "underKeyboard" ? window.height : 0;
   const closedOnPressIn = useRef(false);
@@ -659,13 +662,13 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
           <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished} />
           <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight }]}>
             <SearchPanelContext.Provider value={arcPanel}>
-              <PanelPins block={pinsBlock} closing={closing} onLeave={beginDeparture} />
+              <PanelPins block={pinsBlock} closing={closing} standby={standby} onLeave={beginDeparture} />
               <GestureDetector gesture={dismissDrag}>
                 <View collapsable={false}>
                   <TrayField key={fieldKey} closing={closing} standby={standby} reveal={fieldKey === "kept" ? fieldReveal : undefined} />
                 </View>
               </GestureDetector>
-              {standby || !furnished ? <StandbyRowsKey /> : <TrayRows dismissDrag={dismissDrag} />}
+              {furnished ? <TrayRows dismissDrag={dismissDrag} /> : <StandbyRowsKey />}
             </SearchPanelContext.Provider>
           </View>
         </Animated.View>
@@ -698,7 +701,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
                 <TrayField key={fieldKey} closing={closing} standby={standby} reveal={fieldKey === "kept" ? fieldReveal : undefined} />
               </View>
             </GestureDetector>
-            {standby || !furnished ? <StandbyRowsKey /> : <TrayRows dismissDrag={dismissDrag} />}
+            {furnished ? <TrayRows dismissDrag={dismissDrag} /> : <StandbyRowsKey />}
           </TrayContentContext.Provider>
         </View>
       </Animated.View>
@@ -710,6 +713,16 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   );
 }
 
+
+const STANDBY_FURNISH_AFTER_MS = 150;
+const STANDBY_FURNISH_IDLE_MS = 1000;
+
+export function useKeyboardRoom(target: number, closing: boolean, standby: boolean, width: number, height: number): number {
+  const risen = useRef(false);
+  if (!standby && target > TRAY_LIFT.keyboardThreshold) risen.current = true;
+  if (risen.current || closing || hardwareKeyboardShown()) return target;
+  return Math.max(target, rememberedKeyboardHeight(width, height));
+}
 
 const pinsRoom = (windowHeight: number, safeTop: number, place: SearchPanelPlace, resting: number, baseTrayHeight: number) => Math.max(0, windowHeight - safeTop - place.gapAbove - resting - place.gapAboveKeyboard - baseTrayHeight);
 
@@ -1102,6 +1115,7 @@ const PANEL_DEPART: MotionCurve = { type: "timing", durationMs: floatingPanelLay
 
 function useLeavingActions() {
   const depart = useContext(DepartContext);
+  const ownsField = useContext(FieldOwnerContext);
   return useMemo(() => {
     const departIfLeft = () => {
       const now = searchState();
@@ -1114,11 +1128,12 @@ function useLeavingActions() {
         return opened;
       },
       activate: (row: TrayRow) => {
+        if (!ownsField()) return;
         activateRow(row);
         departIfLeft();
       },
     };
-  }, [depart]);
+  }, [depart, ownsField]);
 }
 
 const launchTrayUp = () => void reportLaunchTray(Date.now());
@@ -1239,6 +1254,7 @@ function FieldInput({ first, closing, standby = false, reveal }: { first: boolea
           holdsScroll={staged?.holdsScroll}
           nativeID={staged ? SEARCH_FIELD_ID : undefined}
           revealFocus={reveal}
+          parked={standby}
           onTyped={(text) => {
             lastText.current = text;
             if (text.length > 0 !== hasText) setHasText(text.length > 0);
@@ -1346,23 +1362,28 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   const typed = standby ? "" : liveTyped;
   const [room, setRoom] = useState(0);
   const [bottoms, setBottoms] = useState<number[]>([]);
-  const refine = useCallback((row: TrayRow) => setSearchText(refinedText(row)), []);
+  const ownsField = useContext(FieldOwnerContext);
+  const refine = useCallback((row: TrayRow) => {
+    if (ownsField()) setSearchText(refinedText(row));
+  }, [ownsField]);
   const [menu, setMenu] = useState<{ row: TrayRow; at: Point } | null>(null);
   const confirm = useRowConfirm();
-  const rowMenus = useMemo(() => rows.map((row) => confirm.guarded(trayRowActions(row))), [rows, confirm.guarded]);
+  const ownedActions = useCallback((actions: readonly RowAction[]) => confirm.guarded(actions).map((action) => ({ ...action, run: () => (ownsField() ? action.run() : undefined) })), [confirm.guarded, ownsField]);
+  const rowMenus = useMemo(() => rows.map((row) => ownedActions(trayRowActions(row))), [rows, ownedActions]);
   const menuOpen = menu !== null;
   useEffect(() => (menuOpen ? coverTray() : undefined), [menuOpen]);
   const window = useWindowDimensions();
   const keyboardTop = useKeyboardTopFromBottom();
   const showMenu = useCallback(
     (row: TrayRow, at: Point) => {
+      if (!ownsField()) return;
       const hold = trayRowHoldAction(row);
       if (!hold && !trayRowActions(row).length) return;
       menuOpenedHaptic();
       if (hold) confirm.choose(hold);
       else setMenu({ row, at });
     },
-    [confirm.choose],
+    [confirm.choose, ownsField],
   );
   const arc = useContext(SearchPanelContext);
   const list = useContext(TrayListContext);
@@ -1438,7 +1459,7 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   if (window.fontScale <= LARGE_FONT_SCALE && !arc) {
     return (
       <Animated.View key="rows" testID="trayRows" entering={resultsIn} exiting={resultsOut} style={styles.rows} onLayout={(event) => setRoom(event.nativeEvent.layout.height)}>
-        <ScrubbedRows rows={rows} typed={typed} budget={room} guard={confirm.guarded} onRefine={refine} onMenu={showMenu} onContentHeight={(height) => reportRowsHeight(reportRows, height)} />
+        <ScrubbedRows rows={rows} typed={typed} budget={room} guard={ownedActions} onRefine={refine} onMenu={showMenu} onContentHeight={(height) => reportRowsHeight(reportRows, height)} />
         {menuView}
       </Animated.View>
     );
@@ -1535,8 +1556,8 @@ type ScrubbedProps = {
 function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentHeight }: ScrubbedProps) {
   const leaving = useLeavingActions();
   const theme = useTrayTheme();
-  const latest = useRef({ rows, budget });
-  latest.current = { rows, budget };
+  const latest = useRef({ rows, budget, leaving });
+  latest.current = { rows, budget, leaving };
   const measured = useRef<(RowFrame | null)[]>([]);
   const [, remeasured] = useState(0);
   const frames = useSharedValue<(RowFrame | null)[]>([]);
@@ -1555,7 +1576,7 @@ function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentH
     const frame = measured.current[index];
     if (frame && rowsOverflow(frame.bottom, latest.current.budget) && !useTabs.getState().incognito) countUsage("tray_hidden_rows_opened");
     haptics.confirm();
-    leaving.activate(row);
+    latest.current.leaving.activate(row);
   };
   const tick = () => haptics.selection();
   const openMenu = useCallback(

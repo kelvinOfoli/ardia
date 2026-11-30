@@ -8,6 +8,7 @@ pub const REMOTE_DEBUGGING_PORT_ENV: &str = "ARDIA_REMOTE_DEBUGGING_PORT";
 const DISABLED_FEATURES: &str = "MacAppCodeSignClone,DevToolsAcceptDebuggingConnections,AutofillAiWalletPrivatePasses,SettingsGlowupJourneys,AsyncLiveResize";
 const ENABLED_FEATURES: &str = "WebContentsDiscard,BrowserInitiatedAutomaticPictureInPicture,MacOcclusionForceShutoff,\
 ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true,CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/0s";
+pub const UNFOCUSED_FULL_SCREEN_REFUSAL: &str = "SuppressFullscreenFromUnfocusedView";
 const AUTO_ACCEPT_SWITCHES: [&str; 2] = [
     "--use-fake-ui-for-media-stream",
     "--auto-accept-camera-and-microphone-capture",
@@ -23,6 +24,7 @@ pub struct LaunchOptions {
     pub allow_audio: bool,
     pub mock_keychain: bool,
     pub remote_debugging_port: Option<u16>,
+    pub page_full_screen_without_key_window: bool,
     pub extra_switches: Vec<String>,
     pub passthrough: Vec<String>,
 }
@@ -42,6 +44,7 @@ impl LaunchOptions {
             allow_audio: false,
             mock_keychain: false,
             remote_debugging_port: None,
+            page_full_screen_without_key_window: false,
             extra_switches: Vec::new(),
             passthrough: Vec::new(),
         }
@@ -79,6 +82,7 @@ impl LaunchOptions {
             "--disable-stack-profiler".into(),
             format!("--disable-features={DISABLED_FEATURES}"),
             format!("--enable-features={ENABLED_FEATURES}"),
+            self.unfocused_full_screen_switch(),
             "--profile-directory=Default".into(),
             "--js-flags=--no-memory-reducer".into(),
         ];
@@ -96,11 +100,16 @@ impl LaunchOptions {
             args.push("--disable-modal-animations".into());
             args.push("--ardia-background".into());
         }
+        let forwarded: Vec<String> = self
+            .passthrough
+            .iter()
+            .map(|arg| as_chromium_reads(arg))
+            .collect();
         args.extend(
             self.extra_switches
                 .iter()
-                .filter(|switch| !self.refuses(switch))
-                .cloned(),
+                .map(|arg| as_chromium_reads(arg))
+                .filter(|switch| !self.refuses(switch)),
         );
         if self.mock_keychain
             && let Some(port) = self.remote_debugging_port
@@ -109,7 +118,7 @@ impl LaunchOptions {
             args.push("--remote-allow-origins=*".into());
         }
         if self.mock_keychain {
-            let mut passthrough = self.passthrough.iter().peekable();
+            let mut passthrough = forwarded.iter().peekable();
             while let Some(arg) = passthrough.next() {
                 if is_cocoa_default(arg) && passthrough.peek().is_some() {
                     passthrough.next();
@@ -121,9 +130,28 @@ impl LaunchOptions {
                 args.push(arg.clone());
             }
         }
+        if !self.allows_page_full_screen_without_key_window() {
+            args = keep_feature_enabled(args, UNFOCUSED_FULL_SCREEN_REFUSAL);
+        }
+        args = drop_malformed_enables(args);
         let mut full = vec![self.program.clone()];
         full.extend(merge_feature_lists(&args));
         full
+    }
+
+    fn unfocused_full_screen_switch(&self) -> String {
+        if self.allows_page_full_screen_without_key_window() {
+            format!("--disable-features={UNFOCUSED_FULL_SCREEN_REFUSAL}")
+        } else {
+            format!("--enable-features={UNFOCUSED_FULL_SCREEN_REFUSAL}")
+        }
+    }
+
+    pub fn allows_page_full_screen_without_key_window(&self) -> bool {
+        self.page_full_screen_without_key_window
+            && self.background
+            && self.scratch_data_dir
+            && self.mock_keychain
     }
 
     fn refuses(&self, switch: &str) -> bool {
@@ -136,18 +164,40 @@ impl LaunchOptions {
                 .iter()
                 .any(|refused| switch.starts_with(refused));
         let reserved = is_reserved_switch(switch);
-        auto_accepts || test_only || reserved
+        let seeds = !self.allows_page_full_screen_without_key_window() && is_seed_switch(switch);
+        auto_accepts || test_only || reserved || seeds
     }
 }
 
 pub const RESERVED_SWITCHES: &[&str] = &["user-data-dir"];
 
 pub fn is_reserved_switch(arg: &str) -> bool {
+    let arg = arg.trim_matches(chromium_whitespace);
     let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
         return false;
     };
     let name = name.split_once('=').map_or(name, |(name, _)| name);
     RESERVED_SWITCHES.contains(&name)
+}
+
+pub const SEED_SWITCHES: &[&str] = &[
+    "--accept-empty-variations-seed-signature",
+    "--variations-test-seed-path",
+    "--variations-seed-path",
+    "--enable-field-trial-config",
+    "--force-fieldtrials",
+    "--force-fieldtrial-params",
+];
+
+pub fn is_seed_switch(arg: &str) -> bool {
+    let arg = arg.trim_matches(chromium_whitespace);
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    let name = name.split_once('=').map_or(name, |(name, _)| name);
+    SEED_SWITCHES
+        .iter()
+        .any(|seed| seed.trim_start_matches('-') == name)
 }
 
 pub const TEST_ONLY_SWITCHES: &[&str] = &[
@@ -165,9 +215,88 @@ fn is_cocoa_default(arg: &str) -> bool {
 }
 
 fn feature_name(entry: &str) -> &str {
-    let entry = entry.strip_prefix('*').unwrap_or(entry);
-    let end = entry.find(['<', ':']).unwrap_or(entry.len());
-    &entry[..end]
+    let entry = entry.trim_matches(chromium_whitespace);
+    let entry = entry
+        .strip_prefix('*')
+        .unwrap_or(entry)
+        .trim_start_matches(chromium_whitespace);
+    let end = entry.find(['<', ':', '.']).unwrap_or(entry.len());
+    entry[..end].trim_end_matches(chromium_whitespace)
+}
+
+fn chromium_whitespace(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ')
+}
+
+pub fn as_chromium_reads(arg: &str) -> String {
+    arg.trim_matches(chromium_whitespace).to_owned()
+}
+
+fn disable_list(arg: &str) -> Option<&str> {
+    let name = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'))?;
+    name.strip_prefix("disable-features=")
+}
+
+fn enable_list(arg: &str) -> Option<&str> {
+    let name = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'))?;
+    name.strip_prefix("enable-features=")
+}
+
+pub fn keep_feature_enabled(args: Vec<String>, feature: &str) -> Vec<String> {
+    args.into_iter()
+        .filter_map(|arg| {
+            let Some(list) = disable_list(&arg) else {
+                return Some(arg);
+            };
+            let kept: Vec<&str> = list
+                .split(',')
+                .map(|entry| entry.trim_matches(chromium_whitespace))
+                .filter(|entry| {
+                    !entry.is_empty() && entry.is_ascii() && feature_name(entry) != feature
+                })
+                .collect();
+            (!kept.is_empty()).then(|| format!("--disable-features={}", kept.join(",")))
+        })
+        .collect()
+}
+
+pub fn well_formed_enable_entry(entry: &str) -> bool {
+    let trimmed = |text: &str| text.trim_matches(chromium_whitespace).to_owned();
+    let at_most_one = |text: &str, separator: char| text.matches(separator).count() <= 1;
+    let head = entry.split(':').next().unwrap_or_default();
+    let name_and_study = head.split('.').next().unwrap_or_default();
+    entry.is_ascii()
+        && at_most_one(entry, ':')
+        && !trimmed(head).is_empty()
+        && at_most_one(head, '.')
+        && !trimmed(name_and_study).is_empty()
+        && at_most_one(name_and_study, '<')
+}
+
+pub fn drop_malformed_enables(args: Vec<String>) -> Vec<String> {
+    let mut terminated = false;
+    args.into_iter()
+        .filter_map(|arg| {
+            if terminated || arg == "--" {
+                terminated = true;
+                return Some(arg);
+            }
+            let (kind, list, keep): (&str, &str, fn(&str) -> bool) =
+                if let Some(list) = enable_list(&arg) {
+                    ("enable", list, well_formed_enable_entry)
+                } else if let Some(list) = disable_list(&arg) {
+                    ("disable", list, str::is_ascii)
+                } else {
+                    return Some(arg);
+                };
+            let kept: Vec<&str> = list
+                .split(',')
+                .map(|entry| entry.trim_matches(chromium_whitespace))
+                .filter(|entry| !entry.is_empty() && keep(entry))
+                .collect();
+            (!kept.is_empty()).then(|| format!("--{kind}-features={}", kept.join(",")))
+        })
+        .collect()
 }
 
 pub fn merge_feature_lists(args: &[String]) -> Vec<String> {
@@ -225,6 +354,237 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn disabled_features(args: &[String]) -> Vec<String> {
+        args.iter()
+            .filter_map(|arg| arg.strip_prefix("--disable-features="))
+            .flat_map(|list| list.split(','))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn hidden_test_launch() -> LaunchOptions {
+        let mut options = LaunchOptions::new("/tmp/scratch/Chromium");
+        options.background = true;
+        options.scratch_data_dir = true;
+        options.mock_keychain = true;
+        options
+    }
+
+    #[test]
+    fn page_full_screen_without_a_key_window_needs_every_part_of_the_hidden_test_gate() {
+        let mut asked = hidden_test_launch();
+        asked.page_full_screen_without_key_window = true;
+        assert!(asked.allows_page_full_screen_without_key_window());
+        assert!(
+            disabled_features(&asked.to_args()).contains(&UNFOCUSED_FULL_SCREEN_REFUSAL.to_owned())
+        );
+        let gates: [fn(&mut LaunchOptions); 4] = [
+            |o| o.page_full_screen_without_key_window = false,
+            |o| o.background = false,
+            |o| o.scratch_data_dir = false,
+            |o| o.mock_keychain = false,
+        ];
+        for close in gates {
+            let mut options = asked.clone();
+            close(&mut options);
+            assert!(!options.allows_page_full_screen_without_key_window());
+            assert!(
+                !disabled_features(&options.to_args())
+                    .contains(&UNFOCUSED_FULL_SCREEN_REFUSAL.to_owned())
+            );
+        }
+    }
+
+    fn enabled_features(args: &[String]) -> Vec<String> {
+        args.iter()
+            .filter_map(|arg| arg.strip_prefix("--enable-features="))
+            .flat_map(|list| list.split(','))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn outside_the_gate_the_unfocused_refusal_is_enabled_explicitly() {
+        let options = hidden_test_launch();
+        let args = options.to_args();
+        assert!(enabled_features(&args).contains(&UNFOCUSED_FULL_SCREEN_REFUSAL.to_owned()));
+        let mut asked = hidden_test_launch();
+        asked.page_full_screen_without_key_window = true;
+        asked.passthrough = strings(&["--", "page.html"]);
+        let args = asked.to_args();
+        let terminator = args.iter().position(|arg| arg == "--").expect("kept");
+        let disabled = args
+            .iter()
+            .position(|arg| {
+                arg.starts_with("--disable-features=")
+                    && arg.contains(UNFOCUSED_FULL_SCREEN_REFUSAL)
+            })
+            .expect("the gate's switch is there");
+        assert!(disabled < terminator, "{args:?}");
+    }
+
+    #[test]
+    fn a_malformed_forwarded_enable_cant_empty_the_enable_list() {
+        let mut options = hidden_test_launch();
+        options.passthrough = strings(&["--enable-features=Bad:a:b,Worse<x<y,Fine"]);
+        let enabled = enabled_features(&options.to_args());
+        assert!(enabled.contains(&UNFOCUSED_FULL_SCREEN_REFUSAL.to_owned()));
+        assert!(enabled.contains(&"Fine".to_owned()));
+        assert!(
+            !enabled
+                .iter()
+                .any(|entry| entry.starts_with("Bad") || entry.starts_with("Worse"))
+        );
+        for good in [
+            "A",
+            "*A",
+            "A<Study",
+            "A<Study.Group",
+            "A:p/v",
+            "A<S.G:p/v/q/w",
+            "A<:p/v",
+        ] {
+            assert!(well_formed_enable_entry(good), "{good}");
+        }
+        for bad in [
+            "A:b:c",
+            "A<S<T",
+            "A<S.G.H",
+            "A.B.C",
+            "Café",
+            ":p/v",
+            " :p",
+            ".G",
+            "\u{b}.G:p",
+        ] {
+            assert!(!well_formed_enable_entry(bad), "{bad}");
+        }
+        for built_in in ENABLED_FEATURES.split(',') {
+            assert!(well_formed_enable_entry(built_in), "{built_in}");
+        }
+    }
+
+    #[test]
+    fn a_vertical_tab_reads_as_chromium_reads_it() {
+        let mut options = hidden_test_launch();
+        options.passthrough = strings(&[
+            "\u{b}--disable-features=SuppressFullscreenFromUnfocusedView",
+            "\u{b}--",
+            "page.html",
+        ]);
+        let args = options.to_args();
+        let terminator = args.iter().position(|arg| arg == "--").expect("trimmed");
+        for (at, arg) in args.iter().enumerate() {
+            if arg.contains("-features=") {
+                assert!(at < terminator, "{args:?}");
+            }
+        }
+        assert!(
+            disabled_features(&args)
+                .iter()
+                .all(|entry| feature_name(entry) != UNFOCUSED_FULL_SCREEN_REFUSAL),
+            "{args:?}"
+        );
+        assert!(is_reserved_switch("\u{b}--user-data-dir=/elsewhere"));
+    }
+
+    #[test]
+    fn a_non_ascii_enable_entry_cant_void_the_enable_switch() {
+        let mut options = hidden_test_launch();
+        options.passthrough = strings(&[
+            "--enable-features=Café,Fine",
+            "--disable-features=Naïve,Plain",
+        ]);
+        let args = options.to_args();
+        let enable = args
+            .iter()
+            .find(|arg| arg.starts_with("--enable-features="))
+            .expect("enabled");
+        assert!(enable.is_ascii(), "{enable}");
+        assert!(
+            args.iter()
+                .all(|arg| !arg.contains("-features=") || arg.is_ascii())
+        );
+        assert!(disabled_features(&args).contains(&"Plain".to_owned()));
+        assert!(enabled_features(&args).contains(&UNFOCUSED_FULL_SCREEN_REFUSAL.to_owned()));
+    }
+
+    #[test]
+    fn outside_the_gate_no_seed_or_trial_switch_reaches_chromium() {
+        let mut options = hidden_test_launch();
+        options.passthrough = strings(&[
+            "--accept-empty-variations-seed-signature",
+            "--variations-test-seed-path=/tmp/seed",
+            "--enable-field-trial-config",
+            "--force-fieldtrials=A/B",
+            "-force-fieldtrial-params=A.B:p/v",
+        ]);
+        let args = options.to_args();
+        assert!(!args.iter().any(|arg| is_seed_switch(arg)), "{args:?}");
+        options.page_full_screen_without_key_window = true;
+        assert!(
+            options
+                .to_args()
+                .iter()
+                .any(|arg| arg == "--enable-field-trial-config"),
+            "a test build's hidden gate may still use them"
+        );
+    }
+
+    #[test]
+    fn a_padded_user_data_dir_switch_is_still_reserved() {
+        assert!(is_reserved_switch("  --user-data-dir=/elsewhere "));
+        assert!(is_reserved_switch("\t-user-data-dir=/elsewhere"));
+    }
+
+    #[test]
+    fn switches_from_outside_the_gate_cant_turn_the_unfocused_refusal_off() {
+        let mut options = hidden_test_launch();
+        options.extra_switches = strings(&[
+            "--disable-features=SuppressFullscreenFromUnfocusedView",
+            "--disable-features=Kept,SuppressFullscreenFromUnfocusedView<Trial",
+            "  --disable-features=Spaced, SuppressFullscreenFromUnfocusedView ",
+            "-disable-features=* SuppressFullscreenFromUnfocusedView",
+        ]);
+        options.passthrough =
+            strings(&["--disable-features=SuppressFullscreenFromUnfocusedView:param/1,Other"]);
+        let args = options.to_args();
+        let disabled = disabled_features(&args);
+        assert!(
+            disabled
+                .iter()
+                .all(|entry| feature_name(entry) != UNFOCUSED_FULL_SCREEN_REFUSAL),
+            "{args:?}"
+        );
+        assert!(disabled.contains(&"Kept".to_owned()));
+        assert!(disabled.contains(&"Other".to_owned()));
+        assert!(disabled.contains(&"Spaced".to_owned()));
+        assert!(enabled_features(&args).contains(&UNFOCUSED_FULL_SCREEN_REFUSAL.to_owned()));
+        let mut padded = hidden_test_launch();
+        padded.passthrough = strings(&[
+            "\u{a0}--",
+            "--disable-features=SuppressFullscreenFromUnfocusedView",
+            " -- ",
+            "--disable-features=SuppressFullscreenFromUnfocusedView",
+        ]);
+        let args = padded.to_args();
+        assert!(
+            disabled_features(&args)
+                .iter()
+                .all(|entry| feature_name(entry) != UNFOCUSED_FULL_SCREEN_REFUSAL),
+            "{args:?}"
+        );
+        let terminator = args
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("trimmed as Chromium does");
+        let enable = args
+            .iter()
+            .position(|arg| arg.starts_with("--enable-features="))
+            .expect("enabled");
+        assert!(enable < terminator, "{args:?}");
     }
 
     #[test]

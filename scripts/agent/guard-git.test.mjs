@@ -22,7 +22,7 @@ mkdirSync(join(shared, "apps"));
 copyFileSync(source, join(shared, "scripts", "agent", "guard-git"));
 git(shared, "init", "-q", "-b", "work");
 git(shared, "add", "scripts");
-git(shared, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
+git(shared, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "commit", "-q", "-m", "init");
 git(shared, "worktree", "add", "-q", "-b", "feature", worktree);
 git(root, "clone", "-q", shared, clone);
 symlinkSync(join(shared, "scripts", "agent", "guard-git"), linked);
@@ -206,7 +206,7 @@ const agentDir = dirname(source);
 const checksScript = join(agentDir, "..", "gpui-checks.sh");
 const launcherSource = join(agentDir, "guard-launch");
 const fakeBin = join(root, "bin");
-const author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+const author = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"];
 let fixtures = 0;
 
 mkdirSync(fakeBin, { recursive: true });
@@ -563,33 +563,67 @@ test("a record from before change sets is ignored", () => {
 const ciRecordOf = (directory) => join(rustGit(directory, "rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci");
 const fakeGhBin = join(root, "gh-bin");
 mkdirSync(fakeGhBin, { recursive: true });
-writeFileSync(join(fakeGhBin, "gh"), '#!/bin/sh\necho "$*" >> "$FAKE_GH_LOG"\ncase "$*" in *actions/runs/4242*) cat "$FAKE_GH_RUN" ;; *) exit 1 ;; esac\n');
+writeFileSync(
+  join(fakeGhBin, "gh"),
+  [
+    "#!/bin/sh",
+    'echo "$*" >> "$FAKE_GH_DIR/calls.log"',
+    'if [ "$1 $2" = "api graphql" ]; then',
+    '  [ -n "${FAKE_GH_GRAPHQL_LIMIT:-}" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; }',
+    '  [ -n "${FAKE_GH_GRAPHQL:-}" ] && { cat "$FAKE_GH_DIR/graphql.json"; exit 0; }',
+    "  exit 1",
+    "fi",
+    '[ -n "${FAKE_GH_REST_LIMIT:-}" ] && { echo \'{"message":"API rate limit exceeded for user ID 1."}\'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }',
+    'case "$2" in */actions/runs/*) run="${2##*/actions/runs/}"; [ -f "$FAKE_GH_DIR/$run.json" ] && cat "$FAKE_GH_DIR/$run.json" && exit 0 ;; esac',
+    "exit 1",
+    "",
+  ].join("\n"),
+);
 chmodSync(join(fakeGhBin, "gh"), 0o755);
 
+let ciRuns = 4200;
+
 function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main", crates = "all" } = {}) {
-  writeFileSync(join(fixture.base, "gh-run.json"), JSON.stringify({
-    path,
+  const id = String(++ciRuns);
+  const dir = join(fixture.base, "gh");
+  mkdirSync(dir, { recursive: true });
+  const title = `agent-check ${sha} slottest-1-2: scripts/gpui-checks.sh --crates ${crates} ${steps}`;
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id: Number(id), path, event: "workflow_dispatch", conclusion, head_branch: branch, display_title: title }));
+  const graphql = existsSync(join(dir, "graphql.json")) ? JSON.parse(readFileSync(join(dir, "graphql.json"), "utf8")) : { data: {} };
+  graphql.data[`r${id}`] = {
+    databaseId: Number(id),
     event: "workflow_dispatch",
-    conclusion,
-    head_branch: branch,
-    display_title: `agent-check ${sha} slottest-1-2: scripts/gpui-checks.sh --crates ${crates} ${steps}`,
-  }));
+    displayTitle: title,
+    file: { path },
+    checkSuite: { conclusion: conclusion.toUpperCase(), branch: { name: branch } },
+  };
+  writeFileSync(join(dir, "graphql.json"), JSON.stringify(graphql));
+  writeFileSync(ciRecordOf(fixture.tree), `run ${id}\n`);
+  return id;
 }
 
-const pushWithGh = (fixture) =>
-  push(fixture.tree, "git push", {
-    extraEnv: { PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_RUN: join(fixture.base, "gh-run.json"), FAKE_GH_LOG: join(fixture.base, "gh.log") },
-  });
+const ghEnv = (fixture, extra = {}) => ({ PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_DIR: join(fixture.base, "gh"), ...extra });
+const pushWithGh = (fixture, extra = {}) => push(fixture.tree, "git push", { extraEnv: ghEnv(fixture, extra) });
+const ghCalls = (fixture) => (existsSync(join(fixture.base, "gh", "calls.log")) ? readFileSync(join(fixture.base, "gh", "calls.log"), "utf8") : "");
+const runCacheOf = (fixture) => join(rustGit(fixture.tree, "rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci-runs.json");
+
+function blockMessageWithGh(fixture, extra = {}) {
+  return spawnSync("python3", [guardOf(shared)], {
+    input: JSON.stringify({ tool_input: { command: "git push" }, cwd: fixture.tree }),
+    encoding: "utf8",
+    env: quietEnv(ghEnv(fixture, extra)),
+  }).stderr;
+}
 
 test("a passing Agent check run on CI lets the push through only for the Rust change it checked", () => {
   const fixture = rustFixture();
   const { tree } = fixture;
+  mkdirSync(join(fixture.base, "gh"), { recursive: true });
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn before_ci() {}\n");
   const earlier = rustGit(tree, "rev-parse", "HEAD");
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn on_ci() {}\n");
   const pushed = rustGit(tree, "rev-parse", "HEAD");
   assert.equal(pushWithGh(fixture), "blocked", "no CI record yet");
-  writeFileSync(ciRecordOf(tree), "run 4242\n");
   ciRun(fixture, earlier);
   assert.equal(pushWithGh(fixture), "blocked", "a run for a different Rust change");
   ciRun(fixture, pushed, { conclusion: "failure" });
@@ -600,15 +634,22 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   assert.equal(pushWithGh(fixture), "blocked", "a workflow taken from a branch, not main");
   ciRun(fixture, pushed, { steps: "fmt test" });
   assert.equal(pushWithGh(fixture), "blocked", "a run without clippy");
-  ciRun(fixture, pushed);
+  const passing = ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
-  assert.match(readFileSync(join(fixture.base, "gh.log"), "utf8"), /actions\/runs\/4242/);
+  assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
+});
+
+test("a CI record that GitHub can't confirm doesn't count", () => {
+  const fixture = rustFixture();
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn unconfirmed() {}\n");
+  ciRun(fixture, rustGit(fixture.tree, "rev-parse", "HEAD"));
+  writeFileSync(ciRecordOf(fixture.tree), "run 777\n");
+  assert.equal(pushWithGh(fixture), "blocked");
 });
 
 test("a CI run whose crate list scripts/agent/run quoted with printf %q, commas escaped, still names those crates", () => {
   const fixture = rustFixture();
   commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn quoted_crates() {}\n");
-  writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
   const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
   ciRun(fixture, pushed, { crates: "ardia-app\\,ardia-state" });
   assert.equal(pushWithGh(fixture), "blocked", "the escaped list leaves out the crate the push touched");
@@ -616,12 +657,65 @@ test("a CI run whose crate list scripts/agent/run quoted with printf %q, commas 
   assert.equal(pushWithGh(fixture), "allowed");
 });
 
-test("a CI record that GitHub can't confirm doesn't count", () => {
+test("a recorded CI run whose commit is gone skips only its own record, and still counts for nothing", () => {
   const fixture = rustFixture();
-  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn unconfirmed() {}\n");
-  writeFileSync(ciRecordOf(fixture.tree), "run 777\n");
-  ciRun(fixture, rustGit(fixture.tree, "rev-parse", "HEAD"));
-  assert.equal(pushWithGh(fixture), "blocked");
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn pruned_record() {}\n");
+  const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
+  const pruned = ciRun(fixture, "d".repeat(40));
+  assert.equal(pushWithGh(fixture), "blocked", "a record for a commit this clone lacks is not a passing run");
+  const passing = ciRun(fixture, pushed);
+  writeFileSync(ciRecordOf(fixture.tree), `run ${passing}\nrun ${pruned}\n`);
+  assert.equal(pushWithGh(fixture), "allowed");
+  writeFileSync(ciRecordOf(fixture.tree), `run ${pruned}\nrun ${passing}\n`);
+  assert.equal(pushWithGh(fixture), "allowed");
+});
+
+test("a recorded checks run covers a Rust path git would quote", () => {
+  const { tree } = rustFixture();
+  commitFile(tree, "crates/ardia-ui/src/h\u00e9llo.rs", "pub fn accented() {}\n");
+  passingChecks(tree);
+  assert.match(readFileSync(markerOf(tree), "utf8"), /^change [0-9a-f]{40} crates\/ardia-ui\/src\/h\u00e9llo\.rs$/m);
+  assert.match(readFileSync(markerOf(tree), "utf8"), /^tested ardia-ui$/m);
+  assert.equal(push(tree), "allowed");
+});
+
+function githubFixtureWithCiRun(options = {}) {
+  const fixture = rustFixture();
+  rustGit(fixture.tree, "remote", "set-url", "origin", "https://github.com/example/ardia.git");
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn on_ci() {}\n");
+  fixture.run = ciRun(fixture, rustGit(fixture.tree, "rev-parse", "HEAD"), options);
+  return fixture;
+}
+
+test("a CI run is confirmed through GraphQL without a REST call", () => {
+  const fixture = githubFixtureWithCiRun();
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL: "1", FAKE_GH_REST_LIMIT: "1" }), "allowed");
+  const calls = ghCalls(fixture);
+  assert.match(calls, new RegExp(`^api graphql -f query=query\\{r${fixture.run}: resource\\(url: "https://github\\.com/example/ardia/actions/runs/${fixture.run}"\\)`, "m"));
+  assert.doesNotMatch(calls, /repos\/\{owner\}/);
+});
+
+test("a confirmed CI run is remembered, so a spent rate limit doesn't block the next push", () => {
+  const fixture = githubFixtureWithCiRun();
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL: "1" }), "allowed");
+  const before = ghCalls(fixture);
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL_LIMIT: "1", FAKE_GH_REST_LIMIT: "1" }), "allowed");
+  assert.equal(ghCalls(fixture), before);
+});
+
+test("a spent rate limit says so instead of a generic block, and REST still answers when only GraphQL is spent", () => {
+  const fixture = githubFixtureWithCiRun();
+  const spent = { FAKE_GH_GRAPHQL_LIMIT: "1", FAKE_GH_REST_LIMIT: "1" };
+  assert.equal(pushWithGh(fixture, spent), "blocked");
+  assert.match(blockMessageWithGh(fixture, spent), /rate limit is spent, so the guard couldn't confirm the CI runs/);
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL_LIMIT: "1" }), "allowed");
+});
+
+test("a failed CI run is never remembered and isn't blamed on the rate limit", () => {
+  const fixture = githubFixtureWithCiRun({ conclusion: "failure" });
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL: "1" }), "blocked");
+  assert.equal(existsSync(runCacheOf(fixture)), false);
+  assert.doesNotMatch(blockMessageWithGh(fixture, { FAKE_GH_GRAPHQL: "1" }), /rate limit/);
 });
 
 
@@ -715,3 +809,381 @@ test("the launcher leaves a pre-push hook it didn't write, and a core.hooksPath,
   launch(other.tree, ["--install"]);
   assert.equal(existsSync(join(commonOf(other.tree), "hooks", "pre-push")), false);
 });
+
+const meadow = join(root, "meadow");
+const meadowTree = join(meadow, "tree");
+const meadowOrigin = join(meadow, "origin.git");
+const meadowScene = "apps/site/src/scripts/meadow/scene.ts";
+const meadowCopy = "packages/shaders/ios/Meadow/index.html";
+const fakeMeadow = `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+if (process.env.FAKE_MEADOW_LOG) appendFileSync(process.env.FAKE_MEADOW_LOG, process.cwd() + "\\n");
+const scene = readFileSync("${meadowScene}", "utf8");
+let copy = null;
+try { copy = readFileSync("${meadowCopy}", "utf8"); } catch {}
+if (process.argv.includes("--check")) {
+  if (copy !== scene) { console.error("packages/shaders/ios/Meadow is out of date (index.html): run node packages/shaders/scripts/meadow.mjs"); process.exit(1); }
+} else {
+  mkdirSync("packages/shaders/ios/Meadow", { recursive: true });
+  writeFileSync("${meadowCopy}", scene);
+}
+`;
+
+function meadowGenerate() {
+  execFileSync("node", ["packages/shaders/scripts/meadow.mjs"], { cwd: meadowTree });
+}
+
+function meadowCommit(message) {
+  rustGit(meadowTree, "add", "-A", "apps", "packages");
+  rustGit(meadowTree, "commit", "-q", "-m", message);
+}
+
+function meadowVerdict(command = "git push", extraEnv = {}) {
+  const result = spawnSync("python3", [guardOf(shared)], { input: JSON.stringify({ tool_input: { command }, cwd: meadowTree }), encoding: "utf8", env: quietEnv(extraEnv) });
+  return { verdict: result.status === 2 ? "blocked" : result.status === 0 ? "allowed" : `status ${result.status}: ${result.stderr}`, message: result.stderr };
+}
+
+mkdirSync(join(meadowTree, "packages", "shaders", "scripts"), { recursive: true });
+mkdirSync(join(meadowTree, "apps", "site", "src", "scripts", "meadow"), { recursive: true });
+mkdirSync(join(meadowTree, "node_modules", "esbuild"), { recursive: true });
+writeFileSync(join(meadowTree, ".gitignore"), "node_modules\n");
+writeFileSync(join(meadowTree, "packages", "shaders", "scripts", "meadow.mjs"), fakeMeadow);
+writeFileSync(join(meadowTree, meadowScene), "export const dawn = 1;\n");
+meadowGenerate();
+execFileSync("git", ["init", "-q", "--bare", "-b", "main", meadowOrigin], { env: quietEnv() });
+rustGit(meadowTree, "init", "-q", "-b", "main");
+rustGit(meadowTree, "add", ".");
+rustGit(meadowTree, "commit", "-q", "-m", "init");
+rustGit(meadowTree, "remote", "add", "origin", meadowOrigin);
+rustGit(meadowTree, "push", "-q", "-u", "origin", "main");
+rustGit(meadowTree, "switch", "-q", "-c", "site");
+
+test("a push that changes the site's meadow without regenerating its copies is refused with the command that fixes it", () => {
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 2;\n");
+  meadowCommit("site: new dawn");
+  for (const command of ["git push", "git push -u origin site", "git push origin HEAD:main"]) {
+    assert.equal(meadowVerdict(command).verdict, "blocked", command);
+  }
+  const { message } = meadowVerdict();
+  assert.equal(message.trim().split("\n").length, 1);
+  assert.match(message, /packages\/shaders\/ios\/Meadow and packages\/shaders\/windows\/meadow\/page\.ts/);
+  assert.match(message, /apps\/site\/src\/scripts\/meadow\/scene\.ts/);
+  assert.match(message, /`node packages\/shaders\/scripts\/meadow\.mjs`/);
+});
+
+test("a regenerated copy in a working tree the push does not carry still leaves the push refused", () => {
+  meadowGenerate();
+  assert.equal(meadowVerdict().verdict, "blocked");
+});
+
+test("a push that regenerates the meadow's copies with the change is allowed", () => {
+  meadowCommit("meadow: regenerate");
+  assert.equal(meadowVerdict().verdict, "allowed");
+  assert.equal(meadowVerdict("git push origin HEAD:main").verdict, "allowed");
+});
+
+test("a hand edit of a generated meadow copy is refused", () => {
+  writeFileSync(join(meadowTree, meadowCopy), "edited by hand\n");
+  meadowCommit("meadow: hand edit");
+  assert.equal(meadowVerdict().verdict, "blocked");
+  rustGit(meadowTree, "revert", "--no-edit", "HEAD");
+  assert.equal(meadowVerdict().verdict, "allowed");
+});
+
+test("a meadow change with no node_modules says how to install them", () => {
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 3;\n");
+  meadowGenerate();
+  meadowCommit("site: dawn 3");
+  rmSync(join(meadowTree, "node_modules"), { recursive: true, force: true });
+  const { verdict, message } = meadowVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /needs the esbuild package/);
+  assert.match(message, /scripts\/agent\/worktree-setup/);
+  mkdirSync(join(meadowTree, "node_modules", "esbuild"), { recursive: true });
+  assert.equal(meadowVerdict().verdict, "allowed");
+});
+
+test("only the session environment skips the meadow check, and the skip is logged once", () => {
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 4;\n");
+  meadowCommit("site: dawn 4");
+  assert.equal(meadowVerdict("ARDIA_SKIP_PUSH_CHECKS=1 git push").verdict, "blocked");
+  assert.equal(meadowVerdict("git push", { ARDIA_SKIP_PUSH_CHECKS: "1" }).verdict, "allowed");
+  const log = join(rustGit(meadowTree, "rev-parse", "--path-format=absolute", "--git-common-dir"), "ardia-skipped-push-checks.log");
+  assert.equal(readFileSync(log, "utf8").split("\n").filter(Boolean).length, 1);
+});
+
+test("meadow changes that came from origin/main are not the pusher's", () => {
+  rustGit(meadowTree, "push", "-q", "origin", "HEAD:main");
+  rustGit(meadowTree, "fetch", "-q", "origin");
+  rustGit(meadowTree, "switch", "-q", "-c", "after-main", "origin/main");
+  writeFileSync(join(meadowTree, "README.md"), "docs\n");
+  rustGit(meadowTree, "add", "README.md");
+  rustGit(meadowTree, "commit", "-q", "-m", "docs");
+  assert.equal(meadowVerdict().verdict, "allowed");
+});
+
+const conventions = join(root, "conventions");
+const conventionsTree = join(conventions, "tree");
+const conventionsOrigin = join(conventions, "origin.git");
+const checkerSources = join(agentDir, "..", "..", "apps", "browser");
+const helloFile = "apps/browser/src/state/hello/hello.ts";
+
+function conventionsCommit(path, text, message = path) {
+  write(conventionsTree, path, text);
+  rustGit(conventionsTree, "add", "-A");
+  rustGit(conventionsTree, "commit", "-q", "-m", message);
+}
+
+function conventionsVerdict(command = "git push", extraEnv = {}) {
+  const result = spawnSync("python3", [guardOf(shared)], { input: JSON.stringify({ tool_input: { command }, cwd: conventionsTree }), encoding: "utf8", env: quietEnv(extraEnv) });
+  return { verdict: result.status === 2 ? "blocked" : result.status === 0 ? "allowed" : `status ${result.status}: ${result.stderr}`, message: result.stderr };
+}
+
+function conventionsPrePush() {
+  const head = rustGit(conventionsTree, "rev-parse", "HEAD");
+  return spawnSync("python3", [guardOf(shared), "--pre-push", "origin"], {
+    cwd: conventionsTree,
+    input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+    encoding: "utf8",
+    env: quietEnv(),
+  });
+}
+
+write(conventionsTree, "apps/browser/src/conventions.test.mjs", readFileSync(join(checkerSources, "src", "conventions.test.mjs"), "utf8"));
+for (const name of ["houseRules.mjs", "scanners.mjs"]) {
+  write(conventionsTree, `apps/browser/scripts/conventions/${name}`, readFileSync(join(checkerSources, "scripts", "conventions", name), "utf8"));
+}
+write(conventionsTree, "apps/browser/src/conventions-baseline.json", `${JSON.stringify({ "bare-sleep": { "scripts/old-wait.sh": 1 } })}\n`);
+write(conventionsTree, "packages/ardiacore/src/engine/generated/manifest.json", '{"modules":{}}\n');
+write(conventionsTree, "scripts/old-wait.sh", "#!/bin/sh\nsleep 5\n");
+write(conventionsTree, helloFile, "export const hello = 1;\n");
+execFileSync("git", ["init", "-q", "--bare", "-b", "main", conventionsOrigin], { env: quietEnv() });
+rustGit(conventionsTree, "init", "-q", "-b", "main");
+rustGit(conventionsTree, "add", ".");
+rustGit(conventionsTree, "commit", "-q", "-m", "init");
+rustGit(conventionsTree, "remote", "add", "origin", conventionsOrigin);
+rustGit(conventionsTree, "push", "-q", "-u", "origin", "main");
+rustGit(conventionsTree, "switch", "-q", "-c", "topic");
+
+test("a push that adds a stray comment is refused with the convention, the file and how to see it", () => {
+  conventionsCommit(helloFile, "export const hello = 1;\n// a note for later\nexport const more = 2;\n");
+  for (const command of ["git push", "git push -u origin topic", "git push origin HEAD:main"]) {
+    assert.equal(conventionsVerdict(command).verdict, "blocked", command);
+  }
+  const { message } = conventionsVerdict();
+  assert.equal(message.trim().split("\n").length, 1);
+  assert.match(message, /a new comments violation in apps\/browser\/src\/state\/hello\/hello\.ts \(1\)/);
+  assert.match(message, /--show apps\/browser\/src\/state\/hello\/hello\.ts/);
+});
+
+test("plain git push is refused the same way by the pre-push hook", () => {
+  const result = conventionsPrePush();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /comments violation in apps\/browser\/src\/state\/hello\/hello\.ts/);
+});
+
+test("a push that removes the comment again is allowed", () => {
+  conventionsCommit(helloFile, "export const hello = 1;\nexport const more = 2;\n");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+  assert.equal(conventionsPrePush().status, 0);
+});
+
+test("a bare sleep in a script the push adds is refused", () => {
+  conventionsCommit("scripts/wait-for-it.sh", "#!/bin/sh\nsleep 3\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /a new bare-sleep violation in scripts\/wait-for-it\.sh/);
+  rustGit(conventionsTree, "revert", "--no-edit", "HEAD");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+});
+
+test("fixing a baselined violation without lowering its entry is refused, naming the command that lowers it", () => {
+  conventionsCommit("scripts/old-wait.sh", "#!/bin/sh\necho ready\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /scripts\/old-wait\.sh now has fewer bare-sleep violations/);
+  assert.match(message, /--write-baseline/);
+  conventionsCommit("apps/browser/src/conventions-baseline.json", "{}\n");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+});
+
+test("a baseline edit is checked against every file, not only the ones the push changes", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "lowered", "origin/main");
+  conventionsCommit("apps/browser/src/conventions-baseline.json", "{}\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /a new bare-sleep violation in scripts\/old-wait\.sh/);
+});
+
+test("a violation the push did not bring is not the pusher's", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "unrelated", "origin/main");
+  conventionsCommit("README.md", "notes\n");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+});
+
+test("only the session environment skips the conventions check", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "skipped", "origin/main");
+  conventionsCommit(helloFile, "export const hello = 1;\n// skipped note\n");
+  assert.equal(conventionsVerdict("ARDIA_SKIP_PUSH_CHECKS=1 git push").verdict, "blocked");
+  assert.equal(conventionsVerdict("git push", { ARDIA_SKIP_PUSH_CHECKS: "1" }).verdict, "allowed");
+});
+
+test("a copy check reads the pushed commit from an archive, never the working tree", () => {
+  rustGit(meadowTree, "switch", "-q", "-c", "archived", "origin/main");
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 5;\n");
+  meadowGenerate();
+  meadowCommit("site: dawn 5 with its copy");
+  const log = join(meadow, "cwd.log");
+  assert.equal(meadowVerdict("git push", { FAKE_MEADOW_LOG: log }).verdict, "allowed");
+  const ran = readFileSync(log, "utf8").trim().split("\n");
+  assert.equal(ran.length, 1);
+  assert.ok(!ran[0].startsWith(meadowTree) && !ran[0].startsWith(realpathSync(meadowTree)), ran[0]);
+  assert.equal(existsSync(ran[0]), false, "the archive is removed after the check");
+});
+
+function brokenFixture(name = "broken") {
+  const tree = join(root, name, "tree");
+  const origin = join(root, name, "origin.git");
+  write(tree, "packages/shaders/scripts/meadow.mjs", fakeMeadow);
+  write(tree, meadowScene, "export const dawn = 1;\n");
+  write(tree, "scripts/gpui-checks.sh", "#!/bin/sh\nexit 0\n");
+  chmodSync(join(tree, "scripts", "gpui-checks.sh"), 0o644);
+  write(tree, "crates/ardia-ui/src/lib.rs", "pub fn ui() {}\n");
+  write(tree, ".gitignore", "node_modules\n");
+  mkdirSync(join(tree, "node_modules", "esbuild"), { recursive: true });
+  execFileSync("node", ["packages/shaders/scripts/meadow.mjs"], { cwd: tree });
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env: quietEnv() });
+  rustGit(tree, "init", "-q", "-b", "main");
+  rustGit(tree, "add", ".");
+  rustGit(tree, "commit", "-q", "-m", "init");
+  rustGit(tree, "remote", "add", "origin", origin);
+  rustGit(tree, "push", "-q", "-u", "origin", "main");
+  rustGit(tree, "switch", "-q", "-c", "topic");
+  return tree;
+}
+
+function verdictIn(tree, command = "git push") {
+  const result = spawnSync("python3", [guardOf(shared)], { input: JSON.stringify({ tool_input: { command }, cwd: tree }), encoding: "utf8", env: quietEnv() });
+  return { verdict: result.status === 2 ? "blocked" : result.status === 0 ? "allowed" : `status ${result.status}: ${result.stderr}`, message: result.stderr };
+}
+
+test("a Rust check that cannot start refuses a Rust push and leaves the other checks running", () => {
+  const tree = brokenFixture();
+  write(tree, meadowScene, "export const dawn = 2;\n");
+  rustGit(tree, "commit", "-q", "-am", "stale meadow");
+  const stale = verdictIn(tree);
+  assert.equal(stale.verdict, "blocked");
+  assert.match(stale.message, /meadow copies/);
+  rustGit(tree, "reset", "-q", "--hard", "origin/main");
+  write(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
+  rustGit(tree, "commit", "-q", "-am", "rust");
+  const rust = verdictIn(tree);
+  assert.equal(rust.verdict, "blocked");
+  assert.equal(rust.message.trim().split("\n").length, 1);
+  assert.match(rust.message, /could not run/);
+  assert.match(rust.message, /chmod \+x scripts\/gpui-checks\.sh/);
+  rustGit(tree, "reset", "-q", "--hard", "origin/main");
+  write(tree, "README.md", "docs\n");
+  rustGit(tree, "add", "README.md");
+  rustGit(tree, "commit", "-q", "-m", "docs");
+  assert.equal(verdictIn(tree).verdict, "allowed");
+});
+
+test("a conventions checker that cannot scope a push refuses it instead of letting it through", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "unscoped", "origin/main");
+  conventionsCommit("apps/browser/src/conventions.test.mjs", 'console.log("an old checker");\n');
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /could not run/);
+  assert.match(message, /git fetch origin/);
+});
+
+test("a push that deletes a check's generator while changing its inputs is refused, not skipped", () => {
+  rustGit(meadowTree, "switch", "-q", "-c", "no-generator", "origin/main");
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 6;\n");
+  rmSync(join(meadowTree, "packages", "shaders", "scripts", "meadow.mjs"));
+  meadowCommit("site: dawn 6 without the generator");
+  const { verdict, message } = meadowVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /deletes packages\/shaders\/scripts\/meadow\.mjs/);
+});
+
+test("a push that deletes the conventions baseline while changing scanned files is refused, not skipped", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "no-baseline", "origin/main");
+  rmSync(join(conventionsTree, "apps", "browser", "src", "conventions-baseline.json"));
+  conventionsCommit(helloFile, "export const hello = 7;\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /deletes apps\/browser\/src\/conventions-baseline\.json/);
+});
+
+test("a push from a checkout git cannot resolve is refused, in both hooks", () => {
+  const broken = join(root, "unresolvable");
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(join(broken, ".git"), `gitdir: ${join(root, "missing-git-dir")}\n`);
+  const claude = verdictIn(broken);
+  assert.equal(claude.verdict, "blocked");
+  assert.match(claude.message, /could not resolve/);
+  const prePush = spawnSync("python3", [guardOf(shared), "--pre-push", "origin"], { cwd: broken, input: `refs/heads/x ${"1".repeat(40)} refs/heads/x ${"0".repeat(40)}\n`, encoding: "utf8", env: quietEnv() });
+  assert.equal(prePush.status, 1);
+  const nowhere = join(root, "not-a-repository");
+  mkdirSync(nowhere, { recursive: true });
+  assert.equal(verdictIn(nowhere).verdict, "allowed");
+});
+
+test("a diff git cannot compute refuses the push instead of reading as no changes", () => {
+  const tree = brokenFixture("unreadable");
+  write(tree, "apps/site/src/scripts/meadow/extra/scene.ts", "export const deep = 1;\n");
+  rustGit(tree, "add", "-A");
+  rustGit(tree, "commit", "-q", "-m", "deep scene");
+  const subtree = rustGit(tree, "rev-parse", "HEAD:apps/site/src/scripts/meadow/extra");
+  rmSync(join(tree, ".git", "objects", subtree.slice(0, 2), subtree.slice(2)));
+  const { verdict, message } = verdictIn(tree);
+  assert.equal(verdict, "blocked");
+  assert.match(message, /could not judge/);
+});
+
+test("a changed file whose name git quotes is still checked", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "quoted", "origin/main");
+  conventionsCommit("apps/browser/src/state/hello/h\u00e9llo.ts", "export const a = 1;\n// an accented note\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /comments violation in apps\/browser\/src\/state\/hello\/h\u00e9llo\.ts/);
+});
+
+test("a LICENSE that changes which files are scanned gets the full scan", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "vendored", "origin/main");
+  conventionsCommit("scripts/LICENSE", "MIT\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /scripts\/old-wait\.sh now has fewer bare-sleep violations/);
+});
+
+test("fixture commits work where the developer signs every commit", () => {
+  const config = join(root, "signing.gitconfig");
+  writeFileSync(config, "[commit]\n\tgpgSign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = false\n");
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = config;
+  try {
+    const tree = brokenFixture("signed");
+    assert.match(rustGit(tree, "rev-parse", "HEAD"), /^[0-9a-f]{40}$/);
+  } finally {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+  }
+});
+
+test("the conventions baseline is judged by the checker of the same revision", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "paired", "origin/main");
+  const older = rustGit(conventionsTree, "rev-parse", "HEAD");
+  rustGit(conventionsTree, "switch", "-q", "-c", "stricter-main", "origin/main");
+  const checker = join(conventionsTree, "apps", "browser", "src", "conventions.test.mjs");
+  writeFileSync(checker, readFileSync(checker, "utf8").replace("const SIZE_CAP = { js: 400, native: 600 };", "const SIZE_CAP = { js: 1, native: 600 };"));
+  rustGit(conventionsTree, "commit", "-q", "-am", "main: a stricter size rule");
+  rustGit(conventionsTree, "push", "-q", "origin", "HEAD:main");
+  rustGit(conventionsTree, "fetch", "-q", "origin");
+  rustGit(conventionsTree, "switch", "-q", "paired");
+  assert.equal(rustGit(conventionsTree, "rev-parse", "HEAD"), older);
+  conventionsCommit(helloFile, "export const hello = 1;\nexport const two = 2;\n");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+});
+

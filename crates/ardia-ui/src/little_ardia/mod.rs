@@ -70,6 +70,7 @@ pub struct LittleArdiaWindowView {
     menu: Option<(crate::msg::MenuTarget, gpui::Point<gpui::Pixels>)>,
     _store: StoreLink,
     _page_swipes: crate::host_data::HostLink,
+    full_screen_counts: crate::window::page_full_screen::EntryCounts,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,7 +93,13 @@ impl LittleArdiaWindowView {
         let panel = CommandPanel::new(cx);
         let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
         let little_find = find::LittleFind::new(cx);
+        let focus = cx.focus_handle();
         let subscriptions = vec![
+            cx.on_focus(&focus, window, |_, window, cx| {
+                cx.defer_in(window, |this, window, cx| {
+                    this.return_focus_to_page(window, cx)
+                })
+            }),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
             cx.subscribe_in(&little_find.input, window, Self::on_find_input),
             cx.subscribe_in(&little_find.replace, window, Self::on_replace_input),
@@ -132,7 +139,7 @@ impl LittleArdiaWindowView {
             look,
             panel,
             find: little_find,
-            focus: cx.focus_handle(),
+            focus,
             rename,
             natives: NativeViews::default(),
             backdrop: BackdropDriver::default(),
@@ -149,6 +156,7 @@ impl LittleArdiaWindowView {
             menu: None,
             _store: store,
             _page_swipes: page_swipes,
+            full_screen_counts: Default::default(),
             _subscriptions: subscriptions,
         };
         view.backdrop.aim(
@@ -193,6 +201,21 @@ impl LittleArdiaWindowView {
             window.remove_window();
             return;
         };
+        let full_page = self
+            .state
+            .fullscreen_tab(self.window_id.as_str())
+            .map(|tab| tab.id.clone());
+        self.full_screen_counts.note(
+            full_page.as_ref(),
+            crate::window::page_full_screen::entry_kind(false, window.is_fullscreen()),
+        );
+        let attached = self
+            .state
+            .active_tab(self.window_id.as_str())
+            .is_some_and(|tab| self.natives.focus_handle(&tab.id, cx).is_some());
+        if attached && self.focus.is_focused(window) {
+            self.return_focus_to_page(window, cx);
+        }
         if let Some(ardia_state::windows::Popover::Custom(name)) = &little.chrome.popover
             && let Some(command) = name.strip_prefix("command:").map(str::to_owned)
         {
@@ -298,6 +321,17 @@ impl LittleArdiaWindowView {
         self.sync(Topics::ALL, window, cx);
     }
 
+    fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self
+            .state
+            .active_tab(self.window_id.as_str())
+            .is_some_and(|tab| !tab.url.is_empty());
+        if shown && self.focus.is_focused(window) && !self.panel.is_open() {
+            ardia_telemetry::counts::count("page_focus_returns_to_page");
+            self.refocus_page(window, cx);
+        }
+    }
+
     fn refocus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self
             .state
@@ -307,9 +341,15 @@ impl LittleArdiaWindowView {
         match tab {
             Some(tab) if self.natives.focus(&tab, window, cx) => {
                 let host = Arc::clone(&self.host);
+                let page_focus = self.natives.focus_handle(&tab, cx);
                 window.on_next_frame(move |window, _| {
-                    window.on_next_frame(move |_, _| {
-                        host.focus_page(tab);
+                    window.on_next_frame(move |window, _| {
+                        if page_focus
+                            .as_ref()
+                            .is_some_and(|handle| handle.is_focused(window))
+                        {
+                            host.focus_page(tab);
+                        }
                     });
                     window.refresh();
                 });

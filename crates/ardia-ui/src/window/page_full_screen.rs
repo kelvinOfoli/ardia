@@ -86,6 +86,60 @@ impl PageFullScreen {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    TookWindow,
+    InFullWindow,
+    InWindow,
+}
+
+impl EntryKind {
+    fn field(self) -> &'static str {
+        match self {
+            Self::TookWindow => "page_full_screens_took_window",
+            Self::InFullWindow => "page_full_screens_in_full_window",
+            Self::InWindow => "page_full_screens_in_window",
+        }
+    }
+}
+
+pub fn entry_kind(takes_window: bool, window_full: bool) -> EntryKind {
+    match (takes_window, window_full) {
+        (_, true) => EntryKind::InFullWindow,
+        (true, false) => EntryKind::TookWindow,
+        (false, false) => EntryKind::InWindow,
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct EntryCounts {
+    shown: Option<TabId>,
+}
+
+impl EntryCounts {
+    pub fn note(&mut self, page: Option<&TabId>, kind: EntryKind) {
+        for (field, by) in self.changes(page, kind) {
+            ardia_telemetry::counts::add(field, by);
+        }
+    }
+
+    pub fn changes(&mut self, page: Option<&TabId>, kind: EntryKind) -> Vec<(&'static str, u64)> {
+        if self.shown.as_ref() == page {
+            return Vec::new();
+        }
+        let mut changes = Vec::new();
+        if self.shown.is_some() {
+            changes.push(("page_full_screens_left", 1));
+        }
+        if page.is_some() {
+            changes.push(("page_full_screens_entered", 1));
+            changes.push((kind.field(), 1));
+        }
+        self.shown = page.cloned();
+        changes
+    }
+}
+
 pub const DRAW_WAIT: Duration = Duration::from_millis(400);
 pub const COVER_LIMIT: Duration = Duration::from_secs(4);
 pub const UNCOVER_AFTER_DRAW: Duration = Duration::from_millis(34);
@@ -235,6 +289,45 @@ mod tests {
 
     fn tab() -> TabId {
         TabId::new("video")
+    }
+
+    #[test]
+    fn full_screen_entries_are_counted_once_by_kind_and_every_exit_is_counted() {
+        let mut counts = EntryCounts::default();
+        assert!(counts.changes(None, EntryKind::TookWindow).is_empty());
+        assert_eq!(
+            counts.changes(Some(&tab()), entry_kind(true, false)),
+            vec![
+                ("page_full_screens_entered", 1),
+                ("page_full_screens_took_window", 1)
+            ]
+        );
+        assert!(
+            counts
+                .changes(Some(&tab()), entry_kind(true, true))
+                .is_empty(),
+            "the window growing around the same page isn't another entry"
+        );
+        assert_eq!(
+            counts.changes(None, entry_kind(true, true)),
+            vec![("page_full_screens_left", 1)]
+        );
+        assert_eq!(
+            counts.changes(Some(&tab()), entry_kind(true, true)),
+            vec![
+                ("page_full_screens_entered", 1),
+                ("page_full_screens_in_full_window", 1)
+            ]
+        );
+        let other = TabId::new("other");
+        assert_eq!(
+            counts.changes(Some(&other), entry_kind(false, false)),
+            vec![
+                ("page_full_screens_left", 1),
+                ("page_full_screens_entered", 1),
+                ("page_full_screens_in_window", 1)
+            ]
+        );
     }
 
     #[test]

@@ -51,8 +51,12 @@ working_tree() {
 }
 
 own_changes() {
-  git diff --raw --no-renames --no-abbrev "$1" "$2" -- "${rust_inputs[@]}" |
-    awk -F '\t' '{ split($1, mode, " "); print "change " mode[4] " " $2 }'
+  local meta path sha
+  git diff --raw -z --no-renames --no-abbrev "$1" "$2" -- "${rust_inputs[@]}" |
+    while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+      read -r _ _ _ sha _ <<<"$meta"
+      printf 'change %s %s\n' "$sha" "$path"
+    done
 }
 
 touched_crates() {

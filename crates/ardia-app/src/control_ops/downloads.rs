@@ -205,13 +205,13 @@ fn open_or_reveal(c: &AppCoordinator, p: &Value, reveal: bool) -> Result<Value, 
     }
     #[cfg(target_os = "macos")]
     {
-        let path = std::path::PathBuf::from(&d.path);
         let opened = if reveal {
-            ardia_engine::macos::platform::reveal_in_finder(&[path])
+            ardia_engine::macos::platform::reveal_in_finder(&[std::path::PathBuf::from(&d.path)])
+                .unwrap_or(false)
         } else {
-            ardia_engine::macos::platform::open_path(&path)
+            c.open_download_file(&d.path)
         };
-        if !opened.unwrap_or(false) {
+        if !opened {
             return Err(gone());
         }
     }

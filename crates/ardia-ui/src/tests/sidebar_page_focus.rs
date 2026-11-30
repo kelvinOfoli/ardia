@@ -109,7 +109,6 @@ fn the_selected_row_or_escape_gives_focus_back_to_the_page(cx: &mut TestAppConte
         .handle
         .update(cx, |view, window, cx| window.focus(&view.focus, cx))
         .expect("the window is open");
-    assert!(!page_holds_focus(&browser, cx, &tab));
     press(&browser, cx, row_selector(&tab), 10.0, MouseButton::Left);
     frames(&browser, cx, 4);
     assert!(

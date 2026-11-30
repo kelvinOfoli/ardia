@@ -43,9 +43,10 @@ pub fn keep_drawing(cx: &mut App) {
             cx.background_executor().timer(HIDDEN_FRAME_EVERY).await;
             cx.update(|cx| {
                 for handle in cx.windows() {
-                    let _ = handle.update(cx, |_, window, cx| {
-                        ardia_ui::window::panes::keep_alive(window, cx);
-                        request_frame(window);
+                    let _ = handle.update(cx, |_, window, _| {
+                        if window.wants_frame() {
+                            request_frame(window);
+                        }
                     });
                 }
             });

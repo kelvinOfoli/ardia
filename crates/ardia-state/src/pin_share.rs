@@ -197,9 +197,33 @@ pub fn is_page_unloaded(s: &BrowserState, id: &TabId) -> bool {
     if !needs_page {
         return false;
     }
-    let key = t.pin_key();
-    let live = s.tabs.values().any(|x| has_page(x) && x.pin_key() == key);
+    let live = live_pin_keys(&s.tabs).contains(t.pin_key());
     !live || holder_of(s, id).is_none()
+}
+
+type LivePinKeys = Arc<HashSet<String>>;
+
+thread_local! {
+    static LIVE_PIN_KEYS: std::cell::RefCell<Option<(Arc<TabMap>, LivePinKeys)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn live_pin_keys(tabs: &Arc<TabMap>) -> LivePinKeys {
+    LIVE_PIN_KEYS.with(|cell| {
+        if let Some((seen, keys)) = cell.borrow().as_ref()
+            && Arc::ptr_eq(seen, tabs)
+        {
+            return Arc::clone(keys);
+        }
+        let keys: LivePinKeys = Arc::new(
+            tabs.values()
+                .filter(|x| has_page(x))
+                .map(|x| x.pin_key().to_owned())
+                .collect(),
+        );
+        *cell.borrow_mut() = Some((Arc::clone(tabs), Arc::clone(&keys)));
+        keys
+    })
 }
 
 pub fn frozen_ids(s: &BrowserState) -> Vec<TabId> {

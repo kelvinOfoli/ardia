@@ -227,6 +227,26 @@ fn sessions_survive_actions_and_a_reload() {
     );
 }
 
+fn without_settings_added_since(copy: &Value, mut saved: Value) -> Value {
+    let known: Vec<String> = copy["settings"]
+        .as_object()
+        .map(|settings| settings.keys().cloned().collect())
+        .unwrap_or_default();
+    if let Some(settings) = saved["settings"].as_object_mut() {
+        settings.retain(|key, _| known.contains(key));
+    }
+    saved
+}
+
+#[test]
+fn settings_added_after_a_profile_copy_dont_count_as_a_change() {
+    let copy = serde_json::json!({ "settings": { "kept": 1 }, "tabs": [] });
+    let saved = serde_json::json!({ "settings": { "kept": 1, "newer": true }, "tabs": [] });
+    assert_eq!(without_settings_added_since(&copy, saved), copy);
+    let changed = serde_json::json!({ "settings": { "kept": 2, "newer": true }, "tabs": [] });
+    assert_ne!(without_settings_added_since(&copy, changed), copy);
+}
+
 fn copy_real_profile(names: &[&str]) -> Option<(tempfile::TempDir, DataDir)> {
     let source = Path::new(REAL_PROFILE);
     if !source.join(SESSION).exists() {
@@ -259,9 +279,10 @@ fn the_owners_real_profile_round_trips_when_present() {
     assert_eq!(report.source, SessionSource::Primary);
     assert_eq!(report.dropped_rows, 0);
     check_invariants(&state);
+    let expected = launch_stamped(&original, &state);
     assert_same_document(
-        &launch_stamped(&original, &state),
-        &state.to_session_value(),
+        &expected,
+        &without_settings_added_since(&expected, state.to_session_value()),
     );
     let downloads: Value =
         serde_json::from_slice(&std::fs::read(data.root().join("downloads.json")).unwrap())

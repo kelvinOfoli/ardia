@@ -59,6 +59,7 @@ class CompletingFieldPropsTest {
         "autoFocus" to true,
         "fieldLabel" to "Search",
         "revealFocus" to 0.0,
+        "parked" to false,
     )
 
     @Test

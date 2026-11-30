@@ -71,7 +71,10 @@ class CompletingFieldView(context: Context, appContext: AppContext) : ExpoView(c
                 val suffixChanged = input.focus(focused)
                 onFocusChange(mapOf("focused" to focused))
                 if (suffixChanged) suffixChanged()
-                if (!focused) applyPendingText()
+                if (!focused) {
+                    applyPendingText()
+                    post { applyParked() }
+                }
             }
             setOnEditorActionListener { _, action, event ->
                 val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
@@ -140,6 +143,7 @@ class CompletingFieldView(context: Context, appContext: AppContext) : ExpoView(c
     var autoCapitalize: String? = null
     var autoFocus: Boolean = false
     var revealFocusProp: Int = 0
+    var parkedProp: Boolean = false
     private var focusedOnce = false
     private var revealedFor = 0
 
@@ -149,6 +153,7 @@ class CompletingFieldView(context: Context, appContext: AppContext) : ExpoView(c
         applyPendingText()
         setKeyboard(keyboardType, autoCorrect, autoCapitalize)
         applyRevealFocus()
+        applyParked()
         if (autoFocus && !focusedOnce) {
             focusedOnce = true
             post { focusField() }
@@ -193,7 +198,24 @@ class CompletingFieldView(context: Context, appContext: AppContext) : ExpoView(c
 
     private val keyboard by lazy { FieldKeyboard(editor) }
 
+    private fun applyParked() {
+        if (FieldParking.parks(parkedProp, revealFocusProp, editor.isFocused)) park() else unpark()
+    }
+
+    private fun park() {
+        if (editor.parent !== this) return
+        removeView(editor)
+        if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB completion field parked")
+    }
+
+    private fun unpark() {
+        if (editor.parent === this) return
+        addView(editor, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        layOutAgain.run()
+    }
+
     fun focusField() {
+        unpark()
         editor.requestFocus()
         keyboard.open()
     }
@@ -351,6 +373,10 @@ class SuffixEditText(context: Context, private val suffix: () -> String, private
         canvas.drawText(shown, left, baseline, textPaint)
         canvas.restore()
     }
+}
+
+internal object FieldParking {
+    fun parks(parked: Boolean, revealFocus: Int, focused: Boolean): Boolean = parked && revealFocus == 0 && !focused
 }
 
 internal object RevealFocus {

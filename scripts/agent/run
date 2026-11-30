@@ -16,6 +16,8 @@
 #   --ci             go straight to CI.
 #   --artifact PATH  a repository-relative file or folder the command makes; a CI run sends it back to the same path.
 #   --timeout SECS   how long to wait for the CI run (default 5400). Run this with run_in_background.
+# The run is checked once after 60 s and then every 30 s (AC_RUN_FIRST_POLL, AC_RUN_POLL), 60 s after an API error:
+# every agent shares one GitHub API budget of 5,000 calls an hour.
 # A passing `scripts/gpui-checks.sh` run on CI that includes fmt and clippy is recorded in the git dir's
 # gpui-checks-ci; scripts/agent/guard-git checks that record against GitHub (the run, its workflow, its commit's Rust
 # files) before it lets a Rust push through. `--touched` is resolved here into the crate list, so the record names the
@@ -126,7 +128,14 @@ GIT_INDEX_FILE="$index" git add -u >/dev/null 2>&1
 skipped=()
 while IFS= read -r -d '' path; do
   name=${path##*/}
-  size=$(stat -f %z "$path" 2>/dev/null || stat -c %s "$path" 2>/dev/null || echo 0)
+  if [[ -L "$path" ]]; then
+    target=$(readlink -- "$path")
+    size=${#target}
+  elif [[ -f "$path" ]]; then
+    size=$(wc -c < "$path" 2>/dev/null || echo 0)
+  else
+    size=0
+  fi
   case "$name" in
     .env | .env.* | *.pem | *.p12 | *.p8 | *.key | *.mobileprovision | *credential* | *secret* | id_rsa* | id_ed25519*)
       skipped+=("$path (secret-like name)")
@@ -174,25 +183,22 @@ if [[ -z "$run_id" ]]; then
   delete_branch
   exit 75
 fi
-url=""
-for _ in $(seq 1 20); do
-  url=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq .html_url 2>/dev/null) && [[ $url == https://* ]] && break
-  url=""
-  sleep 3
-done
-[[ -n "$url" ]] || url="run $run_id"
+url=$(printf '%s' "$dispatch" | sed -n 's/.*"html_url":[[:space:]]*"\(https:[^"]*\)".*/\1/p' | awk 'NR == 1')
+[[ -n "$url" ]] || url="https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)/actions/runs/$run_id"
 say "CI run $url (commit ${commit:0:12}, $command_line)"
 
 deadline=$(($(date +%s) + timeout))
 state=""
+pause=${AC_RUN_FIRST_POLL:-60}
 while :; do
-  state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || state=""
+  sleep "$pause"
+  pause=${AC_RUN_POLL:-30}
+  state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=60; }
   [[ "$state" == completed* ]] && break
   if (($(date +%s) >= deadline)); then
     say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"
     exit 75
   fi
-  sleep 15
 done
 conclusion=${state#completed }
 delete_branch

@@ -20,6 +20,10 @@ internal object LookTrace {
     }
 
     fun flag(name: String, on: Boolean) = counter(name, if (on) 1L else 0L)
+
+    fun section(what: String, who: String): String = "$what $who".take(SECTION_MOST)
+
+    const val SECTION_MOST = 120
 }
 
 internal object SampleHoldRules {

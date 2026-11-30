@@ -369,7 +369,6 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                 .border(px(0.5))
                 .border_color(color(frame.outer_rim)),
         );
-    let chrome = pinchable(chrome, shown.on_pinch.as_ref());
     let side = (placement != PeekButtons::Top).then(|| {
         let left = if placement == PeekButtons::Left {
             card.x - SIDE_GAP - SMALL_BAR_BUTTON
@@ -400,6 +399,7 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                     .child(shaped_small_button(c, button, SMALL_BAR_BUTTON / 2.0))
             }))
     });
+    let chrome = pinchable(chrome, shown.on_pinch.as_ref());
     let page_layer = div()
         .id("peek-page")
         .debug_selector(|| "peek-page".into())
@@ -426,12 +426,13 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                 rest: g.rest,
                 top: f.top_radius / page_scale_safe,
                 bottom: f.bottom_radius / page_scale_safe,
+                card_gap: c.layout.frame.inset / page_scale_safe,
+                card_radius: SMALL_WINDOW_RADIUS / page_scale_safe,
                 fill,
             },
             f.chrome_alpha,
         ));
-    let page_layer = pinchable(page_layer, shown.on_pinch.as_ref());
-    div()
+    let overlay = div()
         .id("peek-overlay")
         .debug_selector(|| "peek-overlay".into())
         .absolute()
@@ -439,7 +440,8 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
         .top(px(area.y))
         .w(px(area.w))
         .h(px(area.h))
-        .occlude()
+        .occlude();
+    pinchable(overlay, shown.on_pinch.as_ref())
         .child(
             div()
                 .id("peek-scrim")
@@ -469,6 +471,8 @@ pub struct PageFillets {
     pub rest: Rect,
     pub top: f32,
     pub bottom: f32,
+    pub card_gap: f32,
+    pub card_radius: f32,
     pub fill: ThemedFill,
 }
 
@@ -497,6 +501,50 @@ fn fillet_path(
     path.build().ok()
 }
 
+const ARC_STEPS: usize = 12;
+
+pub fn fillet_outline(radius: f32, gap: f32, card_radius: f32) -> Option<Vec<[f32; 2]>> {
+    let center = card_radius - gap;
+    if radius <= 0.0 || center <= 0.0 || std::f32::consts::SQRT_2 * center <= card_radius {
+        return None;
+    }
+    let edge = center - (card_radius * card_radius - center * center).sqrt();
+    if edge >= radius {
+        return None;
+    }
+    let arc = |c: [f32; 2], r: f32, from: f32, to: f32| {
+        (0..=ARC_STEPS).map(move |i| {
+            let a = from + (to - from) * i as f32 / ARC_STEPS as f32;
+            [c[0] + r * a.cos(), c[1] + r * a.sin()]
+        })
+    };
+    let pi = std::f32::consts::PI;
+    let mut points: Vec<[f32; 2]> = arc([radius, radius], radius, pi, 1.5 * pi).collect();
+    let from = (-center).atan2(edge - center);
+    let to = (edge - center).atan2(-center);
+    points.extend(arc([center, center], card_radius, from, to));
+    Some(points)
+}
+
+fn clipped_fillet_path(
+    origin: gpui::Point<gpui::Pixels>,
+    corner: [f32; 2],
+    away: [f32; 2],
+    outline: &[[f32; 2]],
+) -> Option<gpui::Path> {
+    let at = |[u, v]: [f32; 2]| {
+        origin + gpui::point(px(corner[0] + away[0] * u), px(corner[1] + away[1] * v))
+    };
+    let mut points = outline.iter().copied();
+    let mut path = gpui::PathBuilder::fill();
+    path.move_to(at(points.next()?));
+    for point in points {
+        path.line_to(at(point));
+    }
+    path.close();
+    path.build().ok()
+}
+
 fn page_fillets(fillets: PageFillets, alpha: f32) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},
@@ -518,13 +566,19 @@ fn page_fillets(fillets: PageFillets, alpha: f32) -> impl IntoElement {
                 ([w, h], [-1.0, -1.0], fillets.bottom),
                 ([0.0, h], [1.0, -1.0], fillets.bottom),
             ];
-            for (corner, away, radius) in corners {
+            for (index, (corner, away, radius)) in corners.into_iter().enumerate() {
                 if radius <= 0.0 {
                     continue;
                 }
                 let mut color = card_fill_at(&fillets, card_point(corner[0], corner[1]));
                 color.a *= alpha.clamp(0.0, 1.0);
-                if let Some(path) = fillet_path(bounds.origin, corner, away, radius) {
+                let card_corner = index >= 2;
+                let outline = fillet_outline(radius, fillets.card_gap, fillets.card_radius);
+                let path = match outline.filter(|_| card_corner) {
+                    Some(outline) => clipped_fillet_path(bounds.origin, corner, away, &outline),
+                    None => fillet_path(bounds.origin, corner, away, radius),
+                };
+                if let Some(path) = path {
                     window.paint_path(path, color);
                 }
             }
@@ -536,20 +590,37 @@ fn page_fillets(fillets: PageFillets, alpha: f32) -> impl IntoElement {
 
 pub const NATIVE_CORNER_INSIDE_FILLET: f32 = 0.6;
 
-pub fn peek_native_corners(shown: &PeekFrame) -> gpui::Corners<gpui::Pixels> {
+pub fn native_corner_inside_card(gap: f32, card_radius: f32) -> f32 {
+    let sqrt2 = std::f32::consts::SQRT_2;
+    let reach = sqrt2 * (card_radius - gap.max(0.0)) - card_radius;
+    if reach <= 0.0 {
+        0.0
+    } else {
+        reach / (sqrt2 - 1.0) + 0.5
+    }
+}
+
+pub fn peek_native_corners(shown: &PeekFrame, gap: f32) -> gpui::Corners<gpui::Pixels> {
     let scale = shown.page.s.max(1e-3);
-    let inside = if shown.chrome_alpha >= LEAST_SHOWN_OPACITY {
+    let filleted = shown.chrome_alpha >= LEAST_SHOWN_OPACITY;
+    let inside = if filleted {
         NATIVE_CORNER_INSIDE_FILLET
     } else {
         1.0
     };
     let top = gpui::px(shown.top_radius / scale * inside);
-    let bottom = gpui::px(shown.bottom_radius / scale * inside);
+    let bottom_radius = shown.bottom_radius / scale;
+    let bottom = if filleted && bottom_radius > 0.0 {
+        let floor = native_corner_inside_card(gap / scale, SMALL_WINDOW_RADIUS / scale);
+        (bottom_radius * inside).max(floor).min(bottom_radius)
+    } else {
+        bottom_radius * inside
+    };
     gpui::Corners {
         top_left: top,
         top_right: top,
-        bottom_right: bottom,
-        bottom_left: bottom,
+        bottom_right: gpui::px(bottom),
+        bottom_left: gpui::px(bottom),
     }
 }
 
@@ -671,6 +742,8 @@ mod tests {
             rest: Rect::new(109.0, 88.0, 382.0, 253.0),
             top: 10.0,
             bottom: 10.0,
+            card_gap: 9.0,
+            card_radius: SMALL_WINDOW_RADIUS,
             fill,
         };
         let top = card_fill_at(&fillets, [300.0, 50.0]);
@@ -691,5 +764,72 @@ mod tests {
         assert_eq!(peek_label(&tab), "Peek");
         tab.url = "https://www.example.com/a".into();
         assert!(peek_label(&tab).starts_with("Peek: "));
+    }
+
+    fn inside_card(point: [f32; 2], gap: f32) -> bool {
+        let center = SMALL_WINDOW_RADIUS - gap;
+        let du = point[0] - center;
+        let dv = point[1] - center;
+        let beyond_corner = point[0] < center && point[1] < center;
+        !beyond_corner || (du * du + dv * dv).sqrt() <= SMALL_WINDOW_RADIUS + 0.01
+    }
+
+    #[test]
+    fn a_thin_frame_keeps_the_page_corner_inside_the_peek_cards_rounding() {
+        for gap in [1.0f32, 2.0, 3.0] {
+            let radius = crate::content::peek_motion::concentric_with_card(6.0, gap);
+            assert_eq!(radius, SMALL_WINDOW_RADIUS - gap);
+            let outline = fillet_outline(radius, gap, SMALL_WINDOW_RADIUS)
+                .unwrap_or_else(|| panic!("a {gap} px frame needs a clipped fillet"));
+            assert!(
+                outline
+                    .iter()
+                    .all(|p| p[0] >= -0.01 && p[1] >= -0.01 && inside_card(*p, gap)),
+                "{gap} px: every fillet point stays inside the card and the page: {outline:?}"
+            );
+            let native = native_corner_inside_card(gap, SMALL_WINDOW_RADIUS);
+            assert!(
+                native <= radius,
+                "{gap} px: the native corner stays under the fillet"
+            );
+            let reach = native * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+            assert!(
+                inside_card([reach, reach], gap),
+                "{gap} px: the page's own corner stays inside the card"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wide_frame_keeps_the_old_fillet_and_corner() {
+        assert!(fillet_outline(10.0, 9.0, SMALL_WINDOW_RADIUS).is_none());
+        assert_eq!(native_corner_inside_card(9.0, SMALL_WINDOW_RADIUS), 0.0);
+        assert_eq!(
+            crate::content::peek_motion::concentric_with_card(10.0, 9.0),
+            10.0
+        );
+        assert_eq!(
+            crate::content::peek_motion::concentric_with_card(0.0, 1.0),
+            0.0
+        );
+    }
+
+    #[test]
+    fn the_native_page_corner_grows_only_where_the_frame_is_thin() {
+        let frame = |bottom: f32| PeekFrame {
+            top_radius: bottom,
+            bottom_radius: bottom,
+            chrome_alpha: 1.0,
+            ..PeekFrame::default()
+        };
+        let thin = peek_native_corners(&frame(15.0), 1.0);
+        assert!(f32::from(thin.bottom_left) > 15.0 * NATIVE_CORNER_INSIDE_FILLET);
+        assert!(f32::from(thin.bottom_left) <= 15.0);
+        assert_eq!(f32::from(thin.top_left), 15.0 * NATIVE_CORNER_INSIDE_FILLET);
+        let wide = peek_native_corners(&frame(10.0), 9.0);
+        assert_eq!(
+            f32::from(wide.bottom_left),
+            10.0 * NATIVE_CORNER_INSIDE_FILLET
+        );
     }
 }

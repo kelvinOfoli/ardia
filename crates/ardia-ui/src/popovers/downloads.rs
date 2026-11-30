@@ -225,7 +225,7 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
             }
         })
         .when(done, |this| {
-            this.on_click(c.emit.click(Msg::OpenPath(download.path.clone())))
+            this.on_click(c.emit.click(Msg::OpenDownload(download.path.clone())))
         })
         .when(done, |this| {
             crate::primitives::file_drag::drags_file(
@@ -1008,7 +1008,7 @@ pub fn download_menu(download: &Download, opens_when_done: bool) -> Vec<MenuEntr
             MenuItem::new("open", "Open")
                 .icon(Icon::Share)
                 .enabled(exists)
-                .msg(Msg::OpenPath(download.path.clone()))
+                .msg(Msg::OpenDownload(download.path.clone()))
                 .entry(),
             MenuItem::new(
                 "reveal",

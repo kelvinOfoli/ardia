@@ -344,11 +344,84 @@ pub fn descendants(groups: &Groups, id: &str) -> Vec<GroupId> {
 }
 
 pub fn innermost_group_of(groups: &Groups, tab: &str) -> Option<GroupId> {
-    groups
-        .values()
-        .filter(|g| g.tab_ids.iter().any(|t| t == tab))
-        .max_by_key(|g| depth(groups, g.id.as_str()))
-        .map(|g| g.id.clone())
+    group_index(groups).innermost.get(tab).cloned()
+}
+
+pub fn in_pinned_group(groups: &Groups, tab: &str) -> bool {
+    group_index(groups).pinned.contains(tab)
+}
+
+#[derive(Default)]
+pub struct GroupIndex {
+    pub innermost: HashMap<TabId, GroupId>,
+    pub pinned: HashSet<TabId>,
+}
+
+const GROUP_INDEXES_KEPT: usize = 4;
+
+type KeptGroupIndex = (Vec<Arc<TabGroup>>, Arc<GroupIndex>);
+
+thread_local! {
+    static GROUP_INDEX: std::cell::RefCell<Vec<KeptGroupIndex>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn same_groups(seen: &[Arc<TabGroup>], groups: &Groups) -> bool {
+    seen.len() == groups.len()
+        && seen
+            .iter()
+            .zip(groups.values())
+            .all(|(seen, group)| Arc::ptr_eq(seen, group))
+}
+
+pub fn group_index(groups: &Groups) -> Arc<GroupIndex> {
+    GROUP_INDEX.with(|cell| {
+        let mut kept = cell.borrow_mut();
+        if let Some(at) = kept.iter().position(|(seen, _)| same_groups(seen, groups)) {
+            let hit = kept.remove(at);
+            let index = Arc::clone(&hit.1);
+            kept.push(hit);
+            return index;
+        }
+        let index = Arc::new(GroupIndex {
+            innermost: build_innermost_index(groups),
+            pinned: pinned_group_members(groups),
+        });
+        let identity = groups.values().cloned().collect();
+        kept.push((identity, Arc::clone(&index)));
+        let over = kept.len().saturating_sub(GROUP_INDEXES_KEPT);
+        kept.drain(..over);
+        index
+    })
+}
+
+thread_local! {
+    static INNERMOST_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn innermost_index_builds() -> u64 {
+    INNERMOST_BUILDS.with(std::cell::Cell::get)
+}
+
+fn build_innermost_index(groups: &Groups) -> HashMap<TabId, GroupId> {
+    INNERMOST_BUILDS.with(|builds| builds.set(builds.get() + 1));
+    let mut best: HashMap<TabId, (usize, GroupId)> = HashMap::new();
+    for group in groups.values() {
+        let at = depth(groups, group.id.as_str());
+        for tab in &group.tab_ids {
+            match best.get_mut(tab) {
+                Some((deepest, id)) if at >= *deepest => {
+                    *deepest = at;
+                    *id = group.id.clone();
+                }
+                Some(_) => {}
+                None => {
+                    best.insert(tab.clone(), (at, group.id.clone()));
+                }
+            }
+        }
+    }
+    best.into_iter().map(|(tab, (_, id))| (tab, id)).collect()
 }
 
 pub fn pinned_group_members(groups: &Groups) -> HashSet<TabId> {
@@ -657,6 +730,78 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<TabId> {
         list.iter().map(|t| TabId::new(*t)).collect()
+    }
+
+    fn innermost_by_scan(groups: &Groups, tab: &str) -> Option<GroupId> {
+        groups
+            .values()
+            .filter(|g| g.tab_ids.iter().any(|t| t == tab))
+            .max_by_key(|g| depth(groups, g.id.as_str()))
+            .map(|g| g.id.clone())
+    }
+
+    #[test]
+    fn the_innermost_index_answers_as_the_scan_did_and_follows_changes() {
+        let mut groups: Groups = [
+            group("outer", None, &["1", "2", "3"]),
+            group("inner", Some("outer"), &["2", "3"]),
+            group("deep", Some("inner"), &["3"]),
+            group("twin", Some("outer"), &["3", "4"]),
+            group("loop-a", Some("loop-b"), &["5"]),
+            group("loop-b", Some("loop-a"), &["5"]),
+        ]
+        .into_iter()
+        .collect();
+        for tab in ["1", "2", "3", "4", "5", "6"] {
+            assert_eq!(
+                innermost_group_of(&groups, tab),
+                innermost_by_scan(&groups, tab),
+                "{tab}"
+            );
+        }
+        let (id, moved) = group("deep", Some("inner"), &["2"]);
+        groups.insert(id, moved);
+        for tab in ["2", "3"] {
+            assert_eq!(
+                innermost_group_of(&groups, tab),
+                innermost_by_scan(&groups, tab),
+                "{tab}"
+            );
+        }
+        assert_eq!(innermost_group_of(&groups, "2"), Some(GroupId::new("deep")));
+    }
+
+    #[test]
+    fn alternating_between_two_group_sets_builds_each_index_once() {
+        let (id, outer) = group("alternate-outer", None, &["a1", "a2"]);
+        let before: Groups = [(id.clone(), outer.clone())].into_iter().collect();
+        let mut renamed = (*outer).clone();
+        renamed.name = "Renamed".into();
+        let after: Groups = [(id, Arc::new(renamed))].into_iter().collect();
+        innermost_group_of(&before, "a1");
+        innermost_group_of(&after, "a1");
+        let built = innermost_index_builds();
+        for _ in 0..50 {
+            innermost_group_of(&before, "a2");
+            innermost_group_of(&after, "a2");
+        }
+        assert_eq!(innermost_index_builds(), built);
+    }
+
+    #[test]
+    fn pinned_membership_follows_the_groups_pinned_flag() {
+        let (outer_id, outer) = group("outer", None, &["1", "2"]);
+        let (inner_id, inner) = group("inner", Some("outer"), &["2", "3"]);
+        let mut groups: Groups = [(outer_id.clone(), outer), (inner_id, inner)]
+            .into_iter()
+            .collect();
+        assert!(!in_pinned_group(&groups, "1"));
+        let mut pinned = (*groups[&outer_id]).clone();
+        pinned.pinned = true;
+        groups.insert(outer_id, Arc::new(pinned));
+        assert!(in_pinned_group(&groups, "1"));
+        assert!(in_pinned_group(&groups, "2"));
+        assert!(!in_pinned_group(&groups, "3"));
     }
 
     #[test]

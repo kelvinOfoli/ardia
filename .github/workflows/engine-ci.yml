@@ -14,6 +14,7 @@ on:
       - "apps/browser/windows/Ardia/Ardia.ico"
       - "scripts/windows/engine/**"
       - "scripts/engine/ci/**"
+      - "scripts/ci/metal-toolchain.sh"
       - "scripts/engine/fetch-ci-engine.sh"
       - ".github/vouch/engine.cjs"
       - ".github/vouch/engine.test.cjs"
@@ -197,6 +198,14 @@ jobs:
           name: engine-${{ matrix.platform }}
           path: ${{ runner.temp }}/sealed
           retention-days: 1
+          if-no-files-found: error
+      - if: steps.build.outputs.result == 'built' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-dev-${{ matrix.platform }}
+          path: ${{ runner.temp }}/engine
+          retention-days: 3
+          compression-level: 0
           if-no-files-found: error
       - name: The build's verdict
         if: always()

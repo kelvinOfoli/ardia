@@ -664,6 +664,7 @@ struct MacWindowState {
     drawable_parking: drawable_parking::DrawableParking,
     first_frame: first_frame::FirstFrame,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    draws_with_next_commit: bool,
     input_latency_callback: Option<Box<dyn FnMut(InputLatencySample)>>,
     input_latency_delivery: Option<InputLatencyDelivery>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -1293,6 +1294,7 @@ impl MacWindow {
                 drawable_parking: drawable_parking::DrawableParking::from_env(),
                 first_frame: first_frame::FirstFrame::from_env(),
                 request_frame_callback: None,
+                draws_with_next_commit: false,
                 input_latency_callback: None,
                 input_latency_delivery: None,
                 event_callback: None,
@@ -2657,6 +2659,15 @@ impl PlatformWindow for MacWindow {
         if let Some(metal_frames) = &self.2 {
             metal_frames.wake();
         }
+    }
+
+    fn draw_with_next_commit(&self) {
+        let mut lock = self.0.lock();
+        lock.draws_with_next_commit = true;
+        let view = lock.native_view.as_ptr();
+        drop(lock);
+        let view = unsafe { &*view.cast::<NSView>() };
+        view.setNeedsDisplay(true);
     }
 
     fn awaits_presentation(&self) -> bool {
@@ -4163,6 +4174,7 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    let requested = std::mem::take(&mut lock.draws_with_next_commit);
     if let Some(mut callback) = lock.request_frame_callback.take() {
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
@@ -4170,6 +4182,7 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
         callback(RequestFrameOptions {
             signal_at,
             signal_source: FrameRequestSource::NativeCallback,
+            require_presentation: requested,
             ..Default::default()
         });
 

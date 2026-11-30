@@ -291,3 +291,15 @@ fn going_back_to_a_tab_whose_side_panel_kept_running_is_counted_once_per_return(
     assert_eq!(kept_panels(on.as_ref()), 1);
     app.begin_shutdown();
 }
+
+#[test]
+fn a_new_tab_with_nothing_saved_isnt_counted_as_missing_its_history() {
+    let sharing = sharing_on("launch-history-counts");
+    let on = sharing.on.clone();
+    let app = coordinator();
+    window_with_two_pages(&app);
+    let counts = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&counts, "launch_history_missing"), 0);
+    assert_eq!(field(&counts, "launch_history_restored"), 0);
+    app.begin_shutdown();
+}

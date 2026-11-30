@@ -81,7 +81,7 @@ import { beginInteraction, cutInteraction, INTERACTION_WINDOW_MS, markNextUiFram
 import { refreshHiddenDeck, wantDeckStandby } from "./deckStandby";
 import { launchOpensPage } from "../app/launchFlags";
 import { sendDeckCommand } from "./deckCommands";
-import { countUsage } from "../telemetry/telemetry";
+import { countUsage, reportLaunchPage } from "../telemetry/telemetry";
 import { startBrowseForMe } from "../browseForMe/store";
 import { rememberPageTones, restorePageTones } from "../pages/toneMemory";
 import { followColorInWidgets } from "../settings/widgetColor";
@@ -467,6 +467,7 @@ function coverMatches(expected: string | null, cover: string | undefined, found:
 }
 
 export function pageCoverHidden(id: string, reason: "drawn" | "cap", cover?: string, found = true, document?: number) {
+  if (found || reason === "cap") void reportLaunchPage(Date.now(), reason);
   const waiting = coverWaiters.get(id);
   if (!waiting || waiting.size === 0) {
     earlyCoverHides.set(id, { cover, reason, found, document });

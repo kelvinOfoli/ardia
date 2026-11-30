@@ -37,6 +37,7 @@ export type CompletingFieldProps = ViewProps &
     selectsAllOnFocus?: boolean;
     holdsScroll?: boolean;
     revealFocus?: number;
+    parked?: boolean;
     color?: string;
     fontSize?: number;
     fontWeight?: "regular" | "medium" | "semibold" | "bold";
@@ -86,7 +87,7 @@ export function nativeFieldColor(value: ColorValue | undefined): NativeColor | u
 const fallbackWeights = { regular: "400", medium: "500", semibold: "600", bold: "700" } as const;
 
 export const CompletingField = forwardRef<CompletingFieldHandle, CompletingFieldProps>(function CompletingField(props, ref) {
-  const { onTypedChange, onSubmit, onFocusChange, onSuffixChange, onFieldScroll, text, offer, highlightColor, selectsAllOnFocus, holdsScroll, revealFocus, color, fontSize, fontWeight, style, accessibilityLabel, ...rest } = props;
+  const { onTypedChange, onSubmit, onFocusChange, onSuffixChange, onFieldScroll, text, offer, highlightColor, selectsAllOnFocus, holdsScroll, revealFocus, parked, color, fontSize, fontWeight, style, accessibilityLabel, ...rest } = props;
   const native = useRef<NativeHandle>(null);
   const eventCount = useRef(0);
   const input = useRef<TextInputInstance>(null);
@@ -122,6 +123,7 @@ export const CompletingField = forwardRef<CompletingFieldHandle, CompletingField
       selectsAllOnFocus,
       holdsScroll: Platform.OS === "ios" ? holdsScroll : undefined,
       revealFocus: Platform.OS === "android" ? revealFocus : undefined,
+      parked: Platform.OS === "android" ? parked === true : undefined,
       color: nativeFieldColor(color),
       fontSize,
       fontWeight,

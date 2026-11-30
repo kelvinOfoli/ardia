@@ -103,7 +103,33 @@ mod appkit {
         let email =
             find(&menus[1]["items"], "Email Page Location").ok_or("File › Email Page Location")?;
         ensure(email["hidden"] == json!(true), "hidden items stay hidden")?;
+        let switcher = find(&menus[4]["items"], "Tab Switcher (forward)")
+            .ok_or("Tabs › Tab Switcher (forward)")?;
+        ensure(
+            switcher["key"] == json!("\u{9}")
+                && switcher["modifiers"] == json!(Modifiers::CONTROL.0)
+                && switcher["hidden"] == json!(true),
+            format!("the tab switcher keeps ⌃Tab on a hidden item {switcher}"),
+        )?;
+        let mut dead = Vec::new();
+        collect_dead_hidden_keys(&described["menus"], &mut dead);
+        ensure(
+            dead.is_empty(),
+            format!("hidden items whose shortcut never fires: {dead:?}"),
+        )?;
         Ok(())
+    }
+
+    fn collect_dead_hidden_keys(items: &Value, dead: &mut Vec<String>) {
+        for item in items.as_array().into_iter().flatten() {
+            if item["hidden"] == json!(true)
+                && item["key"].as_str().is_some_and(|key| !key.is_empty())
+                && item["keyWhenHidden"] != json!(true)
+            {
+                dead.push(item["title"].as_str().unwrap_or("").to_owned());
+            }
+            collect_dead_hidden_keys(&item["items"], dead);
+        }
     }
 
     fn alerts_materialize_with_the_right_buttons(_: MainThreadMarker) -> Result<(), String> {

@@ -447,13 +447,9 @@ impl BrowserState {
     }
 
     pub fn in_pinned_container(&self, tab: &str) -> bool {
-        self.tabs.get(tab).is_some_and(|t| {
-            t.is_pinned()
-                || self
-                    .groups
-                    .values()
-                    .any(|g| g.pinned && g.tab_ids.iter().any(|m| m == tab))
-        })
+        self.tabs
+            .get(tab)
+            .is_some_and(|t| t.is_pinned() || crate::groups::in_pinned_group(&self.groups, tab))
     }
 
     fn closing_closes_window(&self, tab: &TabId) -> bool {

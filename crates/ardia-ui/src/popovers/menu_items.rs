@@ -1646,28 +1646,10 @@ pub fn group_menu_full(
 }
 
 pub fn profile_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> {
-    if window.kind == WindowKind::Incognito {
-        return Vec::new();
+    let mut out = profile_switch_items(state, window, true);
+    if out.is_empty() {
+        return out;
     }
-    let mut out: Vec<MenuEntry> = state
-        .profile_order
-        .iter()
-        .filter_map(|id| state.profile(id.as_str()).map(|p| (id, p)))
-        .map(|(id, profile)| {
-            MenuItem::new(
-                SharedString::from(format!("profile:{id}")),
-                profile.name.clone(),
-            )
-            .checked(*id == window.profile_id)
-            .swatch(Some(hsla(ardia_theme::profile_accent(profile.look()))))
-            .shortcut(hint(state, &format!("switchProfile:{id}")))
-            .msg(store(Action::SwitchProfile {
-                window: window.id.clone(),
-                profile: id.clone(),
-            }))
-            .entry()
-        })
-        .collect();
     out.push(MenuEntry::Separator);
     out.push(
         MenuItem::new("new", "New Profile…")
@@ -1682,6 +1664,52 @@ pub fn profile_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEnt
             .entry(),
     );
     out
+}
+
+pub fn profile_switch_items(
+    state: &BrowserState,
+    window: &BrowserWindow,
+    new_window_alternates: bool,
+) -> Vec<MenuEntry> {
+    if window.kind == WindowKind::Incognito {
+        return Vec::new();
+    }
+    state
+        .profile_order
+        .iter()
+        .filter_map(|id| state.profile(id.as_str()).map(|p| (id, p)))
+        .map(|(id, profile)| {
+            let swatch = Some(hsla(ardia_theme::profile_accent(profile.look())));
+            let switch = MenuItem::new(
+                SharedString::from(format!("profile:{id}")),
+                profile.name.clone(),
+            )
+            .checked(*id == window.profile_id)
+            .swatch(swatch)
+            .shortcut(hint(state, &format!("switchProfile:{id}")))
+            .msg(store(Action::SwitchProfile {
+                window: window.id.clone(),
+                profile: id.clone(),
+            }));
+            let alternate = new_window_alternates
+                .then(|| crate::keybindings::profile_window_hint(state, id.as_str()))
+                .flatten();
+            match alternate {
+                Some(keys) => switch.alternate(
+                    MenuItem::new(
+                        SharedString::from(format!("profile-window:{id}")),
+                        format!("{} \u{2197}", profile.name),
+                    )
+                    .swatch(swatch)
+                    .shortcut(keys)
+                    .msg(Msg::Count("profile_menu_new_windows"))
+                    .msg(Msg::Command(SharedString::from(format!("newWindow:{id}")))),
+                ),
+                None => switch,
+            }
+            .entry()
+        })
+        .collect()
 }
 
 fn settings(patch: SettingsPatch) -> Msg {

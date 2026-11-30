@@ -558,6 +558,8 @@ pub fn overlay(c: &Chrome, emit: &Emit, window: &mut Window, cx: &mut App) -> Op
     let skip = emit.clone();
     let back = emit.clone();
     let next = emit.clone();
+    let video = emit.clone();
+    let video_tour = last && c.host.video_tour();
     let buttons = div()
         .mt(px(space::M))
         .flex()
@@ -577,6 +579,16 @@ pub fn overlay(c: &Chrome, emit: &Emit, window: &mut Window, cx: &mut App) -> Op
             )
         })
         .child(div().flex_1())
+        .when(video_tour, |this| {
+            this.child(div().debug_selector(|| "tour-video".into()).child(
+                PillButton::new("tour-video", "Watch Video Tour", &p).on_click(
+                    move |_, window, cx| {
+                        video.send(Msg::command("tour:close"), window, cx);
+                        video.send(Msg::command("videoTour"), window, cx);
+                    },
+                ),
+            ))
+        })
         .when(index > 0 && !last, |this| {
             this.child(
                 PillButton::new("tour-back", "Back", &p).on_click(move |_, window, cx| {
@@ -671,6 +683,7 @@ pub fn overlay(c: &Chrome, emit: &Emit, window: &mut Window, cx: &mut App) -> Op
 pub fn handle(command: &str, cx: &mut App) -> bool {
     match command {
         "tour:end" => skip(cx),
+        "tour:close" => end(cx),
         "tour:back" => step(-1, cx),
         "tour:next" => step(1, cx),
         _ => return false,

@@ -3267,6 +3267,10 @@ impl UiHost for AppCoordinator {
         self.open_file_path(&path);
     }
 
+    fn open_download(&self, path: String) {
+        self.open_download_file(&path);
+    }
+
     fn move_to_trash(
         &self,
         request: ardia_state::downloads::TrashRequest,
@@ -3624,6 +3628,10 @@ impl UiHost for AppCoordinator {
 
     fn frozen_picture(&self, window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_in(window_id)
+    }
+
+    fn video_tour(&self) -> bool {
+        crate::app_commands::video_tour_url().is_some()
     }
 
     fn navigation_steps(

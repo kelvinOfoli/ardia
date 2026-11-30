@@ -34,6 +34,7 @@ class CompletingFieldModule : Module() {
             Prop("autoFocus") { view: CompletingFieldView, value: Boolean? -> view.autoFocus = value == true }
             Prop("fieldLabel") { view: CompletingFieldView, value: String? -> view.setLabel(value) }
             Prop("revealFocus") { view: CompletingFieldView, generation: Int? -> view.revealFocusProp = generation ?: 0 }
+            Prop("parked") { view: CompletingFieldView, parked: Boolean? -> view.parkedProp = parked == true }
 
             OnViewDidUpdateProps { view -> view.propsUpdated() }
 

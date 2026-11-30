@@ -98,6 +98,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["perf_launch_tray", "tray_ms"],
       },
       {
+        text: "When Ardia opens onto a page, how long it took from when the system started it until that page was drawn, and whether the page drew or its loading card gave up waiting. Times only, never the page",
+        fields: ["perf_launch_page", "page_ms", "page_cover"],
+      },
+      {
         text: "Once each time Ardia opens, how long the first search panel took to open from your tap, and for the first search you typed, how long the first suggestions from your own tabs and history took to show and how long your search engine’s suggestions took, from the first letter. Times only, never what you typed, and never while browsing privately",
         fields: ["perf_search_open", "open_ms", "perf_search_suggest", "local_ms", "remote_ms"],
       },

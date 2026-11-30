@@ -1,0 +1,8 @@
+id: owned-sections-copy
+valid:
+  - "fn page(c: &Chrome) { let other = model::shared_sections_for(c.state, w, Some(&p)); }"
+  - "fn page(c: &Chrome) { let other = shared_sections_for(c.state, w, None); }"
+invalid:
+  - "fn page(c: &Chrome) { let other = model::sections_for(c.state, w, Some(&p)); }"
+  - "fn page(c: &Chrome) { let other = crate::sidebar::model::sections_for(c.state, w, None); }"
+  - "fn page(c: &Chrome) { let other = sections_for(c.state, w, None); }"

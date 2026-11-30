@@ -70,6 +70,48 @@ pub fn about_links(version: &str) -> [(&'static str, String); 3] {
     ]
 }
 
+pub const VIDEO_TOUR_KEY: &str = "ACVideoTourURL";
+
+pub fn video_tour_url_of(raw: Option<&str>) -> Option<String> {
+    let url = raw?.trim();
+    let lower = url.to_ascii_lowercase();
+    let scheme_ends = lower.find("://")?;
+    (lower[..scheme_ends].starts_with("http") && url.len() > scheme_ends + 3)
+        .then(|| url.to_owned())
+}
+
+pub fn video_tour_url() -> Option<String> {
+    static URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    URL.get_or_init(|| video_tour_url_of(info_string(VIDEO_TOUR_KEY).as_deref()))
+        .clone()
+}
+
+#[cfg(target_os = "macos")]
+fn info_string(key: &str) -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    let bundle: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSBundle), mainBundle] };
+    let bundle = bundle?;
+    let key = NSString::from_str(key);
+    let value: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*bundle, objectForInfoDictionaryKey: &*key] };
+    let value = value?;
+    let is_string: bool = unsafe { msg_send![&*value, isKindOfClass: class!(NSString)] };
+    if !is_string {
+        return None;
+    }
+    let text: Retained<NSString> = unsafe { Retained::cast_unchecked(value) };
+    Some(text.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn info_string(_key: &str) -> Option<String> {
+    None
+}
+
 pub fn release_notes_url(page: &str, version: &str) -> Option<String> {
     let lower = page.to_ascii_lowercase();
     if !(lower.starts_with("https://") || lower.starts_with("http://")) {
@@ -230,6 +272,15 @@ impl AppCoordinator {
         )
         .ok_or("release notes aren't set for this build")?;
         ardia_telemetry::counts::count("release_notes_opens_from_menu");
+        self.open_in_tab_of(window, &url)?;
+        Ok(CommandOutcome::Ran)
+    }
+
+    pub(crate) fn open_video_tour(
+        &self,
+        window: Option<WindowId>,
+    ) -> Result<CommandOutcome, String> {
+        let url = video_tour_url().ok_or("there's no video tour for this build")?;
         self.open_in_tab_of(window, &url)?;
         Ok(CommandOutcome::Ran)
     }
@@ -427,6 +478,23 @@ mod tests {
             Some("https://ardia.dev/release-notes#0.9.1")
         );
         assert_eq!(release_notes_url("ftp://x/notes", "0.9.1"), None);
+    }
+
+    #[test]
+    fn the_video_tour_shows_only_for_a_web_address_like_the_old_menu() {
+        assert_eq!(
+            video_tour_url_of(Some("https://diabrowser.com/tour")).as_deref(),
+            Some("https://diabrowser.com/tour")
+        );
+        assert_eq!(
+            video_tour_url_of(Some(" HTTP://ardia.dev/tour ")).as_deref(),
+            Some("HTTP://ardia.dev/tour")
+        );
+        assert_eq!(video_tour_url_of(Some("")), None);
+        assert_eq!(video_tour_url_of(None), None);
+        assert_eq!(video_tour_url_of(Some("file:///tmp/tour.mp4")), None);
+        assert_eq!(video_tour_url_of(Some("javascript:alert(1)")), None);
+        assert_eq!(video_tour_url_of(Some("https://")), None);
     }
 
     #[test]

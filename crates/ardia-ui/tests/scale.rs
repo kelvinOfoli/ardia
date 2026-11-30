@@ -1,0 +1,740 @@
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use ardia_state::persistence::session::LoadOptions;
+    use ardia_state::store::{load_state, now_ms};
+    use ardia_state::{Action, BrowserStore, DataDir, ProfileId, WindowId};
+    use gpui::{AnyWindowHandle, HeadlessAppContext, PendingFrameDemand};
+    use serde_json::{Value, json};
+
+    use ardia_ui::mock::MockUiHost;
+    use ardia_ui::{OpenWindowTarget, UiHost, bind_global_keybindings, open_browser_window};
+
+    const IDLE_FRAMES: usize = 240;
+    const SETTLE_FRAMES: usize = 900;
+    const SWIPE_FRAMES: usize = 900;
+    const STEADY_DRAWS: usize = 40;
+    const SWIPE_SETTLES_WITHIN: usize = 60;
+    const TABLE_BUILDS_PER_INTERACTION: u64 = 4;
+    const GROUP_EDIT_SETTLES_WITHIN: usize = 60;
+    const TAB_SWITCH_SETTLES_WITHIN: usize = 40;
+    const SIDEBAR_TOGGLE_SETTLES_WITHIN: usize = 90;
+    const FRAME: Duration = Duration::from_micros(8_333);
+
+    #[derive(Clone, Copy)]
+    pub struct Shape {
+        pub profiles: usize,
+        pub tabs: usize,
+        pub groups: usize,
+        pub tabs_per_group: usize,
+        pub tiles: usize,
+        pub pinned_rows: usize,
+        pub auto_hide: bool,
+    }
+
+    impl Shape {
+        pub fn owner() -> Shape {
+            Shape {
+                profiles: 4,
+                tabs: 50,
+                groups: 18,
+                tabs_per_group: 7,
+                tiles: 12,
+                pinned_rows: 6,
+                auto_hide: false,
+            }
+        }
+
+        pub fn auto_hiding(self) -> Shape {
+            Shape {
+                auto_hide: true,
+                ..self
+            }
+        }
+
+        pub fn times(self, k: usize) -> Shape {
+            Shape {
+                profiles: self.profiles,
+                tabs: self.tabs * k,
+                groups: self.groups * k,
+                tabs_per_group: self.tabs_per_group,
+                tiles: self.tiles,
+                pinned_rows: self.pinned_rows * k,
+                auto_hide: self.auto_hide,
+            }
+        }
+    }
+
+    pub fn session(shape: Shape) -> Value {
+        let window = "w-scale-main";
+        let mut tabs = Vec::new();
+        let mut groups = Vec::new();
+        let mut window_tabs = Vec::new();
+        let mut active = serde_json::Map::new();
+        let mut profiles = serde_json::Map::new();
+        let mut order = Vec::new();
+        let colors = ["blue", "purple", "green", "orange", "pink", "red"];
+        for p in 0..shape.profiles {
+            let profile = if p == 0 {
+                "default".to_owned()
+            } else {
+                format!("p-scale-{p}")
+            };
+            order.push(json!(profile));
+            profiles.insert(
+                profile.clone(),
+                json!({
+                    "id": profile,
+                    "name": format!("Space {p}"),
+                    "color": colors[p % colors.len()],
+                    "icon": null,
+                    "createdAt": p,
+                    "theme": null,
+                    "pinnedCollapsed": false,
+                    "syncTabs": false,
+                }),
+            );
+            let mut tab = |n: usize, pin: Value| {
+                let id = format!("tab-{p}-{n}");
+                tabs.push(json!({
+                    "id": id,
+                    "windowId": window,
+                    "profileId": profile,
+                    "url": format!("https://site{}.example/{p}/{n}", n % 37),
+                    "title": format!("Page {n} of space {p} with a long enough title to wrap"),
+                    "favicon": null,
+                    "pin": pin,
+                    "muted": false,
+                    "zoom": 1,
+                    "customTitle": null,
+                    "customIcon": null,
+                    "pinnedUrl": null,
+                    "page": { "kind": "idle" },
+                    "openerId": null,
+                    "createdAt": 1_000 + n,
+                    "lastActiveAt": 2_000 + n,
+                    "restoredAt": 1_000 + n,
+                }));
+                window_tabs.push(json!(id));
+                id
+            };
+            let mut n = 0;
+            for _ in 0..shape.tiles {
+                tab(n, json!({ "as": "tile" }));
+                n += 1;
+            }
+            for _ in 0..shape.pinned_rows {
+                tab(n, json!({ "as": "row" }));
+                n += 1;
+            }
+            for g in 0..shape.groups {
+                let ids: Vec<Value> = (0..shape.tabs_per_group)
+                    .map(|_| {
+                        let id = tab(n, Value::Null);
+                        n += 1;
+                        json!(id)
+                    })
+                    .collect();
+                groups.push(json!({
+                    "id": format!("g-{p}-{g}"),
+                    "windowId": window,
+                    "profileId": profile,
+                    "name": format!("Group {g}"),
+                    "icon": null,
+                    "color": null,
+                    "collapsed": g % 3 != 0,
+                    "pinned": g % 2 == 0,
+                    "tabIds": ids,
+                    "createdAt": 3_000 + g,
+                }));
+            }
+            let mut last = String::new();
+            for _ in 0..shape.tabs {
+                last = tab(n, Value::Null);
+                n += 1;
+            }
+            if p >= 2
+                && let Some(newest) = tabs.last_mut()
+            {
+                newest["url"] = json!("");
+                newest["title"] = json!("New Tab");
+            }
+            active.insert(profile.clone(), json!(last));
+        }
+        json!({
+            "version": 11,
+            "profiles": profiles,
+            "profileOrder": order,
+            "settings": { "tabLayout": "sidebar", "autoHideTabs": shape.auto_hide },
+            "windows": [{
+                "id": window,
+                "kind": "main",
+                "profileId": "default",
+                "tabIds": window_tabs,
+                "activeTabIds": active,
+                "autoHideTabs": shape.auto_hide,
+                "frame": [0, 0, 1440, 900],
+                "createdAt": 0,
+            }],
+            "windowOrder": [window],
+            "focusedWindowId": window,
+            "tabs": tabs,
+            "groups": groups,
+            "splits": [],
+            "closedTabs": [],
+        })
+    }
+
+    pub struct Run {
+        cx: HeadlessAppContext,
+        host: Arc<MockUiHost>,
+        window: WindowId,
+        handle: AnyWindowHandle,
+    }
+
+    #[derive(Debug, Default)]
+    pub struct Frames {
+        pub drawn: usize,
+        pub times: Vec<Duration>,
+        pub max_layout_nodes: usize,
+        pub last_demand: PendingFrameDemand,
+        pub sites: std::collections::BTreeMap<String, usize>,
+        pub same_turn_presents: usize,
+        pub group_index_builds: u64,
+        pub drop_table_builds: u64,
+    }
+
+    impl Frames {
+        pub fn percentile(&self, p: f64) -> Duration {
+            if self.times.is_empty() {
+                return Duration::ZERO;
+            }
+            let mut sorted = self.times.clone();
+            sorted.sort();
+            sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+        }
+
+        fn absorb(&mut self, later: Frames) {
+            self.drawn += later.drawn;
+            self.times.extend(later.times);
+            self.max_layout_nodes = self.max_layout_nodes.max(later.max_layout_nodes);
+            self.last_demand = later.last_demand;
+            for (site, n) in later.sites {
+                *self.sites.entry(site).or_default() += n;
+            }
+        }
+
+        fn note_sites(&mut self) {
+            for id in gpui::take_animation_frame_requests() {
+                *self.sites.entry(format!("animation {id}")).or_default() += 1;
+            }
+            for site in gpui::take_frame_request_sites() {
+                let file = site.file().rsplit("/src/").next().unwrap_or(site.file());
+                *self
+                    .sites
+                    .entry(format!("{file}:{}", site.line()))
+                    .or_default() += 1;
+            }
+        }
+
+        pub fn top_sites(&self) -> String {
+            let mut sites: Vec<_> = self.sites.iter().collect();
+            sites.sort_by(|a, b| b.1.cmp(a.1));
+            sites
+                .iter()
+                .take(6)
+                .map(|(site, n)| format!("{site} x{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+
+        pub fn summary(&self) -> String {
+            format!(
+                "{} frames, p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms, {} layout nodes, group index built {}x, drop tables built {}x",
+                self.drawn,
+                self.percentile(0.5).as_secs_f64() * 1e3,
+                self.percentile(0.95).as_secs_f64() * 1e3,
+                self.percentile(1.0).as_secs_f64() * 1e3,
+                self.max_layout_nodes,
+                self.group_index_builds,
+                self.drop_table_builds,
+            )
+        }
+    }
+
+    impl Run {
+        pub fn open(dir: &Path) -> Run {
+            let (state, _, _) = load_state(&DataDir::new(dir), LoadOptions::default(), now_ms());
+            let window = state
+                .focus_order
+                .iter()
+                .chain(state.window_order.iter())
+                .find(|id| {
+                    state
+                        .window(id.as_str())
+                        .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::Main)
+                })
+                .cloned()
+                .expect("the session has a main window");
+            let store = Arc::new(BrowserStore::in_memory(
+                state,
+                ardia_state::ids::IdGen::with_launch("scale"),
+            ));
+            let host = MockUiHost::new(store);
+            let platform = gpui_platform::current_platform(true);
+            let mut cx =
+                HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || {
+                    Ok(None)
+                });
+            cx.update(bind_global_keybindings);
+            let shared: Arc<dyn UiHost> = host.clone();
+            let handle = cx
+                .update(|cx| {
+                    open_browser_window(
+                        shared,
+                        OpenWindowTarget {
+                            window_id: window.clone(),
+                            ..OpenWindowTarget::default()
+                        },
+                        cx,
+                    )
+                })
+                .expect("the window opens");
+            cx.simulate_window_activation(handle, true);
+            Run {
+                cx,
+                host,
+                window,
+                handle,
+            }
+        }
+
+        fn demand(&mut self) -> PendingFrameDemand {
+            self.cx.run_until_parked();
+            self.cx
+                .update_window(self.handle, |_, window, _| window.pending_frame_demand())
+                .expect("the window is open")
+        }
+
+        pub fn frames(&mut self, limit: usize, pace: bool) -> Frames {
+            let mut frames = Frames::default();
+            gpui::take_frame_request_sites();
+            gpui::take_animation_frame_requests();
+            for _ in 0..limit {
+                let demand = self.demand();
+                frames.last_demand = demand;
+                if !demand.wants_frame() {
+                    break;
+                }
+                self.cx.advance_clock(FRAME);
+                let started = Instant::now();
+                self.cx.simulate_display_frame(self.handle);
+                let took = started.elapsed();
+                let after = self.demand();
+                frames.drawn += 1;
+                frames.times.push(took);
+                frames.max_layout_nodes =
+                    frames.max_layout_nodes.max(after.layout_nodes_last_frame);
+                frames.note_sites();
+                if pace {
+                    std::thread::sleep(FRAME.saturating_sub(took));
+                }
+            }
+            frames
+        }
+
+        pub fn settle(&mut self) -> Frames {
+            self.frames(SETTLE_FRAMES, true)
+        }
+
+        pub fn idle(&mut self) -> Frames {
+            self.frames(IDLE_FRAMES, true)
+        }
+
+        pub fn steady(&mut self) -> Frames {
+            let mut frames = Frames::default();
+            for _ in 0..STEADY_DRAWS {
+                self.cx
+                    .update_window(self.handle, |_, window, _| window.refresh())
+                    .expect("the window is open");
+                let started = Instant::now();
+                self.cx.simulate_display_frame(self.handle);
+                frames.times.push(started.elapsed());
+                frames.drawn += 1;
+                let after = self.demand();
+                frames.max_layout_nodes =
+                    frames.max_layout_nodes.max(after.layout_nodes_last_frame);
+            }
+            frames
+        }
+
+        pub fn profiles(&self) -> Vec<ProfileId> {
+            self.host.store().snapshot().profile_order.to_vec()
+        }
+
+        pub fn visible_tabs(&self, count: usize) -> Vec<ardia_state::TabId> {
+            let state = self.host.store().snapshot();
+            let Some(window) = state.window(self.window.as_str()) else {
+                return Vec::new();
+            };
+            state
+                .tabs
+                .values()
+                .filter(|tab| tab.profile_id == window.profile_id && tab.pin.is_none())
+                .filter(|tab| window.active_tab() != Some(&tab.id))
+                .map(|tab| tab.id.clone())
+                .take(count)
+                .collect()
+        }
+
+        fn present_same_turn(&mut self) -> Frames {
+            let mut frames = Frames::default();
+            if self.cx.take_commit_draw_requests(self.handle) == 0 {
+                return frames;
+            }
+            gpui::take_frame_request_sites();
+            gpui::take_animation_frame_requests();
+            self.cx.take_presents(self.handle);
+            let started = Instant::now();
+            self.cx.simulate_display_frame(self.handle);
+            let took = started.elapsed();
+            self.cx.run_until_parked();
+            frames.same_turn_presents = self.cx.take_presents(self.handle);
+            if frames.same_turn_presents > 0 {
+                frames.drawn = 1;
+                frames.times.push(took);
+                frames.max_layout_nodes = self.demand().layout_nodes_last_frame;
+            }
+            frames.note_sites();
+            frames
+        }
+
+        fn measured(&mut self, cause: impl FnOnce(&mut Run), linger: Duration) -> Frames {
+            let group_builds = ardia_state::groups::innermost_index_builds();
+            let table_builds = ardia_ui::sidebar::drag::drop_table_builds();
+            self.cx.take_commit_draw_requests(self.handle);
+            cause(self);
+            self.cx.run_until_parked();
+            let mut frames = self.present_same_turn();
+            let mut lingered = Duration::ZERO;
+            while lingered < linger && !self.demand().wants_frame() {
+                std::thread::sleep(FRAME);
+                self.cx.advance_clock(FRAME);
+                self.cx.run_until_parked();
+                lingered += FRAME;
+            }
+            frames.absorb(self.frames(SWIPE_FRAMES, true));
+            frames.group_index_builds =
+                ardia_state::groups::innermost_index_builds() - group_builds;
+            frames.drop_table_builds = ardia_ui::sidebar::drag::drop_table_builds() - table_builds;
+            frames
+        }
+
+        pub fn point_at(&mut self, x: f32, y_fraction: f32, linger: Duration) -> Frames {
+            self.measured(
+                |run| {
+                    run.cx
+                        .update_window(run.handle, |_, window, cx| {
+                            let height = f32::from(window.viewport_size().height);
+                            window.dispatch_event(
+                                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: gpui::point(
+                                        gpui::px(x),
+                                        gpui::px(height * y_fraction),
+                                    ),
+                                    pressed_button: None,
+                                    modifiers: gpui::Modifiers::none(),
+                                }),
+                                cx,
+                            );
+                        })
+                        .expect("the window is open");
+                },
+                linger,
+            )
+        }
+
+        pub fn act(&mut self, action: Action) -> Frames {
+            self.measured(|run| run.host.dispatch(action), Duration::ZERO)
+        }
+    }
+
+    pub struct Interaction {
+        pub name: String,
+        pub budget: usize,
+        pub frames: Frames,
+    }
+
+    pub struct Report {
+        pub label: String,
+        pub settle: Frames,
+        pub idle: Frames,
+        pub steady: Frames,
+        pub interactions: Vec<Interaction>,
+    }
+
+    fn interact(
+        run: &mut Run,
+        out: &mut Vec<Interaction>,
+        name: String,
+        budget: usize,
+        action: Action,
+    ) {
+        let frames = run.act(action);
+        run.settle();
+        out.push(Interaction {
+            name,
+            budget,
+            frames,
+        });
+    }
+
+    pub fn measure(label: &str, dir: &Path) -> Report {
+        let mut run = Run::open(dir);
+        let settle = run.settle();
+        let idle = run.idle();
+        let steady = run.steady();
+        run.settle();
+        let mut interactions = Vec::new();
+        for tab in run.visible_tabs(6) {
+            interact(
+                &mut run,
+                &mut interactions,
+                "tab switch".into(),
+                TAB_SWITCH_SETTLES_WITHIN,
+                Action::ActivateTab { tab },
+            );
+        }
+        let profiles = run.profiles();
+        for (n, profile) in profiles.iter().skip(1).chain(profiles.first()).enumerate() {
+            let window = run.window.clone();
+            interact(
+                &mut run,
+                &mut interactions,
+                format!("profile swipe {n}"),
+                SWIPE_SETTLES_WITHIN,
+                Action::SwitchProfile {
+                    window,
+                    profile: profile.clone(),
+                },
+            );
+        }
+        let edited = ardia_state::GroupId::new("g-0-0");
+        if run
+            .host
+            .store()
+            .snapshot()
+            .groups
+            .get(&edited)
+            .is_some_and(|group| !group.collapsed)
+        {
+            for (name, patch) in [
+                (
+                    "group rename",
+                    ardia_state::GroupPatch {
+                        name: Some("Renamed".into()),
+                        ..ardia_state::GroupPatch::default()
+                    },
+                ),
+                (
+                    "group collapse",
+                    ardia_state::GroupPatch {
+                        collapsed: Some(true),
+                        ..ardia_state::GroupPatch::default()
+                    },
+                ),
+                (
+                    "group expand",
+                    ardia_state::GroupPatch {
+                        collapsed: Some(false),
+                        ..ardia_state::GroupPatch::default()
+                    },
+                ),
+            ] {
+                interact(
+                    &mut run,
+                    &mut interactions,
+                    name.into(),
+                    GROUP_EDIT_SETTLES_WITHIN,
+                    Action::UpdateGroup {
+                        group: edited.clone(),
+                        patch,
+                    },
+                );
+            }
+        }
+        let auto_hide = run.host.store().snapshot().settings.auto_hide_tabs;
+        for n in 0..2 {
+            if auto_hide {
+                for (name, x) in [("sidebar reveal", 1.0), ("sidebar hide", 900.0)] {
+                    let frames = run.point_at(x, 0.5, Duration::from_secs(2));
+                    run.settle();
+                    interactions.push(Interaction {
+                        name: format!("{name} {n}"),
+                        budget: SIDEBAR_TOGGLE_SETTLES_WITHIN,
+                        frames,
+                    });
+                }
+            } else {
+                let window = run.window.clone();
+                interact(
+                    &mut run,
+                    &mut interactions,
+                    format!("sidebar toggle {n}"),
+                    SIDEBAR_TOGGLE_SETTLES_WITHIN,
+                    Action::ToggleSidebar { window },
+                );
+            }
+        }
+        let report = Report {
+            label: label.to_owned(),
+            settle,
+            idle,
+            steady,
+            interactions,
+        };
+        report.print();
+        report
+    }
+
+    impl Report {
+        fn print(&self) {
+            eprintln!("scale {}:", self.label);
+            eprintln!("  settle  {}", self.settle.summary());
+            eprintln!(
+                "  idle    {} (still wanting frames: {:?})",
+                self.idle.summary(),
+                self.idle.last_demand
+            );
+            eprintln!("  idle frame requests: {}", self.idle.top_sites());
+            eprintln!("  redraw  {}", self.steady.summary());
+            for interaction in &self.interactions {
+                eprintln!(
+                    "  {} {}, {} presented in the same turn",
+                    interaction.name,
+                    interaction.frames.summary(),
+                    interaction.frames.same_turn_presents
+                );
+                eprintln!("    frame requests: {}", interaction.frames.top_sites());
+            }
+        }
+
+        pub fn nodes(&self, kind: &str) -> usize {
+            self.interactions
+                .iter()
+                .filter(|i| i.name.starts_with(kind))
+                .map(|i| i.frames.max_layout_nodes)
+                .max()
+                .unwrap_or(0)
+        }
+    }
+
+    fn fixture(shape: Shape, name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ardia-scale-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the fixture folder");
+        std::fs::write(
+            dir.join("session.json"),
+            serde_json::to_vec(&session(shape)).expect("the session serializes"),
+        )
+        .expect("the session is written");
+        dir
+    }
+
+    pub fn main() {
+        if let Some(dir) = std::env::var_os("ARDIA_SCALE_SESSION_DIR") {
+            measure("session", Path::new(&dir));
+            return;
+        }
+        let small_dir = fixture(Shape::owner(), "1x");
+        let large_dir = fixture(Shape::owner().times(4), "4x");
+        let hiding_dir = fixture(Shape::owner().auto_hiding(), "1x-auto-hide");
+        let small = measure("owner-sized", &small_dir);
+        let large = measure("4x owner", &large_dir);
+        let hiding = measure("owner-sized, auto-hiding sidebar", &hiding_dir);
+        for dir in [&small_dir, &large_dir, &hiding_dir] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let mut problems = Vec::new();
+        for report in [&small, &large, &hiding] {
+            if report.idle.drawn > 0 {
+                problems.push(format!(
+                    "{}: an idle window drew {} frames, requested by {}",
+                    report.label,
+                    report.idle.drawn,
+                    report.idle.top_sites()
+                ));
+            }
+            if report.settle.drawn >= SETTLE_FRAMES {
+                problems.push(format!("{}: the window never settled", report.label));
+            }
+            for interaction in &report.interactions {
+                if interaction.name == "tab switch" && interaction.frames.same_turn_presents == 0 {
+                    problems.push(format!(
+                        "{}: a tab switch didn't present its page in the same run-loop turn (no Window::draw_this_turn request, or the frame it asked for drew nothing); it waited for the next display frame",
+                        report.label
+                    ));
+                }
+                let per_row = interaction.frames.drawn.max(1) as u64;
+                for (what, built) in [
+                    (
+                        "the tab-to-group index",
+                        interaction.frames.group_index_builds,
+                    ),
+                    (
+                        "the sidebar drop tables",
+                        interaction.frames.drop_table_builds,
+                    ),
+                ] {
+                    if built > TABLE_BUILDS_PER_INTERACTION && built >= per_row {
+                        problems.push(format!(
+                            "{}: {} rebuilt {what} {built} times over {} frames; it is built once per state change, never per row or per frame",
+                            report.label, interaction.name, interaction.frames.drawn
+                        ));
+                    }
+                }
+                if interaction.frames.drawn > interaction.budget {
+                    problems.push(format!(
+                        "{}: {} drew {} frames before settling (at most {}); requested by {}",
+                        report.label,
+                        interaction.name,
+                        interaction.frames.drawn,
+                        interaction.budget,
+                        interaction.frames.top_sites()
+                    ));
+                }
+            }
+        }
+        let grow = |what: &str, small: usize, large: usize| {
+            (large > small + small / 4 + 64).then(|| {
+                format!(
+                    "{what}: {small} layout nodes at owner size became {large} at 4x; a frame must cost what is on screen, not the profile's size"
+                )
+            })
+        };
+        problems.extend(grow(
+            "redraw",
+            small.steady.max_layout_nodes,
+            large.steady.max_layout_nodes,
+        ));
+        for kind in ["tab switch", "profile swipe", "sidebar toggle"] {
+            problems.extend(grow(kind, small.nodes(kind), large.nodes(kind)));
+        }
+        if !problems.is_empty() {
+            for problem in &problems {
+                eprintln!("FAIL {problem}");
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}

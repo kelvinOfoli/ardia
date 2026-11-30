@@ -170,6 +170,29 @@ impl HeadlessAppContext {
         app.update_window(window, f)
     }
 
+    #[allow(missing_docs)]
+    pub fn simulate_display_frame(&mut self, window: AnyWindowHandle) {
+        test_window(&self.app, window).simulate_frame_request(crate::RequestFrameOptions {
+            require_presentation: true,
+            ..crate::RequestFrameOptions::default()
+        });
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_commit_draw_requests(&mut self, window: AnyWindowHandle) -> usize {
+        test_window(&self.app, window).take_commit_draw_requests()
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_presents(&mut self, window: AnyWindowHandle) -> usize {
+        test_window(&self.app, window).take_presents()
+    }
+
+    #[allow(missing_docs)]
+    pub fn simulate_window_activation(&mut self, window: AnyWindowHandle, active: bool) {
+        test_window(&self.app, window).simulate_active_status_change(active);
+    }
+
     /// Captures a screenshot from a window.
     ///
     /// Requires that the context was created with a renderer factory that

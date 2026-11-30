@@ -17,6 +17,7 @@ on:
       - "rustfmt.toml"
       - "scripts/build-gpui-macos.sh"
       - "scripts/gpui-checks.sh"
+      - "scripts/ci/metal-toolchain.sh"
       - "engine/patches/build/env.sh"
       - "apps/browser/official-plugins.json"
       - "apps/browser/src/state/settings/configAllowlist.ts"
@@ -89,7 +90,7 @@ jobs:
           rustup toolchain install
           rustup component add clippy rustfmt
           rustc --version && cargo --version
-          xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          scripts/ci/metal-toolchain.sh
       - name: Format
         run: scripts/gpui-checks.sh fmt
       - name: Clippy

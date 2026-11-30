@@ -152,7 +152,7 @@ impl AppCoordinator {
         self.release_closed_hidden_pages();
         let state = self.store().snapshot();
         self.apply_tab_settings(&state, &engine);
-        self.apply_auto_pip(state.settings.auto_picture_in_picture, &engine);
+        self.apply_auto_pip_for(&state, &engine);
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
@@ -884,6 +884,13 @@ impl AppCoordinator {
             .then(|| navigation.clone().unwrap_or_else(|| listed.url.clone()))
             .and_then(|url| self.plugin_page_title(&url).map(|title| (url, title)));
         let navigation = navigation.filter(|_| internal.is_none() && plugin_page.is_none());
+        if !reopening && saved.is_some() && internal.is_none() && plugin_page.is_none() {
+            ardia_telemetry::counts::count(if restored.is_some() {
+                crate::saved_history::LAUNCH_HISTORY_RESTORED
+            } else {
+                crate::saved_history::LAUNCH_HISTORY_MISSING
+            });
+        }
         let engine_tab = match restored {
             Some(engine_tab) => {
                 if let Some(url) = navigation.as_deref()
@@ -990,18 +997,13 @@ impl AppCoordinator {
         let Ok(info) = engine.tab_info(engine_tab) else {
             return;
         };
-        let state = self.store().snapshot();
-        let key = state
-            .tab(tab.as_str())
-            .and_then(|t| t.page.pending_restore().map(str::to_owned))
-            .unwrap_or_else(|| tab.to_string());
         let Some(folder) = self.service_profile_dir(profile) else {
             return;
         };
         let reply = engine.call_service(
             "ac_tab_restore_tag",
             &folder,
-            &json!({ "tab": info.tab_id, "key": key }).to_string(),
+            &json!({ "tab": info.tab_id, "key": tab.as_str() }).to_string(),
         );
         self.spawn(async move {
             if let Err(problem) = reply.await {

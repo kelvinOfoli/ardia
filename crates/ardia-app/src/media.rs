@@ -61,10 +61,101 @@ pub struct MediaState {
     pub auto_pip_applied: Option<bool>,
     pub video_upscaling_applied: Option<bool>,
     pub autoplay_blocked_at: HashMap<TabId, std::time::Instant>,
+    pub full_screen_refused_at: HashMap<TabId, std::time::Instant>,
+    pub full_screen_pip_hold: FullScreenPipHold,
     generation: u64,
 }
 
 pub const AUTOPLAY_BLOCKED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+pub const FULL_SCREEN_REFUSED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub const AUTO_PIP_FULL_SCREEN_TAIL: std::time::Duration = std::time::Duration::from_secs(2);
+pub const AUTO_PIP_FULL_SCREEN_ENTRY: std::time::Duration = std::time::Duration::from_millis(2500);
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FullScreenPipHold {
+    full_screen_windows: Vec<WindowId>,
+    window_moves_since: Option<std::time::Instant>,
+    window_moves_for: std::time::Duration,
+    recheck_asked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PipHoldStep {
+    pub held: bool,
+    pub began: bool,
+    pub recheck_after: Option<std::time::Duration>,
+}
+
+impl FullScreenPipHold {
+    pub fn recheck_not_scheduled(&mut self) {
+        self.recheck_asked = false;
+    }
+
+    pub fn note(&mut self, mut windows: Vec<WindowId>, now: std::time::Instant) -> PipHoldStep {
+        windows.sort();
+        windows.dedup();
+        let entered = windows
+            .iter()
+            .any(|window| !self.full_screen_windows.contains(window));
+        let left = self
+            .full_screen_windows
+            .iter()
+            .any(|window| !windows.contains(window));
+        self.full_screen_windows = windows;
+        if entered || left {
+            let move_for = if entered {
+                AUTO_PIP_FULL_SCREEN_ENTRY
+            } else {
+                AUTO_PIP_FULL_SCREEN_TAIL
+            };
+            let still_moving = self.moving_for(now).unwrap_or_default();
+            self.window_moves_since = Some(now);
+            self.window_moves_for = move_for.max(still_moving);
+            self.recheck_asked = false;
+        }
+        match self.moving_for(now) {
+            Some(rest) => {
+                let ask = !std::mem::replace(&mut self.recheck_asked, true);
+                PipHoldStep {
+                    held: true,
+                    began: entered,
+                    recheck_after: ask.then_some(rest),
+                }
+            }
+            None => {
+                self.window_moves_since = None;
+                self.recheck_asked = false;
+                PipHoldStep {
+                    held: false,
+                    began: entered,
+                    recheck_after: None,
+                }
+            }
+        }
+    }
+
+    fn moving_for(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let since = self.window_moves_since?;
+        self.window_moves_for
+            .checked_sub(now.saturating_duration_since(since))
+            .filter(|rest| !rest.is_zero())
+    }
+}
+
+pub fn full_screen_refusal_fields(data: Option<&Value>) -> &'static [&'static str] {
+    match data
+        .and_then(|data| data.as_object())
+        .map(|data| data.get("focused"))
+    {
+        Some(Some(Value::Bool(false))) => &[
+            "page_full_screen_refused",
+            "page_full_screen_refused_unfocused",
+        ],
+        Some(Some(Value::Bool(true))) => &["page_full_screen_refused"],
+        _ => &[],
+    }
+}
 
 pub fn autoplay_blocked_count(data: Option<&Value>) -> u64 {
     match data.and_then(|data| data.get("count")) {
@@ -142,6 +233,32 @@ impl AppCoordinator {
                     )
                 };
                 self.set_now_playing(tab, selected);
+            }
+            "fullscreenRefused" => {
+                let fields = full_screen_refusal_fields(message.data().as_ref());
+                if fields.is_empty() {
+                    return;
+                }
+                let now = std::time::Instant::now();
+                let due = {
+                    let mut bridge = self.bridge.lock();
+                    let refused = &mut bridge.media.full_screen_refused_at;
+                    let due = refused.get(tab).is_none_or(|last| {
+                        now.saturating_duration_since(*last) >= FULL_SCREEN_REFUSED_EVERY
+                    });
+                    if due {
+                        refused.retain(|_, at| {
+                            now.saturating_duration_since(*at) < FULL_SCREEN_REFUSED_EVERY
+                        });
+                        refused.insert(tab.clone(), now);
+                    }
+                    due
+                };
+                if due {
+                    for field in fields {
+                        ardia_telemetry::counts::count(field);
+                    }
+                }
             }
             "autoplayBlocked" => {
                 let count = autoplay_blocked_count(message.data().as_ref());
@@ -515,6 +632,44 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn apply_auto_pip_for(
+        &self,
+        state: &ardia_state::BrowserState,
+        engine: &Arc<dyn BrowserEngine>,
+    ) {
+        let full_screen_windows: Vec<WindowId> = state
+            .window_order
+            .iter()
+            .filter(|window| state.fullscreen_tab(window.as_str()).is_some())
+            .cloned()
+            .collect();
+        let step = self
+            .bridge
+            .lock()
+            .media
+            .full_screen_pip_hold
+            .note(full_screen_windows, std::time::Instant::now());
+        if step.began && state.settings.auto_picture_in_picture {
+            ardia_telemetry::counts::count("auto_pip_held_for_page_full_screen");
+        }
+        if let Some(wait) = step.recheck_after {
+            let scheduled = self.later_under(
+                "ardia-auto-pip-full-screen-tail",
+                crate::counted::token(),
+                wait + std::time::Duration::from_millis(20),
+                |me| me.reconcile(),
+            );
+            if !scheduled {
+                self.bridge
+                    .lock()
+                    .media
+                    .full_screen_pip_hold
+                    .recheck_not_scheduled();
+            }
+        }
+        self.apply_auto_pip(state.settings.auto_picture_in_picture && !step.held, engine);
+    }
+
     pub(crate) fn apply_auto_pip(&self, enabled: bool, engine: &Arc<dyn BrowserEngine>) {
         if self.bridge.lock().media.auto_pip_applied == Some(enabled) {
             return;
@@ -564,5 +719,113 @@ mod autoplay_tests {
         assert!(!autoplay_blocked(&default, false));
         assert!(autoplay_blocked(&json!(null), true));
         assert!(!autoplay_blocked(&json!(null), false));
+    }
+}
+
+#[cfg(test)]
+mod full_screen_pip_hold_tests {
+    use super::{AUTO_PIP_FULL_SCREEN_ENTRY, AUTO_PIP_FULL_SCREEN_TAIL, FullScreenPipHold};
+    use ardia_state::WindowId;
+    use std::time::{Duration, Instant};
+
+    fn windows(names: &[&str]) -> Vec<WindowId> {
+        names.iter().map(WindowId::new).collect()
+    }
+
+    #[test]
+    fn auto_pip_is_held_while_the_window_moves_in_and_out_of_full_screen_only() {
+        let start = Instant::now();
+        let mut hold = FullScreenPipHold::default();
+        let idle = hold.note(windows(&[]), start);
+        assert!(!idle.held && !idle.began && idle.recheck_after.is_none());
+        let entering = hold.note(windows(&["a"]), start);
+        assert!(entering.held && entering.began);
+        assert_eq!(entering.recheck_after, Some(AUTO_PIP_FULL_SCREEN_ENTRY));
+        let moving = hold.note(windows(&["a"]), start + AUTO_PIP_FULL_SCREEN_ENTRY / 2);
+        assert!(moving.held && !moving.began);
+        assert_eq!(moving.recheck_after, None, "one recheck per move");
+        let settled = hold.note(windows(&["a"]), start + AUTO_PIP_FULL_SCREEN_ENTRY);
+        assert!(
+            !settled.held,
+            "a settled full-screen page may pop out when the user leaves for another app"
+        );
+        let left = start + Duration::from_secs(30);
+        let leaving = hold.note(windows(&[]), left);
+        assert!(
+            leaving.held,
+            "the window's way out of full screen is held too"
+        );
+        assert_eq!(leaving.recheck_after, Some(AUTO_PIP_FULL_SCREEN_TAIL));
+        let later = hold.note(windows(&[]), left + AUTO_PIP_FULL_SCREEN_TAIL / 2);
+        assert!(later.held);
+        assert_eq!(later.recheck_after, None, "one recheck per way out");
+        hold.recheck_not_scheduled();
+        assert!(
+            hold.note(windows(&[]), left + AUTO_PIP_FULL_SCREEN_TAIL * 3 / 4)
+                .recheck_after
+                .is_some(),
+            "a recheck that couldn't be scheduled is asked for again"
+        );
+        let done = hold.note(windows(&[]), left + AUTO_PIP_FULL_SCREEN_TAIL);
+        assert!(!done.held && done.recheck_after.is_none());
+    }
+
+    #[test]
+    fn a_second_window_going_full_screen_starts_its_own_hold() {
+        let start = Instant::now();
+        let mut hold = FullScreenPipHold::default();
+        hold.note(windows(&["a"]), start);
+        let a_settled = start + AUTO_PIP_FULL_SCREEN_ENTRY + Duration::from_millis(1);
+        assert!(!hold.note(windows(&["a"]), a_settled).held);
+        let b_enters = hold.note(windows(&["b", "a"]), a_settled);
+        assert!(b_enters.held && b_enters.began, "window b's move is held");
+        assert_eq!(b_enters.recheck_after, Some(AUTO_PIP_FULL_SCREEN_ENTRY));
+        let a_leaves = hold.note(windows(&["b"]), a_settled + Duration::from_millis(100));
+        assert!(a_leaves.held && !a_leaves.began);
+        assert_eq!(
+            a_leaves.recheck_after,
+            Some(AUTO_PIP_FULL_SCREEN_ENTRY - Duration::from_millis(100)),
+            "a shorter move never cuts a longer one short"
+        );
+        let both_settled = a_settled + AUTO_PIP_FULL_SCREEN_ENTRY;
+        assert!(!hold.note(windows(&["b"]), both_settled).held);
+    }
+}
+
+#[cfg(test)]
+mod full_screen_refusal_tests {
+    use super::full_screen_refusal_fields;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn only_a_plain_false_counts_a_refusal_as_unfocused() {
+        assert_eq!(
+            full_screen_refusal_fields(Some(&json!({ "focused": false }))),
+            [
+                "page_full_screen_refused",
+                "page_full_screen_refused_unfocused"
+            ]
+        );
+        assert_eq!(
+            full_screen_refusal_fields(Some(&json!({ "focused": true }))),
+            ["page_full_screen_refused"]
+        );
+        for hostile in [
+            None,
+            Some(Value::Null),
+            Some(json!([])),
+            Some(json!([false])),
+            Some(json!("focused")),
+            Some(json!({})),
+            Some(json!({ "focused": "false" })),
+            Some(json!({ "focused": 0 })),
+            Some(json!({ "focused": null })),
+            Some(json!({ "focused": { "false": false } })),
+        ] {
+            assert!(
+                full_screen_refusal_fields(hostile.as_ref()).is_empty(),
+                "{hostile:?}"
+            );
+        }
     }
 }

@@ -96,7 +96,7 @@ pub enum Msg {
         command: DownloadCommand,
     },
     Reveal(String),
-    OpenPath(String),
+    OpenDownload(String),
     MoveGroupToWindow {
         group: GroupId,
         window: Option<WindowId>,
@@ -313,7 +313,7 @@ impl Msg {
             Msg::Share(tab) => host.share_tab(tab),
             Msg::Download { id, command } => host.download_command(id, command),
             Msg::Reveal(path) => host.reveal_path(path),
-            Msg::OpenPath(path) => host.open_path(path),
+            Msg::OpenDownload(path) => host.open_download(path),
             Msg::ToggleOpenWhenDone(id) => host.toggle_open_when_done(id),
             Msg::TrashDownload(request) => {
                 crate::pages::downloads::trash_download(host, *request, cx);

@@ -28,8 +28,8 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   cargo then builds a stale file), with others' half-done files swapped for the last good version,
   then keeps its real edits in the shared tree. Agents left waiting were killed mid-run. Run every cargo
   build, test, clippy and app build through `scripts/agent/run` (`--check` before a push): each Mac has two build slots at half its cores and a
-  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots finished a build-and-test
-  batch in 708 s against 1071 s for one at all cores, without swapping, #5293), and what can't get a slot within 60 s runs on CI.
+  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots ran a build-and-test batch
+  in 644 s, as fast as unlimited (646 s) at 14.0 GB peak against 18.4 GB and 16% faster than one all-core slot, #5293), and what can't get a slot within 60 s runs on CI.
   Every brief names the machine to run on (never just "locally"), the files the agent owns and the files others own,
   whether it commits or pushes, its own `CARGO_TARGET_DIR` (never one shared across trees: cargo maps every tree to
   the same artifact slots and silently builds another agent's code), and whether its output belongs in the public
@@ -40,6 +40,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   transcript activity, a pending tool call, `/tmp/ac-*.holder`, its processes). A stuck agent means a root
   cause to fix (a lock, a wait, a hang), not just a restart. Send new feedback to the agent that owns
   that area (SendMessage) instead of starting a new one, and batch finished fixes into the next release.
+  To reach a running T3 child, send with `t3_thread_send` `mode: "steer"`: `auto` can queue each message as a separate
+  later run, and on 2026-11-30 a dozen instructions sat unread in one child's queue for an hour. Check `t3_queue list`
+  when a child seems to ignore you, and cancel stale entries.
 - **Say when an instruction caused it.** When the owner asks for a change to something you did and it came out
   that way because you followed an instruction (this file, a doc, a skill), say so at once and name the
   instruction, so it can be fixed where it is written.
@@ -325,8 +328,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   anything else isn't guaranteed, so add its row by hand.
 - **Verify before you call it done.** Typecheck, build, and exercise the feature in a hidden instance
   (dev harness, CDP, window snapshots).
-  - The screen is often locked, and then WindowServer captures fail. Use the in-process snapshots
-    (`docs/agent-brief.md`) and say exactly what still needs a visual check.
+  - The screen is often locked, and then WindowServer captures fail. Use the old app's in-process snapshots
+    (`docs/agent-brief.md`); the GPUI app has none, so capture it as `docs/agent-brief.md` › Driving a hidden GPUI
+    build says, and say exactly what still needs a visual check.
   - Verify in proportion. A JS-only change needs no app build (Metro reloads it); run the checks for what
     you changed, each once before and once after, plus one final pass of the nearby checks. The full suite
     and Codex are for engine, native lifetime, focus, quit or security changes, and run once at the end.
@@ -344,6 +348,10 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   `scripts/agent/guard-launch` (origin/main's copy, so old worktrees get today's rules), and the common git dir's
   `pre-push` hook runs it for every plain `git push` too.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
+  It also refuses a push that changes a generator's inputs without the regenerated copy (`GENERATED_COPIES` in the
+  guard, `docs/agent-brief.md`): a1cbb90c3 left the meadow copies stale on main and failed every later PR's shaders check.
+  And it refuses a push that breaks the house conventions (`node apps/browser/src/conventions.test.mjs`, scoped to
+  the files the push changes): 38d52d10b's bare sleep reached main and failed every PR's conventions check.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
   builds (in a build slot, like cargo), and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
   `scripts/agent/locked <pod|chromium> -- <command>` (usage in the script); its lock dies with its holder.

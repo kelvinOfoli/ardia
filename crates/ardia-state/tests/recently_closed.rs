@@ -1,6 +1,6 @@
 mod common;
 
-use ardia_state::actions::Action;
+use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::ids::{ProfileId, WindowId};
 use ardia_state::windows::WindowKind;
 use common::{World, check_invariants, reloaded};
@@ -149,4 +149,47 @@ fn with_no_window_open_the_window_the_dock_brings_back_is_kept() {
             .map(|c| (c.id.clone(), c.last_window)),
         kept
     );
+}
+
+#[test]
+fn a_reopened_tab_uses_its_own_id_once_the_engine_takes_its_page() {
+    let mut w = World::new();
+    let home = w.open();
+    let first = w.open_tab(&home, "https://history.example/");
+    w.close(&[&first]);
+    w.act(Action::ReopenClosed {
+        window: Some(home.clone()),
+    });
+    let reopened = w.active(&home);
+    assert_ne!(reopened, first);
+    let pending = |w: &World| {
+        w.state
+            .tab(reopened.as_str())
+            .and_then(|t| t.page.pending_restore().map(str::to_owned))
+    };
+    assert_eq!(pending(&w).as_deref(), Some(first.as_str()));
+    let bound = w.act(Action::UpdatePage {
+        tab: reopened.clone(),
+        update: PageUpdate {
+            engine_tab_id: Some(Some("7".into())),
+            ..PageUpdate::default()
+        },
+    });
+    assert_eq!(
+        pending(&w),
+        None,
+        "the engine took the closed tab's history"
+    );
+    assert!(
+        bound.changes.persists_session(),
+        "the next launch reads the tab's own history"
+    );
+    w.close(&[&reopened]);
+    let entry = w.state.closed.tabs.last().expect("closed again");
+    assert_eq!(entry.tab_id.as_ref(), Some(&reopened));
+    assert_eq!(
+        entry.restore_from, None,
+        "the next reopen takes what this tab's own close recorded"
+    );
+    check_invariants(&w.state);
 }

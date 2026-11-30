@@ -12,6 +12,8 @@ use crate::coordinator::AppCoordinator;
 pub const HISTORY_FOLDER: &str = "Ardia Tab History";
 pub const CLEARED_MARKER: &str = "Ardia Tab History Cleared";
 pub const MAX_SAVED_HISTORY_BYTES: u64 = 32 * 1024 * 1024;
+pub const LAUNCH_HISTORY_RESTORED: &str = "launch_history_restored";
+pub const LAUNCH_HISTORY_MISSING: &str = "launch_history_missing";
 
 pub fn history_file(profile_dir: &Path, tab: &TabId) -> PathBuf {
     let name: String = tab
@@ -114,6 +116,9 @@ impl AppCoordinator {
                 _ => None,
             };
             if let Some(me) = me.upgrade() {
+                if state.is_none() && me.plugin_page_title(&url).is_none() {
+                    ardia_telemetry::counts::count(LAUNCH_HISTORY_MISSING);
+                }
                 me.finish_restore(&tab, state.map(|state| json!({ "state": state })));
             }
         });

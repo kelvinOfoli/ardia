@@ -23,6 +23,47 @@ pub fn touches(changed: &str, root: &str) -> bool {
 struct Root {
     watched: String,
     real: String,
+    stream: String,
+}
+
+impl Root {
+    fn new(watched: String) -> Root {
+        let (stream, real) = existing_ancestor(watched.trim_end_matches('/'));
+        Root {
+            stream,
+            real,
+            watched,
+        }
+    }
+}
+
+fn existing_ancestor(path: &str) -> (String, String) {
+    let full = std::path::Path::new(path);
+    let mut at = full;
+    while std::fs::symlink_metadata(at).is_err() {
+        match at.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => at = parent,
+            _ => break,
+        }
+    }
+    let stream = resolved(&at.to_string_lossy());
+    let rest = full.strip_prefix(at).unwrap_or(std::path::Path::new(""));
+    let real = if rest.as_os_str().is_empty() {
+        stream.clone()
+    } else {
+        std::path::Path::new(&stream)
+            .join(rest)
+            .to_string_lossy()
+            .into_owned()
+    };
+    (stream, real)
+}
+
+fn stream_paths(roots: &[Root]) -> Vec<String> {
+    let mut paths: Vec<String> = roots.iter().map(|r| r.stream.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn hits(roots: &[Root], changed: &[String]) -> Vec<String> {
@@ -193,10 +234,9 @@ mod platform {
         if state.roots.is_empty() {
             return;
         }
-        let names: Vec<_> = state
-            .roots
+        let names: Vec<_> = stream_paths(&state.roots)
             .iter()
-            .map(|r| NSString::from_str(&r.real))
+            .map(|path| NSString::from_str(path))
             .collect();
         let array = NSArray::from_retained_slice(&names);
         let mut context = Context {
@@ -270,18 +310,12 @@ mod platform {
 
         pub fn watch(&self, paths: Vec<String>) {
             self.post(false, move |inner| {
-                let next: Vec<Root> = paths
-                    .into_iter()
-                    .map(|watched| Root {
-                        real: resolved(&watched),
-                        watched,
-                    })
-                    .collect();
+                let next: Vec<Root> = paths.into_iter().map(Root::new).collect();
                 let mut state = inner.state.lock();
                 let same = next
                     .iter()
-                    .map(|r| &r.real)
-                    .eq(state.roots.iter().map(|r| &r.real));
+                    .map(|r| (&r.real, &r.stream))
+                    .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
                 let missing = state.stream == 0 && !next.is_empty();
                 state.roots = next;
                 if !same || missing {
@@ -385,6 +419,7 @@ mod tests {
         let roots = vec![Root {
             watched: "/w/x".into(),
             real: "/r/x".into(),
+            stream: "/r/x".into(),
         }];
         assert_eq!(hits(&roots, &["/r/x/one".into()]), vec!["/w/x".to_owned()]);
         assert!(hits(&roots, &["/r/y".into()]).is_empty());
@@ -415,6 +450,54 @@ mod tests {
         while rx.try_recv().is_ok() {}
         std::fs::write(folder.join("b.webloc"), "y").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(800)).is_err());
+        drop(watcher);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_folder_streams_from_its_nearest_parent_but_matches_only_itself() {
+        let dir = std::env::temp_dir().join(format!("ardia-watch-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("config/plugins");
+        let root = Root::new(missing.to_str().unwrap().to_owned());
+        assert_eq!(root.stream, resolved(dir.to_str().unwrap()));
+        assert_eq!(
+            root.real,
+            format!("{}/config/plugins", resolved(dir.to_str().unwrap()))
+        );
+        assert_eq!(stream_paths(&[root.clone(), root.clone()]).len(), 1);
+        let beside = format!("{}/session.json", root.stream);
+        assert!(hits(std::slice::from_ref(&root), &[beside]).is_empty());
+        let inside = format!("{}/agent-inbox/plugin.json", root.real);
+        assert_eq!(
+            hits(&[root], &[inside]),
+            vec![missing.to_str().unwrap().to_owned()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn writes_beside_a_missing_folder_are_ignored_until_it_appears() {
+        let dir = std::env::temp_dir().join(format!("ardia-watch-appear-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("plugins");
+        let (tx, rx) = mpsc::channel();
+        let tx = parking_lot::Mutex::new(tx);
+        let watcher = FolderWatcher::new(Box::new(move |paths| {
+            let _ = tx.lock().send(paths);
+        }));
+        let watched = missing.to_str().unwrap().to_owned();
+        watcher.watch(vec![watched.clone()]);
+        assert!(watcher.watching());
+        std::thread::sleep(Duration::from_millis(300));
+        for n in 0..5 {
+            std::fs::write(dir.join(format!("session-{n}.json")), "{}").unwrap();
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
+        std::fs::create_dir_all(missing.join("demo")).unwrap();
+        let got = rx.recv_timeout(Duration::from_secs(10)).expect("no event");
+        assert_eq!(got, vec![watched]);
         drop(watcher);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -294,12 +294,12 @@ pub fn shown_in(state: &BrowserState, window: &BrowserWindow) -> bool {
     }
 }
 
-pub fn bar_height(state: &BrowserState, window: &BrowserWindow, full_screen: bool) -> f32 {
+pub fn bar_height(state: &BrowserState, window: &BrowserWindow, page_full_screen: bool) -> f32 {
     let active = state.active_tab(window.id.as_str());
     let in_split = active.is_some_and(|t| state.split_of(t.id.as_str()).is_some());
     let shown = active.is_some()
         && shown_in(state, window)
-        && !full_screen
+        && !page_full_screen
         && !in_split
         && window.kind != WindowKind::LittleArdia;
     if shown { fit::HEIGHT } else { 0.0 }
@@ -1804,7 +1804,14 @@ pub fn bookmarks_layer(c: &Chrome, window: &Window, cx: &mut App) -> AnyElement 
         tree: c.state.bookmarks_of(&ctx.profile).cloned(),
         active: c.active.map(|t| t.id.clone()),
         popover: c.window.chrome.popover.clone(),
-        dialog_place: dialog::Place::of(c, bar_height(c.state, c.window, window.is_fullscreen())),
+        dialog_place: dialog::Place::of(
+            c,
+            bar_height(
+                c.state,
+                c.window,
+                c.state.fullscreen_tab(c.window.id.as_str()).is_some(),
+            ),
+        ),
         layer,
         window_handle: window.window_handle(),
         ctx,

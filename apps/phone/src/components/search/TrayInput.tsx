@@ -22,6 +22,7 @@ type Props = {
   holdsScroll?: boolean;
   nativeID?: string;
   revealFocus?: SharedValue<number>;
+  parked?: boolean;
   onTyped: (text: string) => void;
   onSubmit: (text: string) => void;
   style: StyleProp<TextStyle>;
@@ -50,7 +51,7 @@ const RevealingField = forwardRef<CompletingFieldHandle, FieldProps & { reveal: 
   return <AnimatedField {...props} ref={ref} animatedProps={revealProps} />;
 });
 
-const CompletingInput = forwardRef<TrayInputHandle, Props>(function CompletingInput({ start, selectsStart, color, placeholderColor, accent, keyboardAppearance, holdsScroll, nativeID, revealFocus, onTyped, onSubmit, style, weight = "regular" }, ref) {
+const CompletingInput = forwardRef<TrayInputHandle, Props>(function CompletingInput({ start, selectsStart, color, placeholderColor, accent, keyboardAppearance, holdsScroll, nativeID, revealFocus, parked = false, onTyped, onSubmit, style, weight = "regular" }, ref) {
   const field = useRef<CompletingFieldHandle>(null);
   const [typed, setTyped] = useState(start);
   const completion = useSearchCompletion();
@@ -89,6 +90,7 @@ const CompletingInput = forwardRef<TrayInputHandle, Props>(function CompletingIn
       keyboardAppearance,
       holdsScroll,
       nativeID,
+      parked,
       selectsAllOnFocus: selectsStart && start.length > 0,
       cursorColor: accent,
       selectionColor: withAlpha(accent, 0.3),

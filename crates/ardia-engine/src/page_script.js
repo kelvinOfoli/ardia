@@ -2061,6 +2061,14 @@
   });
   document.addEventListener("pointerlockchange", tellExclusive);
   document.addEventListener("fullscreenchange", tellExclusive);
+  const documentHasFocus = Document.prototype.hasFocus;
+  document.addEventListener(
+    "fullscreenerror",
+    guard((e) => {
+      if (!e.isTrusted) return;
+      send("fullscreenRefused", { focused: apply(documentHasFocus, document, []) === true });
+    })
+  );
 
   if (!isTop) return receive;
 

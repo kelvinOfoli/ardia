@@ -199,23 +199,34 @@ pub fn intro_offsets(layer: MarkLayer, seconds: f64) -> (f32, f32) {
 }
 
 thread_local! {
-    static INTRO_STARTS: std::cell::RefCell<std::collections::HashMap<TabId, std::time::Instant>> =
+    static INTRO_STARTS: std::cell::RefCell<std::collections::HashMap<TabId, Option<std::time::Instant>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-fn intro_seconds(tab: &TabId) -> f64 {
+pub const FRESH_TAB_MS: i64 = 2_000;
+
+pub fn opened_just_now(created_at: i64, now: i64) -> bool {
+    (0..FRESH_TAB_MS).contains(&now.saturating_sub(created_at))
+}
+
+fn intro_seconds(tab: &TabId, fresh: bool) -> f64 {
     INTRO_STARTS.with(|starts| {
-        let mut starts = starts.borrow_mut();
-        let start = *starts
+        starts
+            .borrow_mut()
             .entry(tab.clone())
-            .or_insert_with(std::time::Instant::now);
-        start.elapsed().as_secs_f64()
+            .or_insert_with(|| fresh.then(std::time::Instant::now))
+            .map_or(f64::INFINITY, |start| start.elapsed().as_secs_f64())
     })
+}
+
+fn fresh(tab: &Tab) -> bool {
+    opened_just_now(tab.created_at, ardia_state::store::now_ms())
 }
 
 #[derive(IntoElement)]
 struct Mark {
     tab: TabId,
+    fresh: bool,
     color: ProfileColor,
     at: Rect,
 }
@@ -225,7 +236,7 @@ impl RenderOnce for Mark {
         let seconds = if cx.reduce_motion() {
             INTRO_LENGTH
         } else {
-            intro_seconds(&self.tab)
+            intro_seconds(&self.tab, self.fresh)
         };
         if seconds < INTRO_LENGTH {
             window.request_animation_frame();
@@ -257,7 +268,8 @@ impl RenderOnce for Mark {
 
 fn power_up(c: &Chrome, tab: &Tab, page: Rect, bar: Rect) -> Option<AnyElement> {
     let palette = &c.look.theme.power_up_palette;
-    if palette.is_empty() || intro_seconds(&tab.id) >= f64::from(power_up::PAGE_SECONDS) {
+    if palette.is_empty() || intro_seconds(&tab.id, fresh(tab)) >= f64::from(power_up::PAGE_SECONDS)
+    {
         return None;
     }
     let request = power_up::PowerUpRequest {
@@ -276,6 +288,7 @@ fn power_up(c: &Chrome, tab: &Tab, page: Rect, bar: Rect) -> Option<AnyElement> 
 fn mark(c: &Chrome, tab: &Tab, at: Rect, page: Rect) -> AnyElement {
     Mark {
         tab: tab.id.clone(),
+        fresh: fresh(tab),
         color: mark_color(c.look.theme.nearest, c.window.kind == WindowKind::Incognito),
         at: Rect::new(at.x - page.x, at.y - page.y, at.w, at.h),
     }
@@ -391,6 +404,20 @@ mod tests {
             geometry.mark.x + MARK_SIZE / 2.0,
             190.0 + 1315.0 / 2.0 + 1.0
         );
+    }
+
+    #[test]
+    fn only_a_tab_opened_just_now_plays_the_intro() {
+        assert!(opened_just_now(10_000, 10_000));
+        assert!(opened_just_now(10_000, 11_999));
+        assert!(!opened_just_now(10_000, 12_000));
+        assert!(!opened_just_now(10_000, 9_000));
+        let restored = TabId::new("ntp-restored-or-swiped-to");
+        assert!(intro_seconds(&restored, false) >= f64::from(power_up::PAGE_SECONDS));
+        assert!(intro_seconds(&restored, true) >= INTRO_LENGTH);
+        let opened = TabId::new("ntp-opened-now");
+        assert!(intro_seconds(&opened, true) < INTRO_LENGTH);
+        assert!(intro_seconds(&opened, false) < INTRO_LENGTH);
     }
 
     #[test]

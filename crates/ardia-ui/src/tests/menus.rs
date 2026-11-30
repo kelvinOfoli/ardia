@@ -580,3 +580,70 @@ fn move_to_pinned_on_a_top_apps_tile_unpins_it(cx: &mut gpui::TestAppContext) {
             .is_some_and(|pin| !pin.is_tile())
     );
 }
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn holding_option_in_the_profiles_menu_opens_a_profile_in_a_new_window(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    let state = browser.state();
+    let window = window_of(&browser, &state);
+    let menu = profile_menu(&state, &window);
+    let alternates: Vec<(String, Option<String>, Option<String>)> = state
+        .profile_order
+        .iter()
+        .map(|id| {
+            let name = state
+                .profile(id.as_str())
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            let Some(MenuEntry::Item(item)) = find(&menu, &[name.as_str()]) else {
+                panic!("no item for {name}");
+            };
+            let alternate = item.alternate.as_deref().expect("an Option alternate");
+            let runs = alternate.msgs.iter().find_map(|msg| match msg {
+                Msg::Command(id) => Some(id.to_string()),
+                _ => None,
+            });
+            (
+                alternate.title.to_string(),
+                alternate.shortcut.clone(),
+                runs,
+            )
+        })
+        .collect();
+    let ids: Vec<String> = state
+        .profile_order
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    assert_eq!(
+        alternates,
+        [
+            (
+                "Personal \u{2197}".to_owned(),
+                Some("⌃⌥1".to_owned()),
+                Some(format!("newWindow:{}", ids[0])),
+            ),
+            (
+                "Work \u{2197}".to_owned(),
+                Some("⌃⌥2".to_owned()),
+                Some(format!("newWindow:{}", ids[1])),
+            ),
+        ]
+    );
+    let little = crate::popovers::menu_items::profile_switch_items(&state, &window, false);
+    assert!(
+        little
+            .iter()
+            .all(|entry| matches!(entry, MenuEntry::Item(item) if item.alternate.is_none())),
+        "Little Ardia's profile menu has no new-window alternates, as before"
+    );
+}

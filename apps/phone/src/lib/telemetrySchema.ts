@@ -104,6 +104,7 @@ export const EVENT_FIELDS = {
   perf_launch: { launch_ms: { kind: "ms" }, js_ms: { kind: "ms" } },
   perf_backdrop: { backdrop_ms: { kind: "ms" } },
   perf_launch_tray: { tray_ms: { kind: "ms" } },
+  perf_launch_page: { page_ms: { kind: "ms" }, page_cover: { kind: "enum", values: ["drawn", "cap"] } },
   perf_search_open: { open_ms: { kind: "ms" } },
   perf_search_suggest: { local_ms: { kind: "ms" }, remote_ms: { kind: "ms" } },
   usage_counts: USAGE_FIELDS,
@@ -332,6 +333,14 @@ export function launchTrayProps(processStart: number | null, trayUpAt: number): 
   if (processStart === null) return null;
   const tray = Math.round(trayUpAt - processStart);
   return tray >= 0 && tray <= MAX_MS ? { tray_ms: tray } : null;
+}
+
+export const LAUNCH_PAGE_WINDOW_MS = 15_000;
+
+export function launchPageProps(processStart: number | null, uncoveredAt: number, cover: "drawn" | "cap"): EventProps<"perf_launch_page"> | null {
+  if (processStart === null) return null;
+  const page = Math.round(uncoveredAt - processStart);
+  return page >= 0 && page <= LAUNCH_PAGE_WINDOW_MS ? { page_ms: page, page_cover: cover } : null;
 }
 
 export function searchOpenProps(openMs: number): EventProps<"perf_search_open"> | null {

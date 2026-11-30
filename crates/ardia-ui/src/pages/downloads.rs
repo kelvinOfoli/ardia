@@ -480,7 +480,7 @@ impl Ctx {
             }
             DownloadMenuItem::Pause => self.command(id, DownloadCommand::Pause),
             DownloadMenuItem::Resume => self.command(id, DownloadCommand::Resume),
-            DownloadMenuItem::Open => self.host.open_path(download.path.clone()),
+            DownloadMenuItem::Open => self.host.open_download(download.path.clone()),
             DownloadMenuItem::Reveal => self.host.reveal_path(download.path.clone()),
             DownloadMenuItem::CopyLink => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(download.url.clone()));
@@ -807,7 +807,7 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
                             let path = path.clone();
                             let opener = opener_ctx.clone();
                             this.cursor_pointer()
-                                .on_click(move |_, _, _| opener.host.open_path(path.clone()))
+                                .on_click(move |_, _, _| opener.host.open_download(path.clone()))
                         })
                         .child(SharedString::from(name)),
                 )

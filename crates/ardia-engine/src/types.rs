@@ -469,6 +469,10 @@ impl KeyChord {
     pub fn normalized(&self) -> Self {
         let mut chars = self.key.chars();
         match (chars.next(), chars.next()) {
+            (Some('\u{19}'), None) => Self {
+                key: "\u{9}".to_owned(),
+                modifiers: self.modifiers.chord() | Modifiers::SHIFT,
+            },
             (Some(c), None) if c.is_ascii_uppercase() => Self {
                 key: c.to_ascii_lowercase().to_string(),
                 modifiers: self.modifiers.chord() | Modifiers::SHIFT,
@@ -1009,6 +1013,19 @@ pub(crate) fn decode<T: for<'de> Deserialize<'de> + Default>(value: Option<&Valu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shift_tab_from_a_page_matches_the_back_tab_shortcut() {
+        let event = KeyEvent {
+            characters_ignoring_modifiers: "\u{19}".into(),
+            modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
+            ..KeyEvent::default()
+        };
+        assert_eq!(
+            event.chord(),
+            KeyChord::new("\u{9}", Modifiers::CONTROL | Modifiers::SHIFT).normalized()
+        );
+    }
 
     #[test]
     fn ids_reject_zero_and_round_trip() {

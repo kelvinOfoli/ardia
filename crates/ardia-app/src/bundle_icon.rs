@@ -42,6 +42,36 @@ pub fn state(shown: &str, disk: &Disk) -> &'static str {
     }
 }
 
+pub const ENGINE_HELPERS: &str =
+    "Contents/Frameworks/Chromium Framework.framework/Versions/Current/Helpers";
+
+pub fn alert_helpers(app: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(app.join(ENGINE_HELPERS)) else {
+        return Vec::new();
+    };
+    let mut helpers: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("Alerts).app"))
+                && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+        })
+        .collect();
+    helpers.sort();
+    helpers
+}
+
+pub fn helper_written_key(helper: &Path) -> String {
+    let name = helper
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("helper");
+    let slug: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    format!("{WRITTEN_KEY}.{slug}")
+}
+
 pub fn custom_icon_path(bundle: &Path) -> PathBuf {
     bundle.join(CUSTOM_ICON_FILE)
 }
@@ -216,6 +246,36 @@ mod tests {
         assert_eq!(state("plum", &ours("plum")), "picked");
         assert_eq!(state("plum", &ours("noir")), "missing");
         assert_eq!(state("plum", &Disk::None), "missing");
+    }
+
+    #[test]
+    fn the_engines_alert_helpers_are_found_and_keep_their_own_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Ardia.app");
+        let helpers = app.join(ENGINE_HELPERS);
+        for name in [
+            "Chromium Helper.app",
+            "Chromium Helper (Alerts).app",
+            "Chromium Helper (Aperitif Alerts).app",
+            "Chromium Helper (GPU).app",
+        ] {
+            std::fs::create_dir_all(helpers.join(name)).unwrap();
+        }
+        std::fs::write(helpers.join("Fake (Alerts).app"), b"").unwrap();
+        let found = alert_helpers(&app);
+        assert_eq!(
+            found,
+            vec![
+                helpers.join("Chromium Helper (Alerts).app"),
+                helpers.join("Chromium Helper (Aperitif Alerts).app"),
+            ]
+        );
+        assert_eq!(
+            helper_written_key(&found[0]),
+            "ACAppIconWritten.ChromiumHelperAlerts"
+        );
+        assert_ne!(helper_written_key(&found[0]), helper_written_key(&found[1]));
+        assert!(alert_helpers(&dir.path().join("Missing.app")).is_empty());
     }
 
     #[test]

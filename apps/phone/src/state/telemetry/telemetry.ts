@@ -5,7 +5,7 @@ import { AppState, Platform } from "react-native";
 import { lookBudget, nativeGlassRender, systemLook, systemLookNow } from "../../platform/look";
 import { create } from "zustand";
 import { createGate, DAILY_KEY, type SharingSource } from "../../lib/telemetryGate";
-import { backdropProps, COUNTED, glassClarityBucket, launchMediaSettings, launchProps, launchTrayProps, legacyImportOutcome, parseDaily, pendingUsage, searchOpenProps, searchSuggestProps, type Counted } from "../../lib/telemetrySchema";
+import { backdropProps, COUNTED, glassClarityBucket, launchMediaSettings, launchProps, launchPageProps, launchTrayProps, legacyImportOutcome, parseDaily, pendingUsage, searchOpenProps, searchSuggestProps, type Counted } from "../../lib/telemetrySchema";
 import { canPostTelemetry, deviceFacts, JS_STARTED_AT, launchBackdropShownAt, newTelemetryId, postTelemetry, processStartedAt, setUsageConsent, takeExits, takePendingCounts } from "../../platform/telemetry";
 import { collectCrashes, jsErrorReason, MOST_CRASHES_PER_LAUNCH, PENDING_CRASH_KEY, pendingJsCrash, previousSession, SESSION_KEY, sessionMark, type PreviousSession } from "../../lib/crashReports";
 import { appearanceTelemetry, chromeStyle, colorChoiceTelemetry, glassRenderTelemetry, macLookOf, offeredScheme } from "../../lib/appearance";
@@ -132,6 +132,7 @@ let reported = false;
 export async function reportLaunch(firstScreenAt: number) {
   if (reported || !gate.isSharing()) return;
   reported = true;
+  const send = gate.capturingWindow();
   const boot = useBoot.getState();
   const look = lookBudget.mode(await systemLook());
   const { interfaceStyle, schemeChoice, colorChoice, dynamicColors, pageBorder, pageCornerRadius, glassClarity, autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds } = currentPreferences();
@@ -140,12 +141,12 @@ export async function reportLaunch(firstScreenAt: number) {
   const design = useAppearanceDesign.getState().design;
   const { status, view } = syncData();
   const glass_render = glassRenderTelemetry(Platform.OS, design, chromeStyle(design, interfaceStyle, systemLookNow().reduceTransparency), nativeGlassRender());
-  gate.capture("app_launched", { legacy_import: legacyImportOutcome(boot.outcome), legacy_import_failures: boot.failures, look_mode: look, ...appearanceTelemetry(interfaceStyle, offeredScheme(schemeChoice, syncOffered()), macLookOf(status.isEnabled, view.look)), material_colors, material_inks_fixed: material_colors === "wallpaper" ? useDynamicScheme.getState().inksFixed : 0, color_choice, theme_fixed_scheme: themeFixesScheme(), glass_render, page_border: pageBorder, page_corner_radius: pageCornerRadius, glass_clarity: glassClarityBucket(glassClarity), previous_session: launchPrevious, ...launchMediaSettings(pages.reportsMedia(), { autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds }) });
+  send("app_launched", { legacy_import: legacyImportOutcome(boot.outcome), legacy_import_failures: boot.failures, look_mode: look, ...appearanceTelemetry(interfaceStyle, offeredScheme(schemeChoice, syncOffered()), macLookOf(status.isEnabled, view.look)), material_colors, material_inks_fixed: material_colors === "wallpaper" ? useDynamicScheme.getState().inksFixed : 0, color_choice, theme_fixed_scheme: themeFixesScheme(), glass_render, page_border: pageBorder, page_corner_radius: pageCornerRadius, glass_clarity: glassClarityBucket(glassClarity), previous_session: launchPrevious, ...launchMediaSettings(pages.reportsMedia(), { autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds }) });
   const processStart = await processStartedAt();
   const timings = launchProps(processStart, JS_STARTED_AT, firstScreenAt);
-  if (timings) gate.capture("perf_launch", timings);
+  if (timings) send("perf_launch", timings);
   const backdrop = backdropProps(processStart, launchBackdropShownAt());
-  if (backdrop) gate.capture("perf_backdrop", backdrop);
+  if (backdrop) send("perf_backdrop", backdrop);
 }
 
 let trayReported = false;
@@ -153,8 +154,20 @@ let trayReported = false;
 export async function reportLaunchTray(trayUpAt: number) {
   if (trayReported || isDemoSession() || !gate.isSharing()) return;
   trayReported = true;
+  const send = gate.capturingWindow();
   const props = launchTrayProps(await processStartedAt(), trayUpAt);
-  if (props) gate.capture("perf_launch_tray", props);
+  if (props) send("perf_launch_tray", props);
+}
+
+let launchPageReported = false;
+
+export async function reportLaunchPage(uncoveredAt: number, cover: "drawn" | "cap") {
+  if (launchPageReported) return;
+  launchPageReported = true;
+  if (isDemoSession() || !gate.isSharing()) return;
+  const send = gate.capturingWindow();
+  const props = launchPageProps(await processStartedAt(), uncoveredAt, cover);
+  if (props) send("perf_launch_page", props);
 }
 
 let searchOpenReported = false;

@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 
 use ardia_engine::{DownloadItem, Services};
 use ardia_state::actions::Action;
+use ardia_state::downloads::Download;
+use ardia_state::windows::Popover;
+use ardia_state::{BrowserState, WindowId};
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
@@ -26,6 +29,27 @@ pub fn scratch_download_folder(
         .as_ref()
         .is_some_and(|users| Path::new(current).starts_with(users));
     (unset || in_users).then_some(target)
+}
+
+pub fn downloads_panel_opens_for(
+    state: &BrowserState,
+    before: Option<&Download>,
+    incoming: &Download,
+) -> Option<(WindowId, bool)> {
+    let listed = state.downloads.get(incoming.id.as_str())?;
+    let held = ardia_ui::popovers::downloads::awaits_keep(incoming)
+        && !before.is_some_and(ardia_ui::popovers::downloads::awaits_keep);
+    if before.is_some() && !held {
+        return None;
+    }
+    let window = state.focus_order.first()?;
+    let chrome = &state.window(window.as_str())?.chrome;
+    if chrome.popover.is_some()
+        || !ardia_state::downloads::download_visible_in(state, listed, window)
+    {
+        return None;
+    }
+    Some((window.clone(), held))
 }
 
 pub fn listed_items(answer: &Value) -> Vec<DownloadItem> {
@@ -76,6 +100,14 @@ async fn keep_downloads_in(
 
 impl AppCoordinator {
     pub(crate) fn engine_download_changed(&self, profile: Option<String>, item: DownloadItem) {
+        self.engine_download_seen(profile, item, false);
+    }
+
+    fn engine_download_listed(&self, profile: Option<String>, item: DownloadItem) {
+        self.engine_download_seen(profile, item, true);
+    }
+
+    fn engine_download_seen(&self, profile: Option<String>, item: DownloadItem, listed: bool) {
         let item = self.note_download_item(item);
         let mut download = state_download(profile, &item);
         self.open_if_done(&download);
@@ -84,11 +116,29 @@ impl AppCoordinator {
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });
+        if !listed {
+            self.open_downloads_panel_for(shown.as_ref(), &download);
+        }
         crate::library_actions::note_download_progress(
             shown.as_ref(),
             self.store().snapshot().downloads.get(&item.id),
         );
         self.note_download_for_hooks(&download);
+    }
+
+    pub(crate) fn open_downloads_panel_for(&self, before: Option<&Download>, incoming: &Download) {
+        let state = self.store().snapshot();
+        let Some((window, held)) = downloads_panel_opens_for(&state, before, incoming) else {
+            return;
+        };
+        let consent = crate::counted::token();
+        let opened = self.dispatch_quietly(Action::SetPopover {
+            window,
+            popover: Some(Popover::Downloads),
+        });
+        if opened.is_some() && held {
+            ardia_telemetry::counts::add_for(consent.as_ref(), "downloads_panel_held_opens", 1);
+        }
     }
 
     pub(crate) fn watch_engine_downloads(&self) {
@@ -121,7 +171,7 @@ impl AppCoordinator {
                 match answer {
                     Ok(answer) => {
                         for item in listed_items(&answer) {
-                            me.engine_download_changed(Some(dir.clone()), item);
+                            me.engine_download_listed(Some(dir.clone()), item);
                         }
                     }
                     Err(problem) => {
@@ -138,6 +188,153 @@ impl AppCoordinator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn panel_app() -> (std::sync::Arc<AppCoordinator>, WindowId, String) {
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("downloads-panel"),
+        ));
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let window = app.focused_window().expect("a window");
+        app.dispatch_action(Action::FocusWindow {
+            window: window.clone(),
+        })
+        .expect("focused");
+        let state = app.store().snapshot();
+        let profile =
+            state.engine_profile(&state.window(window.as_str()).expect("window").profile_id);
+        (app, window, profile)
+    }
+
+    fn row(id: &str, profile: &str, extra: Value) -> Download {
+        let mut fields = json!({
+            "id": id,
+            "url": format!("https://dl.example/{id}"),
+            "filename": id,
+            "path": format!("/tmp/{id}"),
+            "state": "downloading",
+            "received": 0,
+            "total": 1,
+            "profile": profile,
+        });
+        if let (Some(fields), Some(extra)) = (fields.as_object_mut(), extra.as_object()) {
+            fields.extend(extra.clone());
+        }
+        serde_json::from_value(fields).expect("a download row")
+    }
+
+    fn see(app: &AppCoordinator, download: Download) {
+        let before = app
+            .store()
+            .snapshot()
+            .downloads
+            .get(download.id.as_str())
+            .cloned();
+        app.dispatch_action(Action::UpsertDownload {
+            download: Box::new(download.clone()),
+        })
+        .expect("listed");
+        app.open_downloads_panel_for(before.as_ref(), &download);
+    }
+
+    fn popover(app: &AppCoordinator, window: &WindowId) -> Option<Popover> {
+        app.store()
+            .snapshot()
+            .window(window.as_str())
+            .and_then(|w| w.chrome.popover.clone())
+    }
+
+    fn set_popover(app: &AppCoordinator, window: &WindowId, popover: Option<Popover>) {
+        app.dispatch_action(Action::SetPopover {
+            window: window.clone(),
+            popover,
+        })
+        .expect("set");
+    }
+
+    #[test]
+    fn a_new_download_opens_the_downloads_panel_and_an_update_doesnt_reopen_it() {
+        let (app, window, profile) = panel_app();
+        see(&app, row("one", &profile, json!({})));
+        assert_eq!(popover(&app, &window), Some(Popover::Downloads));
+        set_popover(&app, &window, None);
+        see(&app, row("two", &profile, json!({})));
+        assert_eq!(
+            popover(&app, &window),
+            Some(Popover::Downloads),
+            "the second download opens it again"
+        );
+        set_popover(&app, &window, None);
+        see(&app, row("one", &profile, json!({ "state": "finished" })));
+        assert_eq!(app.store().snapshot().downloads.items().len(), 2);
+        assert_eq!(
+            popover(&app, &window),
+            None,
+            "an update to a listed download doesn't reopen it"
+        );
+    }
+
+    #[test]
+    fn a_download_held_for_keep_or_discard_opens_the_panel_once() {
+        let _sharing = crate::telemetry::test_client::start(true);
+        let on = ardia_telemetry::consent_now();
+        let _ = ardia_telemetry::counts::take(on.as_ref());
+        let (app, window, profile) = panel_app();
+        see(&app, row("plain", &profile, json!({})));
+        set_popover(&app, &window, None);
+        let held = json!({ "url": "http://dl.example/plain", "dangerous": true });
+        see(&app, row("plain", &profile, held.clone()));
+        assert_eq!(
+            popover(&app, &window),
+            Some(Popover::Downloads),
+            "a listed download that comes to need Keep opens the panel"
+        );
+        set_popover(&app, &window, None);
+        let mut later = held;
+        later["received"] = json!(1);
+        see(&app, row("plain", &profile, later));
+        assert_eq!(
+            popover(&app, &window),
+            None,
+            "an update to the same held download doesn't reopen it"
+        );
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        assert_eq!(
+            counts
+                .get("downloads_panel_held_opens")
+                .and_then(|v| v.as_u64()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn the_panel_waits_behind_another_popover_and_other_profiles_downloads() {
+        let (app, window, profile) = panel_app();
+        set_popover(&app, &window, Some(Popover::Zoom));
+        see(&app, row("one", &profile, json!({})));
+        assert_eq!(popover(&app, &window), Some(Popover::Zoom));
+        set_popover(&app, &window, None);
+        see(&app, row("elsewhere", "Profile 9", json!({})));
+        assert_eq!(
+            popover(&app, &window),
+            None,
+            "a download this window doesn't list leaves it alone"
+        );
+        let state = app.store().snapshot();
+        let fresh = row("fresh", &profile, json!({}));
+        assert_eq!(
+            downloads_panel_opens_for(&state, None, &fresh),
+            None,
+            "nothing opens for a download the list didn't take"
+        );
+    }
 
     #[test]
     fn a_scratch_instance_keeps_downloads_in_its_data_dir() {

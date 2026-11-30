@@ -342,10 +342,10 @@ pub fn shows(
     state: &BrowserState,
     window: &ardia_state::WindowId,
     layout: &crate::window::layout::ChromeLayout,
-    full_screen: bool,
+    page_full_screen: bool,
 ) -> bool {
     layout.toolbar <= 0.0
-        && !full_screen
+        && !page_full_screen
         && state
             .active_tab(window.as_str())
             .is_some_and(|tab| developer_mode_shown(state, &tab.url))

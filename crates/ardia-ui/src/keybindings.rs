@@ -4,7 +4,7 @@ use std::rc::Rc;
 use ardia_state::BrowserState;
 use ardia_state::commands::Command;
 use ardia_state::shortcuts::{
-    Key, Platform, Shortcut, ShortcutMap, ShortcutSource, default_sources,
+    Key, Modifiers, Platform, Shortcut, ShortcutMap, ShortcutSource, default_sources,
 };
 use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, SharedString, actions};
 
@@ -329,6 +329,7 @@ impl Global for BoundKeys {}
 fn install(sources: &[ShortcutSource], map: &ShortcutMap, signature: u64, cx: &mut App) {
     let mut bindings = fixed_bindings();
     bindings.extend(command_bindings(sources, map, cx));
+    bindings.extend(profile_window_bindings(sources, map, cx));
     let kept: Vec<KeyBinding> = cx
         .key_bindings()
         .borrow()
@@ -379,6 +380,66 @@ pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
 }
 
 pub fn hint(state: &BrowserState, id: &str) -> Option<String> {
+    with_hint_map(state, |map, platform| map.hint(id, platform))
+}
+
+pub fn profile_window_hint(state: &BrowserState, profile: &str) -> Option<Option<String>> {
+    with_hint_map(state, |map, platform| {
+        profile_window_alternate(map, profile)
+            .map(|alternate| alternate.map(|shortcut| shortcut.format(platform)))
+    })
+}
+
+pub fn profile_window_alternate(map: &ShortcutMap, profile: &str) -> Option<Option<Shortcut>> {
+    let switch = format!("{}:{profile}", Command::SwitchProfile.id());
+    match map.primary(&switch).copied() {
+        None => Some(None),
+        Some(primary) if primary.modifiers.option => None,
+        Some(primary) => {
+            let alternate = Shortcut::new(
+                primary.key,
+                Modifiers {
+                    option: true,
+                    ..primary.modifiers
+                },
+            );
+            map.holders(&alternate)
+                .is_empty()
+                .then_some(Some(alternate))
+        }
+    }
+}
+
+fn profile_window_bindings(
+    sources: &[ShortcutSource],
+    map: &ShortcutMap,
+    cx: &App,
+) -> Vec<KeyBinding> {
+    let switch = format!("{}:", Command::SwitchProfile.id());
+    let predicates = predicates();
+    sources
+        .iter()
+        .filter_map(|source| source.id.strip_prefix(switch.as_str()))
+        .filter_map(|profile| {
+            let alternate = profile_window_alternate(map, profile)??;
+            let keys = keystroke(&alternate)?;
+            let id = format!("{}:{profile}", Command::NewWindow.id());
+            let context = contexts_for(&id).first()?;
+            let (_, predicate) = predicates.iter().find(|(known, _)| known == context)?;
+            KeyBinding::load(
+                &keys,
+                action_for(&id),
+                Some(Rc::clone(predicate)),
+                false,
+                None,
+                cx,
+            )
+            .ok()
+        })
+        .collect()
+}
+
+fn with_hint_map<R>(state: &BrowserState, read: impl FnOnce(&ShortcutMap, Platform) -> R) -> R {
     thread_local! {
         static RESOLVED: std::cell::RefCell<Option<(u64, ShortcutMap)>> =
             const { std::cell::RefCell::new(None) };
@@ -389,9 +450,10 @@ pub fn hint(state: &BrowserState, id: &str) -> Option<String> {
         if resolved.as_ref().is_none_or(|(held, _)| *held != key) {
             *resolved = Some((key, state.shortcut_map(platform)));
         }
-        resolved
-            .as_ref()
-            .and_then(|(_, map)| map.hint(id, platform))
+        match resolved.as_ref() {
+            Some((_, map)) => read(map, platform),
+            None => read(&state.shortcut_map(platform), platform),
+        }
     })
 }
 
@@ -518,5 +580,39 @@ mod tests {
         let after = hint(&state, "closeTab");
         assert_ne!(after, before);
         assert_eq!(hint(&state, "closeTab"), after);
+    }
+
+    #[test]
+    fn a_profile_opens_in_a_new_window_on_its_switch_key_plus_option_unless_taken() {
+        let platform = Platform::Mac;
+        let profiles = [
+            ardia_state::ProfileId::new("p1"),
+            ardia_state::ProfileId::new("p2"),
+        ];
+        let sources = default_sources(platform, &profiles);
+        let map = ShortcutMap::resolve(&sources, &Default::default());
+        let alternate = profile_window_alternate(&map, "p1").flatten();
+        assert_eq!(
+            alternate.map(|s| s.format(platform)).as_deref(),
+            Some("\u{2303}\u{2325}1")
+        );
+        let with = |id: &str, stored: &[&str]| {
+            let mut map = BrowserState::default().settings.shortcuts.clone();
+            map.clear();
+            map.insert(
+                id.to_owned(),
+                stored.iter().map(|part| (*part).to_owned()).collect(),
+            );
+            map
+        };
+        let taken = ShortcutMap::resolve(&sources, &with("newTab", &["1", "control", "option"]));
+        assert_eq!(profile_window_alternate(&taken, "p1"), None);
+        let keyless = ShortcutMap::resolve(&sources, &with("switchProfile:p2", &[""]));
+        assert_eq!(profile_window_alternate(&keyless, "p2"), Some(None));
+        let optioned = ShortcutMap::resolve(
+            &sources,
+            &with("switchProfile:p1", &["k", "option", "command"]),
+        );
+        assert_eq!(profile_window_alternate(&optioned, "p1"), None);
     }
 }

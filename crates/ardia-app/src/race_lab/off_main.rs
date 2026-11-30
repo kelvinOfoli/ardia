@@ -329,7 +329,21 @@ mod icons {
         let lab = Lab::new(LabOptions::default());
         let asked = MAX_WAITING_FILE_ICONS + 24;
         let now = Instant::now();
-        for n in 0..asked {
+        assert!(
+            lab.app
+                .file_icon_drawn_by("/queue/0.pdf", 16.0, draw_in_line, now)
+                .is_none()
+        );
+        let started = Instant::now() + Duration::from_secs(5);
+        while QUEUE_NOW.load(Ordering::Acquire) == 0 && Instant::now() < started {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            QUEUE_NOW.load(Ordering::Acquire),
+            1,
+            "the first ask is drawing before the rest queue up"
+        );
+        for n in 1..asked {
             let path = format!("/queue/{n}.pdf");
             assert!(
                 lab.app

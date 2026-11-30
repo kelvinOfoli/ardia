@@ -279,3 +279,33 @@ fn closing_a_window_drops_its_anchors_and_its_tour(cx: &mut TestAppContext) {
     );
     assert_eq!(shown(cx), None, "a closed window keeps no tour");
 }
+
+fn to_last_stop(browser: &Browser, cx: &mut TestAppContext) {
+    new_tab_page(browser, cx);
+    let stops = take_tour(browser, cx);
+    for _ in 1..stops.len() {
+        browser.click(cx, "tour-next");
+        browser.redraw(cx);
+    }
+    assert_eq!(shown(cx).map(|s| s.index), Some(stops.len() - 1));
+}
+
+#[gpui::test]
+fn the_last_stop_offers_the_video_tour_only_when_the_build_has_one(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    to_last_stop(&browser, cx);
+    assert!(browser.bounds(cx, "tour-video").is_none());
+    end(&browser, cx);
+
+    browser.host.stage(|staged| staged.video_tour = true);
+    to_last_stop(&browser, cx);
+    browser.click(cx, "tour-video");
+    fade_out(&browser, cx);
+    assert_eq!(shown(cx), None, "watching the video ends the tour");
+    assert!(
+        browser.host.calls().iter().any(
+            |call| matches!(call, HostCall::AppCommand { command, .. } if command == "videoTour")
+        ),
+        "and opens the video tour"
+    );
+}

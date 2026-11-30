@@ -47,11 +47,15 @@ impl PreviewBatch {
             })
     }
 
-    fn found(&self, missing: usize) {
+    fn found(&self, missing: usize, flat: FlatPreviews) {
         let consent = self.consent.as_ref();
         let took = (self.started.elapsed().as_secs_f64() * 1000.0).round() as u64;
-        ardia_telemetry::counts::add_for(consent, "share_previews_asked", self.asked as u64);
+        let asked = self.asked as u64;
+        let blank = flat.blank.min(asked);
+        ardia_telemetry::counts::add_for(consent, "share_previews_asked", asked);
         ardia_telemetry::counts::add_for(consent, "share_previews_missing", missing as u64);
+        ardia_telemetry::counts::add_for(consent, "share_previews_blank", blank);
+        ardia_telemetry::counts::add_for(consent, "share_previews_black", flat.black.min(blank));
         ardia_telemetry::counts::add_for(consent, "share_preview_ms", took);
         ardia_telemetry::counts::add_for(consent, "share_preview_batches", 1);
     }
@@ -59,6 +63,91 @@ impl PreviewBatch {
     fn failed(&self) {
         ardia_telemetry::counts::add_for(self.consent.as_ref(), "share_preview_failures", 1);
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Flatness {
+    #[default]
+    Detailed,
+    Flat,
+    Black,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FlatPreviews {
+    blank: u64,
+    black: u64,
+}
+
+impl FlatPreviews {
+    fn note(&mut self, flatness: Flatness) {
+        match flatness {
+            Flatness::Detailed => {}
+            Flatness::Flat => self.blank += 1,
+            Flatness::Black => {
+                self.blank += 1;
+                self.black += 1;
+            }
+        }
+    }
+}
+
+const FLATNESS_SIDE: usize = 16;
+const FLAT_SPREAD: u32 = 6;
+const BLACK_MEAN: u64 = 8;
+
+pub fn flatness(
+    width: usize,
+    height: usize,
+    bytes_per_row: usize,
+    pixels: &[u8],
+) -> Option<Flatness> {
+    if width == 0 || height == 0 || bytes_per_row < width * 4 {
+        return None;
+    }
+    let mut low = [u32::MAX; 3];
+    let mut high = [0u32; 3];
+    let mut sum = 0u64;
+    for cell_y in 0..FLATNESS_SIDE {
+        let (top, bottom) = span(cell_y, height);
+        for cell_x in 0..FLATNESS_SIDE {
+            let (left, right) = span(cell_x, width);
+            let mut total = [0u64; 3];
+            let mut count = 0u64;
+            for y in top..bottom {
+                let row = pixels.get(y * bytes_per_row..y * bytes_per_row + width * 4)?;
+                for px in row[left * 4..right * 4].as_chunks::<4>().0 {
+                    for (c, slot) in total.iter_mut().enumerate() {
+                        *slot += u64::from(px[c]);
+                    }
+                    count += 1;
+                }
+            }
+            for c in 0..3 {
+                let value = (total[c] / count.max(1)) as u32;
+                low[c] = low[c].min(value);
+                high[c] = high[c].max(value);
+                sum += u64::from(value);
+            }
+        }
+    }
+    if (0..3).any(|c| high[c] - low[c] > FLAT_SPREAD) {
+        return Some(Flatness::Detailed);
+    }
+    let mean = sum / (FLATNESS_SIDE * FLATNESS_SIDE * 3) as u64;
+    Some(if mean < BLACK_MEAN {
+        Flatness::Black
+    } else {
+        Flatness::Flat
+    })
+}
+
+fn span(cell: usize, length: usize) -> (usize, usize) {
+    let start = cell * length / FLATNESS_SIDE;
+    let end = ((cell + 1) * length / FLATNESS_SIDE)
+        .max(start + 1)
+        .min(length);
+    (start.min(length - 1), end)
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -287,17 +376,18 @@ mod mac {
         }
     }
 
-    fn encode(image: &CGImage) -> Option<Arc<gpui::Image>> {
+    fn encode(image: &CGImage) -> Option<(Arc<gpui::Image>, Flatness)> {
         let width = CGImage::width(Some(image));
         let height = CGImage::height(Some(image));
         let row = CGImage::bytes_per_row(Some(image));
         let provider = CGImage::data_provider(Some(image))?;
-        let data = CGDataProvider::data(Some(&provider))?;
-        let png = rgba_png(width, height, row, &data.to_vec())?;
-        Some(Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            png,
-        )))
+        let data = CGDataProvider::data(Some(&provider))?.to_vec();
+        let png = rgba_png(width, height, row, &data)?;
+        let flat = flatness(width, height, row, &data).unwrap_or_default();
+        Some((
+            Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
+            flat,
+        ))
     }
 
     pub(super) fn capture(
@@ -316,18 +406,25 @@ mod mac {
             };
             let pending = Arc::new(std::sync::atomic::AtomicUsize::new(ids.len()));
             let missing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let flat = Arc::new(Mutex::new(FlatPreviews::default()));
             let finish = {
                 let pending = Arc::clone(&pending);
                 let notify = Arc::clone(&notify);
                 let batch = batch.clone();
-                move |got: bool| {
-                    if !got {
-                        missing.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                move |got: Option<Flatness>| {
+                    match got {
+                        Some(flatness) => flat.lock().note(flatness),
+                        None => {
+                            missing.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                        }
                     }
                     if pending.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
                         with_cache(|cache| cache.thumbs_loading = false);
                         if let Some(batch) = &batch {
-                            batch.found(missing.load(std::sync::atomic::Ordering::Acquire));
+                            batch.found(
+                                missing.load(std::sync::atomic::Ordering::Acquire),
+                                *flat.lock(),
+                            );
                         }
                         notify();
                     }
@@ -335,7 +432,7 @@ mod mac {
             };
             for id in &ids {
                 let Some(filter) = filter_for(id, content) else {
-                    finish(false);
+                    finish(None);
                     continue;
                 };
                 let config = unsafe { SCStreamConfiguration::new() };
@@ -358,8 +455,8 @@ mod mac {
                 let block = RcBlock::new(move |image: *mut CGImage, _error: *mut NSError| {
                     let _counting = carried.enter();
                     let found = unsafe { image.as_ref() }.and_then(encode);
-                    let got = found.is_some();
-                    if let Some(found) = found {
+                    let got = found.as_ref().map(|(_, flatness)| *flatness);
+                    if let Some((found, _)) = found {
                         with_cache(|cache| {
                             cache.thumbs.insert(id.clone(), (found, Instant::now()));
                         });
@@ -525,7 +622,7 @@ mod tests {
             "the 5 second refreshes of one segment aren't counted again"
         );
         std::thread::sleep(Duration::from_millis(20));
-        first.found(1);
+        first.found(1, FlatPreviews::default());
         let [asked, missing, batches, failures, ms] = share_counts(on.as_ref());
         assert_eq!([asked, missing, batches, failures], [3, 1, 1, 0]);
         assert!(ms >= 20, "the batch took {ms} ms");
@@ -538,7 +635,7 @@ mod tests {
 
         PreviewBatch::first_of(&mut cache, "pick-2", &windows)
             .expect("the next picker counts its first batch again")
-            .found(0);
+            .found(0, FlatPreviews::default());
         let [asked, missing, batches, _, _] = share_counts(on.as_ref());
         assert_eq!([asked, missing, batches], [3, 0, 1]);
         assert!(PreviewBatch::first_of(&mut cache, "pick-2", &[]).is_none());
@@ -554,8 +651,109 @@ mod tests {
         sharing.client.replace_install_id();
         let after = ardia_telemetry::consent_now();
         assert_ne!(before, after);
-        batch.found(0);
+        batch.found(0, FlatPreviews::default());
         assert_eq!(share_counts(after.as_ref())[0], 0);
+    }
+
+    fn solid(width: usize, height: usize, bgra: [u8; 4]) -> Vec<u8> {
+        bgra.repeat(width * height)
+    }
+
+    #[test]
+    fn one_color_previews_are_flat_and_dark_ones_black() {
+        assert_eq!(
+            flatness(40, 30, 160, &solid(40, 30, [250, 250, 250, 255])),
+            Some(Flatness::Flat)
+        );
+        assert_eq!(
+            flatness(40, 30, 160, &solid(40, 30, [0, 0, 0, 255])),
+            Some(Flatness::Black)
+        );
+        assert_eq!(
+            flatness(40, 30, 160, &solid(40, 30, [9, 9, 9, 255])),
+            Some(Flatness::Flat),
+            "a mean of 8 or more is a dark flat color, not black"
+        );
+        let mut noisy = solid(40, 30, [3, 3, 3, 255]);
+        for px in noisy.as_chunks_mut::<4>().0.iter_mut().step_by(7) {
+            px[0] = 5;
+        }
+        assert_eq!(
+            flatness(40, 30, 160, &noisy),
+            Some(Flatness::Black),
+            "a spread of 6 or less still counts as one color"
+        );
+        let mut page = solid(64, 64, [255, 255, 255, 255]);
+        for row in 20..40 {
+            for px in page[row * 256..row * 256 + 128].as_chunks_mut::<4>().0 {
+                *px = [20, 20, 20, 255];
+            }
+        }
+        assert_eq!(flatness(64, 64, 256, &page), Some(Flatness::Detailed));
+    }
+
+    #[test]
+    fn flatness_reads_rows_past_their_padding_and_refuses_short_frames() {
+        let mut padded = Vec::new();
+        for _ in 0..20 {
+            padded.extend(solid(20, 1, [0, 0, 0, 255]));
+            padded.extend([255u8; 16]);
+        }
+        assert_eq!(flatness(20, 20, 96, &padded), Some(Flatness::Black));
+        assert_eq!(
+            flatness(3, 2, 12, &solid(3, 2, [0, 0, 0, 255])),
+            Some(Flatness::Black)
+        );
+        assert_eq!(flatness(20, 20, 80, &[0; 40]), None);
+        assert_eq!(flatness(0, 20, 80, &[]), None);
+        assert_eq!(flatness(20, 20, 40, &[0; 800]), None);
+    }
+
+    #[test]
+    fn a_batch_counts_its_flat_previews_and_black_ones_among_them() {
+        let _sharing = crate::telemetry::test_client::start(true);
+        let on = ardia_telemetry::consent_now();
+        let mut cache = Cache::default();
+        let mut flat = FlatPreviews::default();
+        for flatness in [Flatness::Flat, Flatness::Black, Flatness::Detailed] {
+            flat.note(flatness);
+        }
+        PreviewBatch::first_of(
+            &mut cache,
+            "pick",
+            &previews(&["window:1:0", "window:2:0", "window:3:0"]),
+        )
+        .expect("counted")
+        .found(0, flat);
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        let field = |name: &str| counts.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        assert_eq!(
+            [
+                field("share_previews_asked"),
+                field("share_previews_blank"),
+                field("share_previews_black")
+            ],
+            [3, 2, 1]
+        );
+
+        PreviewBatch::first_of(
+            &mut cache,
+            "pick-2",
+            &previews(&["window:1:0", "window:2:0", "window:3:0"]),
+        )
+        .expect("counted")
+        .found(0, FlatPreviews { blank: 2, black: 5 });
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        let field = |name: &str| counts.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        assert_eq!(
+            [
+                field("share_previews_asked"),
+                field("share_previews_blank"),
+                field("share_previews_black")
+            ],
+            [3, 2, 2],
+            "black previews are some of the flat ones, never more"
+        );
     }
 
     #[test]

@@ -15,6 +15,8 @@ import { useSelectedTab } from "../state/tabs/hooks";
 import { currentTabs, selectTabById, useTabs } from "../state/tabs/store";
 import { floatingBarLayout } from "../components/ui";
 import { renderSurface, unmount, withTabs } from "../../test/render/harness";
+import { OFF_STATUS, useSync, type PinnedTile, type SyncedProfile } from "../state/sync/store";
+import { history } from "../state/history/store";
 
 jest.mock("@ardia/phone-native", () => {
   const actual = jest.requireActual<typeof import("@ardia/phone-native")>("@ardia/phone-native");
@@ -371,18 +373,76 @@ test("text typed into the editor the press focused, before JS takes the press, o
   finish(t.root);
 });
 
-test("rows and the frosted panel load the frame after the sheet goes live, so the first live frame only carries the editor and the solid face", () => {
+const pinTile = (i: number): PinnedTile => ({ key: `k${i}`, title: `Pin ${i}`, url: `https://pin${i}.example/`, icon: null, folder: null });
+
+const pinnedProfile = (tiles: PinnedTile[]): SyncedProfile => ({ syncId: "work", name: "work", color: null, icon: null, isDefault: true, theme: null, deviceTabs: [], pinned: { tiles, sections: [] }, bookmarks: [], history: [], sendTargets: null });
+
+function withPinnedSpace() {
+  useSync.setState((state) => ({
+    ...state,
+    status: { ...OFF_STATUS, isEnabled: true, phase: "updated" },
+    view: { devices: [], profiles: [pinnedProfile([pinTile(0), pinTile(1), pinTile(2)])], search: null, syncedAt: 1, selectedProfileId: "work", shownProfileId: "work", receivers: [] } as never,
+  }));
+}
+
+const componentsNamed = (layer: ReactTestInstance, name: string) => layer.findAll((node) => typeof node.type !== "string" && ((node.type as { name?: string }).name === name || (node.type as { type?: { name?: string } }).type?.name === name));
+
+test("the waiting sheet lays out its rows and pinned sites while the app is idle, so + reveals them whole and going live mounts nothing new", () => {
+  withPinnedSpace();
   const t = setUp();
+  act(() => jest.advanceTimersByTime(2000));
+  expect(componentsNamed(t.waiting(), "TrayRows")).toHaveLength(1);
+  expect(t.waiting().findAll((node) => node.props.testID === "newTabPins" && typeof node.type === "string")).toHaveLength(1);
+  const waitingRows = componentsNamed(t.waiting(), "TrayRows")[0]!;
+  const waitingTiles = componentsNamed(t.waiting(), "Tiles")[0]!;
+  expect(waitingTiles).toBeDefined();
   t.tap();
   t.flushJS();
-  const live = () => t.host("trayRoot")[0]!;
-  const rows = () => live().findAll((node) => typeof node.type === "function" && (node.type as { name?: string }).name === "TrayRows");
-  expect(rows()).toHaveLength(0);
-  const frosts = () => live().findAll((node) => typeof node.type !== "string" && /Frost/.test((node.type as { displayName?: string; name?: string }).displayName ?? (node.type as { name?: string }).name ?? ""));
-  expect(frosts()).toHaveLength(0);
-  act(() => jest.advanceTimersByTime(20));
-  expect(rows()).toHaveLength(1);
-  expect(live().findAll((node) => node.props.testID === "searchPanelFace" && typeof node.type === "string")).toHaveLength(1);
+  t.flush();
+  const live = t.host("trayRoot")[0]!;
+  expect(componentsNamed(live, "TrayRows")[0]).toBe(waitingRows);
+  expect(componentsNamed(live, "Tiles")[0]).toBe(waitingTiles);
+  expect(live.findAll((node) => node.props.testID === "searchPanelFace" && typeof node.type === "string")).toHaveLength(1);
+  act(() => useSync.setState((state) => ({ ...state, status: OFF_STATUS })));
+  finish(t.root);
+});
+
+test("a suggestion in a sheet the press revealed but JS has not adopted opens nothing", () => {
+  jest.spyOn(history(), "summary").mockImplementation(() => Array.from({ length: 4 }, (_unused, index) => ({ url: `https://www.google.com/search?q=otters+${index}`, title: `otters ${index}`, favicon: null, visits: 4 - index, lastVisit: index })));
+  jest.spyOn(history(), "revision").mockImplementation(() => 91000);
+  const t = setUp();
+  act(() => jest.advanceTimersByTime(2000));
+  const opened = jest.spyOn(browse, "activateRow");
+  t.down();
+  t.up();
+  expect(t.shown()).toBe(1);
+  const row = componentsNamed(t.waiting(), "SuggestionRow")[0];
+  expect(row).toBeDefined();
+  act(() => row!.props.onActivate(row!.props.row));
+  expect(opened).not.toHaveBeenCalled();
+  const actions = row!.props.menu as { run: () => void }[];
+  expect(actions.length).toBeGreaterThan(0);
+  const tabsBefore = currentTabs().open.length;
+  act(() => actions.forEach((action) => action.run()));
+  expect(useTabs.getState().incognito).toBe(false);
+  expect(currentTabs().open.length).toBe(tabsBefore);
+  expect(opened).not.toHaveBeenCalled();
+  t.flush();
+  t.flush();
+  finish(t.root);
+});
+
+test("a native standby field stays parked off the window until its sheet is shown, and goes live unparked", () => {
+  mockNativeField = true;
+  const t = setUp();
+  const parkedIn = (layer: ReactTestInstance) => layer.findAll((node) => typeof node.type !== "string" && typeof node.props.parked === "boolean").map((node) => node.props.parked as boolean);
+  expect(parkedIn(t.waiting()).length).toBeGreaterThan(0);
+  expect(parkedIn(t.waiting()).every(Boolean)).toBe(true);
+  t.tap();
+  t.flushJS();
+  t.flush();
+  expect(parkedIn(t.layer()).length).toBeGreaterThan(0);
+  expect(parkedIn(t.layer()).some(Boolean)).toBe(false);
   finish(t.root);
 });
 

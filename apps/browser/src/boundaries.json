@@ -388,6 +388,21 @@
    "guard": "media state only"
   },
   {
+   "id": "gpui-page-script-listener:fullscreenerror",
+   "source": "page",
+   "guard": "crates/ardia-engine/src/page_script.js: trusted events only; sends one boolean, read through Document.prototype.hasFocus saved before page code runs",
+   "detected": false
+  },
+  {
+   "id": "gpui-page-message:fullscreenRefused",
+   "source": "frame",
+   "guard": "Counted only when the data is an object whose focused is a boolean; anything else is dropped before the per-tab once-a-second limit; counts only, no privilege",
+   "detected": false,
+   "checks": [
+    "crates/ardia-app/src/media.rs#full_screen_refusal_fields"
+   ]
+  },
+  {
    "id": "page-script-listener:pointerlockchange",
    "source": "page",
    "guard": "enum state only"

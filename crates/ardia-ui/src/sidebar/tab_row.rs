@@ -774,8 +774,12 @@ fn keyed_row_wrapper(
         .on_drop({
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
-            let index = c.window.tab_ids.iter().position(|t| t == &tab.id);
+            let shown = c.state.windows.get(&c.window.id).cloned();
+            let row = tab.id.clone();
             move |paths: &gpui::ExternalPaths, window, cx| {
+                let index = shown
+                    .as_ref()
+                    .and_then(|w| w.tab_ids.iter().position(|t| t == &row));
                 if let Some(msg) = drag::file_drop(&window_id, index, paths) {
                     emit.send(msg, window, cx);
                 }
@@ -798,12 +802,12 @@ fn keyed_row_wrapper(
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             let shown = c.state.windows.get(&c.window.id).cloned();
-            let fallback = c.window.tab_ids.iter().position(|t| t == &tab.id);
+            let row = tab.id.clone();
             move |items: &gpui::ExternalItems, window, cx| {
-                let index = shown
-                    .as_ref()
-                    .and_then(|w| drag::external_index(window_id.as_str(), &w.tab_ids))
-                    .or(fallback);
+                let index = shown.as_ref().and_then(|w| {
+                    drag::external_index(window_id.as_str(), &w.tab_ids)
+                        .or_else(|| w.tab_ids.iter().position(|t| t == &row))
+                });
                 if let Some(msg) = drag::items_drop(&window_id, index, items) {
                     emit.send(msg, window, cx);
                 }

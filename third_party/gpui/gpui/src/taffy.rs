@@ -144,6 +144,8 @@ pub struct TaffyLayoutEngine {
     absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
     computed_layouts: FxHashSet<LayoutId>,
     layout_bounds_scratch_space: Vec<LayoutId>,
+    requested_this_frame: usize,
+    requested_last_frame: usize,
 }
 
 /// Layout nodes requested by elements under one element ID path, in request order.
@@ -198,7 +200,13 @@ impl TaffyLayoutEngine {
             absolute_outer_origins: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
             layout_bounds_scratch_space: Vec::new(),
+            requested_this_frame: 0,
+            requested_last_frame: 0,
         }
+    }
+
+    pub(crate) fn nodes_requested_last_frame(&self) -> usize {
+        self.requested_last_frame
     }
 
     /// Drops every layout node kept from earlier frames, so the next frame builds its
@@ -233,6 +241,7 @@ impl TaffyLayoutEngine {
 
     /// Ends the frame: nodes that weren't requested during it are evicted.
     pub fn clear(&mut self) {
+        self.requested_last_frame = std::mem::take(&mut self.requested_this_frame);
         self.cache
             .evict_unrequested(&mut self.taffy, &mut self.contexts);
         self.absolute_layout_bounds.clear();
@@ -309,6 +318,7 @@ impl TaffyLayoutEngine {
         scale_factor: f32,
         children: &[LayoutId],
     ) -> NodeId {
+        self.requested_this_frame += 1;
         // This is safe because LayoutId is repr(transparent) to taffy::tree::NodeId.
         let children = LayoutId::to_taffy_slice(children);
         let taffy = &mut self.taffy;

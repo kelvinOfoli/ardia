@@ -76,6 +76,33 @@ fn trash_by_path(
     move_to_trash(request.path())
 }
 
+const ARCHIVE_ENDINGS: [&str; 13] = [
+    ".zip", ".tar", ".tgz", ".tbz", ".tbz2", ".txz", ".cpio", ".tar.gz", ".tar.bz2", ".tar.xz",
+    ".gz", ".bz2", ".xz",
+];
+
+pub fn is_archive(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    ARCHIVE_ENDINGS.iter().any(|ending| lower.ends_with(ending))
+}
+
+pub fn open_download_with(
+    path: &str,
+    open: impl FnOnce(&str) -> bool,
+    reveal: impl FnOnce(&str),
+) -> bool {
+    if !is_archive(path) {
+        return open(path);
+    }
+    let consent = crate::counted::token();
+    if !open(path) {
+        return false;
+    }
+    ardia_telemetry::counts::add_for(consent.as_ref(), "download_archives_opened", 1);
+    reveal(path);
+    true
+}
+
 pub fn browsing_data_kinds(request: &ClearBrowsingData) -> Vec<BrowsingDataKind> {
     let mut kinds = Vec::new();
     if request.history {
@@ -340,13 +367,28 @@ impl AppCoordinator {
         }
     }
 
-    pub fn open_file_path(&self, path: &str) {
+    pub fn open_file_path(&self, path: &str) -> bool {
         #[cfg(target_os = "macos")]
-        if let Err(problem) = ardia_engine::macos::platform::open_path(std::path::Path::new(path)) {
-            log::warn!("couldn't open a download: {problem}");
+        match ardia_engine::macos::platform::open_path(std::path::Path::new(path)) {
+            Ok(opened) => opened,
+            Err(problem) => {
+                log::warn!("couldn't open a download: {problem}");
+                false
+            }
         }
         #[cfg(not(target_os = "macos"))]
-        log::info!("opening {path} isn't supported here yet");
+        {
+            log::info!("opening {path} isn't supported here yet");
+            false
+        }
+    }
+
+    pub fn open_download_file(&self, path: &str) -> bool {
+        open_download_with(
+            path,
+            |path| self.open_file_path(path),
+            |path| ardia_ui::UiHost::reveal_path(self, path.to_owned()),
+        )
     }
 
     pub fn trash_download(&self, request: TrashRequest) -> oneshot::Receiver<bool> {
@@ -396,7 +438,7 @@ impl AppCoordinator {
             .open_when_done
             .remove(download.id.as_str());
         if wanted && download.state == DownloadState::Finished && !download.path.is_empty() {
-            self.open_file_path(&download.path);
+            self.open_download_file(&download.path);
         }
     }
 
@@ -922,6 +964,55 @@ fn note_download_flow(download: &Download) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn archives_are_told_apart_from_other_downloads() {
+        for name in ["a.zip", "a.ZIP", "a.tar.gz", "a.tgz", "a.tar.xz", "a.gz"] {
+            assert!(is_archive(&format!("/d/{name}")), "{name}");
+        }
+        for name in ["a.dmg", "a.pdf", "zip", "a.zip.pdf"] {
+            assert!(!is_archive(&format!("/d/{name}")), "{name}");
+        }
+    }
+
+    #[test]
+    fn opening_a_downloaded_zip_reveals_it_once_and_other_files_only_open() {
+        let _sharing = crate::telemetry::test_client::start(true);
+        let on = ardia_telemetry::consent_now();
+        let _ = ardia_telemetry::counts::take(on.as_ref());
+        let calls = std::cell::RefCell::new(Vec::new());
+        let present = ["/d/Report.zip", "/d/a.pdf"];
+        let run = |path: &str| {
+            open_download_with(
+                path,
+                |path| {
+                    calls.borrow_mut().push(("open", path.to_owned()));
+                    present.contains(&path)
+                },
+                |path| calls.borrow_mut().push(("reveal", path.to_owned())),
+            )
+        };
+        assert!(run("/d/Report.zip"));
+        assert!(run("/d/a.pdf"));
+        assert!(!run("/d/gone.zip"), "a missing archive isn't revealed");
+        assert_eq!(
+            calls.into_inner(),
+            [
+                ("open", "/d/Report.zip".to_owned()),
+                ("reveal", "/d/Report.zip".to_owned()),
+                ("open", "/d/a.pdf".to_owned()),
+                ("open", "/d/gone.zip".to_owned()),
+            ]
+        );
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        assert_eq!(
+            counts
+                .get("download_archives_opened")
+                .and_then(|v| v.as_u64()),
+            Some(1)
+        );
+    }
+
     use super::*;
 
     fn downloads_app(launch: &str) -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {

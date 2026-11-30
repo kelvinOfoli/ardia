@@ -325,6 +325,54 @@ fn reopening_a_closed_tab_restores_its_history_through_the_engine() {
     let history = h.engine.navigation_entries(engine_tab).unwrap();
     assert_eq!(history.len(), 2, "both pages came back");
     assert!(h.state().tab(reopened.as_str()).unwrap().live.can_go_back);
+    assert_ne!(reopened, tab, "a reopened tab gets a new id");
+    let keys: Vec<Value> = h
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_tab_restore_tag" => {
+                Some(args["key"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        vec![json!(reopened.as_str())],
+        "the reopened tab saves its history under its own id, where the next launch reads it"
+    );
+    assert!(h.state().tab(reopened.as_str()).unwrap().page.has_page());
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![reopened.clone()],
+        last_closes_window: false,
+    });
+    h.pump();
+    h.engine.take_calls();
+    h.app.run_command("reopenClosedTab", None).unwrap();
+    h.pump();
+    let again = h
+        .state()
+        .tabs
+        .values()
+        .find(|t| t.url == "https://a.example/2")
+        .map(|t| t.id.clone())
+        .expect("the tab is back again");
+    h.live(&again);
+    let taken: Vec<Value> = h
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_tab_restore_take" => {
+                Some(args["key"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        taken,
+        vec![json!(reopened.as_str())],
+        "a second reopen takes what the reopened tab's own close recorded"
+    );
 }
 
 #[test]

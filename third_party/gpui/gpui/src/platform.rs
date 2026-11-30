@@ -1496,6 +1496,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn schedule_frame(&self) {}
+    #[allow(missing_docs)]
+    fn draw_with_next_commit(&self) {
+        self.schedule_frame();
+    }
     fn awaits_presentation(&self) -> bool {
         false
     }

@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -331,45 +330,6 @@ impl Redraw {
             }
             (None, None) => window.refresh(),
         }
-    }
-}
-
-thread_local! {
-    static HEARTBEATS: RefCell<HashMap<gpui::WindowId, EntityId>> = RefCell::new(HashMap::new());
-}
-
-pub struct Heartbeat {
-    view: Entity<gpui::EmptyView>,
-    window: gpui::WindowId,
-}
-
-impl Heartbeat {
-    pub fn new<V: 'static>(window: &Window, cx: &mut Context<V>) -> Self {
-        let view = cx.new(|_| gpui::EmptyView);
-        let window = window.window_handle().window_id();
-        HEARTBEATS.with(|beats| beats.borrow_mut().insert(window, view.entity_id()));
-        Heartbeat { view, window }
-    }
-
-    pub fn element(&self) -> Entity<gpui::EmptyView> {
-        self.view.clone()
-    }
-
-    pub fn forget(&self) {
-        HEARTBEATS.with(|beats| {
-            let mut beats = beats.borrow_mut();
-            if beats.get(&self.window) == Some(&self.view.entity_id()) {
-                beats.remove(&self.window);
-            }
-        });
-    }
-}
-
-pub fn keep_alive(window: &mut Window, cx: &mut App) {
-    let id = window.window_handle().window_id();
-    match HEARTBEATS.with(|beats| beats.borrow().get(&id).copied()) {
-        Some(view) => cx.notify(view),
-        None => window.refresh(),
     }
 }
 

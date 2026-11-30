@@ -188,6 +188,7 @@ pub enum HostCall {
     },
     Prompt(crate::host::TextPrompt),
     OpenPath(String),
+    OpenDownload(String),
     Trash(String),
     OpenWhenDone(String),
     ToggleReader(TabId),
@@ -241,6 +242,7 @@ pub struct SuggestionAsk {
 
 #[derive(Clone, Default)]
 pub struct Staged {
+    pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
     pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
@@ -835,6 +837,10 @@ impl UiHost for MockUiHost {
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.staged().frozen_picture
+    }
+
+    fn video_tour(&self) -> bool {
+        self.staged().video_tour
     }
 
     fn live(&self) -> Option<Arc<ardia_state::live::LiveState>> {
@@ -1746,6 +1752,10 @@ impl UiHost for MockUiHost {
 
     fn open_path(&self, path: String) {
         self.record(HostCall::OpenPath(path));
+    }
+
+    fn open_download(&self, path: String) {
+        self.record(HostCall::OpenDownload(path));
     }
 
     fn move_to_trash(

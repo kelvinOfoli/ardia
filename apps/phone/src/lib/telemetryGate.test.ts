@@ -226,6 +226,21 @@ test("a send or pin that began while sharing was off, or before it was turned of
   assert.equal(JSON.parse(stored.get(DAILY_KEY)!).tabs_sent, 1);
 });
 
+test("a measurement taken while sharing was off, or before sharing was turned off and on again, is never sent", async () => {
+  const { gate, runTimers, sent } = harness();
+  const measuredWhileOff = gate.capturingWindow();
+  gate.setSharing(true, "settings");
+  measuredWhileOff("perf_launch_page", { page_ms: 900, page_cover: "drawn" });
+  const measuredBeforeOff = gate.capturingWindow();
+  gate.setSharing(false, "settings");
+  gate.setSharing(true, "settings");
+  measuredBeforeOff("perf_launch_page", { page_ms: 910, page_cover: "drawn" });
+  const measuredWhileOn = gate.capturingWindow();
+  measuredWhileOn("perf_launch_page", { page_ms: 920, page_cover: "drawn" });
+  await runTimers();
+  assert.deepEqual(sent().filter((record) => record.event === "perf_launch_page").map((record) => record.properties.page_ms), [920]);
+});
+
 test("after days away, the last day used goes out once and is not merged with the day Ardia is opened again", async () => {
   const { gate, runTimers, sent, stored, advance } = harness();
   gate.setSharing(true, "settings");

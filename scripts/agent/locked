@@ -14,8 +14,9 @@
 #     slots (default 1) at a quarter of the cores, for fmt, clippy and test runs before a push, so they never queue behind
 #     an app build, and falls back to a free build slot. CARGO_BUILD_JOBS is set to the slot's jobs and RUSTC_WRAPPER
 #     to sccache when it is installed. A command already inside a cargo slot runs straight through. Measured on mini
-#     (#5293): two builds and two test runs took 708 s in two half-core slots against 1071 s in one all-core slot,
-#     with no swap. To fall back to CI instead of waiting, use scripts/agent/run.
+#     (#5293): two builds and two test runs took 644 s in two half-core slots, 646 s unlimited (four at all cores,
+#     18.4 GB peak against 14.0 GB) and 769 s in one all-core slot. To fall back to CI instead of waiting, use
+#     scripts/agent/run.
 #   - xcodebuild is one lock per derived data: builds with different -derivedDataPath run in parallel (the Podfile and
 #     the build phases keep each build's writes in its own folder); two into the same one take turns. A command
 #     without -derivedDataPath (one run through `sh -c`, say) takes the single shared xcodebuild lock.

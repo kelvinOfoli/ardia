@@ -291,6 +291,10 @@ pub fn parse(
     }))
 }
 
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
 impl LaunchConfig {
     pub fn chromium_data_dir(&self) -> PathBuf {
         self.data_dir.join("Chromium")
@@ -301,6 +305,10 @@ impl LaunchConfig {
     }
 
     pub fn launch_options(&self) -> LaunchOptions {
+        self.launch_options_for(crate::synthetic_input::enabled())
+    }
+
+    pub fn launch_options_for(&self, test_input: bool) -> LaunchOptions {
         let mut options = LaunchOptions::new(self.chromium_data_dir());
         options.program = self.program.clone();
         options.scratch_data_dir = self.scratch;
@@ -308,6 +316,11 @@ impl LaunchConfig {
         options.background = self.background;
         options.remote_debugging_port = self.remote_debugging_port;
         options.extra_switches = self.switches.clone();
+        options.page_full_screen_without_key_window = crate::adopt::TEST_BUILD
+            && self.scratch
+            && self.background
+            && test_input
+            && !is_symlink(&self.chromium_data_dir());
         options
     }
 }
@@ -335,6 +348,46 @@ mod tests {
         match run(args, vars) {
             CliOutcome::Run(config) => *config,
             other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_hidden_scratch_test_input_launch_asks_for_page_full_screen_without_a_key_window() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let data = dir.path().to_str().expect("utf8").to_owned();
+        let hidden = config(&["--background"], &[("ARDIA_DATA_DIR", data.as_str())]);
+        assert!(
+            hidden
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        assert!(
+            !hidden
+                .launch_options_for(false)
+                .page_full_screen_without_key_window
+        );
+        let shown = config(&[], &[("ARDIA_DATA_DIR", data.as_str())]);
+        assert!(
+            !shown
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        let installed = config(&["--background"], &[]);
+        assert!(
+            !installed
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        #[cfg(unix)]
+        {
+            let elsewhere = tempfile::tempdir().expect("profile");
+            std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("Chromium"))
+                .expect("link");
+            assert!(
+                !hidden
+                    .launch_options_for(true)
+                    .page_full_screen_without_key_window
+            );
         }
     }
 

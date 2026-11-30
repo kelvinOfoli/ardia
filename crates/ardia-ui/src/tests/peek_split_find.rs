@@ -696,6 +696,64 @@ fn a_pinch_on_the_open_peek_card_is_consumed_and_the_page_keeps_its_zoom(cx: &mu
 }
 
 #[gpui::test]
+fn a_pinch_that_ends_off_the_shrunken_card_still_settles_the_peek(cx: &mut TestAppContext) {
+    use crate::content::peek_motion::PeekPhase;
+    use gpui::TouchPhase;
+
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://pinch-off.example".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let card = browser.bounds(cx, "peek-card").expect("a card");
+    let corner = card.origin + gpui::point(crate::scale::px(3.), crate::scale::px(3.));
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    assert!(!pinch_at(
+        &mut visual,
+        card.center(),
+        TouchPhase::Started,
+        0.0
+    ));
+    assert!(!pinch_at(
+        &mut visual,
+        card.center(),
+        TouchPhase::Moved,
+        -0.2
+    ));
+    browser.redraw(cx);
+    let (rest, shown) = browser.view(cx, |view| {
+        let geometry = *view.peek_motion.motion().geometry().expect("a stage");
+        let frame = view.peek_motion.frame().expect("a frame");
+        (geometry.card, frame.shown_card(&geometry))
+    });
+    let corner_on_stage = [rest.x + 3.0, rest.y + 3.0];
+    assert!(
+        shown.w < rest.w && !shown.contains(corner_on_stage[0], corner_on_stage[1]),
+        "the pinched card no longer covers its old corner: {rest:?} -> {shown:?}"
+    );
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    assert!(
+        !pinch_at(&mut visual, corner, TouchPhase::Ended, 0.0),
+        "the end of a pinch the Peek holds is the Peek's wherever the pointer is"
+    );
+    assert_eq!(
+        browser.view(cx, |view| view.peek_motion.motion().phase()),
+        PeekPhase::Settling,
+        "a pinch let go between the thresholds springs back open"
+    );
+    browser.open_peek_fully(cx);
+    assert_eq!(
+        browser.view(cx, |view| view.peek_motion.motion().phase()),
+        PeekPhase::Open
+    );
+}
+
+#[gpui::test]
 fn a_pinch_in_little_ardia_is_consumed_and_a_spread_opens_it_in_the_main_window(
     cx: &mut TestAppContext,
 ) {
