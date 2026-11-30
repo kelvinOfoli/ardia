@@ -2,8 +2,8 @@ use ardia_engine::TabAction;
 use ardia_state::commands::Command;
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
-use ardia_ui::DevToolsPanel;
 use ardia_ui::window::command_home::{CommandHome, home};
+use ardia_ui::{DevToolsPanel, UtilityWindowKind};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::menu_bridge::{CommandOutcome, focused_window};
@@ -182,6 +182,17 @@ impl AppCoordinator {
         command: &str,
         arg: Option<&str>,
     ) -> Result<CommandOutcome, String> {
+        if command == Command::FindInPage.id()
+            && arg.is_none()
+            && self.key_utility() == Some(UtilityWindowKind::Settings)
+        {
+            ardia_telemetry::counts::count("menu_find_in_settings");
+            self.effect(ShellEffect::UtilityCommand {
+                kind: UtilityWindowKind::Settings,
+                command: command.to_owned(),
+            });
+            return Ok(CommandOutcome::Ran);
+        }
         match self.window_for_menu(&joined(command, arg)) {
             Some(window) => {
                 ardia_telemetry::counts::count("menu_commands_run_in_window");

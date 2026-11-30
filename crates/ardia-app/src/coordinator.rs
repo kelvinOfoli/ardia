@@ -101,6 +101,10 @@ pub enum ShellEffect {
         window: WindowId,
     },
     OpenUtility(UtilityWindowKind),
+    UtilityCommand {
+        kind: UtilityWindowKind,
+        command: String,
+    },
     OpenSettings(Option<ardia_ui::settings::rows::Pane>),
     OpenPluginSettings(String),
     ConfirmCloseWithDownloads {
@@ -309,6 +313,7 @@ pub struct AppCoordinator {
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
     platform_focus: Mutex<Option<WindowId>>,
+    key_utility: Mutex<Option<UtilityWindowKind>>,
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
     pub(crate) signal: HostSignal,
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
@@ -389,6 +394,7 @@ impl AppCoordinator {
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
             platform_focus: Mutex::new(None),
+            key_utility: Mutex::new(None),
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
             plugins: Mutex::new(None),
@@ -1306,6 +1312,14 @@ impl AppCoordinator {
                 hub.note_focus();
             }
         }
+    }
+
+    pub fn follow_key_utility(&self, kind: Option<UtilityWindowKind>) {
+        *self.key_utility.lock() = kind;
+    }
+
+    pub fn key_utility(&self) -> Option<UtilityWindowKind> {
+        *self.key_utility.lock()
     }
 
     pub(crate) fn platform_focus_window(&self) -> Option<WindowId> {

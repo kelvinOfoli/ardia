@@ -117,3 +117,42 @@ fn the_split_menu_says_when_the_split_is_full() {
             .any(|toast| toast.message.starts_with("Cannot Add New Pane"))
     );
 }
+
+#[test]
+fn find_from_the_menu_with_settings_in_front_goes_to_the_settings_search() {
+    let h = Harness::new();
+    let window = h.window();
+    h.open(&window, "https://behind-settings.example");
+    h.app.take_effects();
+    h.app
+        .follow_key_utility(Some(ardia_ui::UtilityWindowKind::Settings));
+    assert!(h.app.command_enabled("findInPage", None));
+    h.app.run_menu_command("findInPage", None).unwrap();
+    h.pump();
+    assert!(
+        h.app
+            .take_effects()
+            .contains(&ardia_app::ShellEffect::UtilityCommand {
+                kind: ardia_ui::UtilityWindowKind::Settings,
+                command: "findInPage".into(),
+            }),
+        "Find goes to the Settings window, as in 0.2.49"
+    );
+    let state = h.app.store().snapshot();
+    assert_eq!(
+        state.window(window.as_str()).unwrap().chrome.popover,
+        None,
+        "the browser window behind Settings doesn't open its find"
+    );
+
+    h.app.follow_key_utility(None);
+    h.app.run_menu_command("findInPage", None).unwrap();
+    h.pump();
+    assert!(
+        !h.app
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, ardia_app::ShellEffect::UtilityCommand { .. })),
+        "with a browser window in front, Find stays there"
+    );
+}

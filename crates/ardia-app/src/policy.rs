@@ -240,6 +240,11 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         let window = self.command_window(&state);
         let tab = window.as_ref().and_then(|w| state.active_tab(w.as_str()));
+        if command == "findInPage"
+            && self.key_utility() == Some(ardia_ui::UtilityWindowKind::Settings)
+        {
+            return true;
+        }
         match command {
             "noop" => false,
             "togglePin" if arg == Some("tile") => {
