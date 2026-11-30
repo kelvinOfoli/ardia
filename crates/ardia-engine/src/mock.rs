@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -94,6 +94,8 @@ struct MockState {
     calls: Vec<MockCall>,
     scroll_observer: bool,
     auto_pip: bool,
+    adoption_refused: HashSet<EngineTabId>,
+    held_closes: HashSet<EngineTabId>,
     video_upscaling: bool,
     pages_pick_display_media: bool,
     tracing: bool,
@@ -554,6 +556,24 @@ impl MockBrowserEngine {
     pub fn set_asks_before_leaving(&self, tab: EngineTabId, asks: bool) -> EngineResult<()> {
         self.state.lock().tab(tab)?.info.asks_before_leaving = asks;
         Ok(())
+    }
+
+    pub fn set_adoption_refused(&self, tab: EngineTabId, refused: bool) {
+        let mut state = self.state.lock();
+        if refused {
+            state.adoption_refused.insert(tab);
+        } else {
+            state.adoption_refused.remove(&tab);
+        }
+    }
+
+    pub fn hold_closes(&self, tab: EngineTabId, held: bool) {
+        let mut state = self.state.lock();
+        if held {
+            state.held_closes.insert(tab);
+        } else {
+            state.held_closes.remove(&tab);
+        }
     }
 
     pub fn leave_prompts(&self) -> Vec<EngineTabId> {
@@ -1477,6 +1497,9 @@ impl BrowserEngine for MockBrowserEngine {
     fn can_adopt_tab(&self, window: EngineWindowId, tab: EngineTabId) -> EngineResult<Adoption> {
         let mut state = self.state.lock();
         state.window(window)?;
+        if state.adoption_refused.contains(&tab) {
+            return Ok(Adoption::Refused);
+        }
         let entry = state.tab(tab)?;
         Ok(if entry.info.discarded || entry.pip {
             Adoption::Busy
@@ -1631,6 +1654,7 @@ impl BrowserEngine for MockBrowserEngine {
                     }
                 }
                 TabCommand::Focus => events.push(EngineEvent::FocusGained { tab }),
+                TabCommand::Close if state.held_closes.contains(&tab) => {}
                 TabCommand::Close | TabCommand::CloseNow => state.remove_tab(tab, &mut events),
                 TabCommand::Find { text, .. } => {
                     let entry = state.tab(tab)?;

@@ -13,6 +13,8 @@ use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
 pub const CLOSE_AFTER: Duration = Duration::from_secs(5);
+pub const CONFIRM_AFTER: Duration = Duration::from_millis(500);
+pub const SWEEPS: u32 = 12;
 const ADOPT_TRIES: u32 = 50;
 const ADOPT_RETRY: Duration = Duration::from_millis(20);
 const WINDOW_WIDTH: f64 = 1280.0;
@@ -199,7 +201,7 @@ fn take_off_screen(
     c: &AppCoordinator,
     tab: &TabId,
     engine_tab: EngineTabId,
-    window: EngineWindowId,
+    (profile, window): (EngineProfileId, EngineWindowId),
 ) -> Result<Value, ControlError> {
     let Some(engine) = c.engine() else {
         return Err(refused(NO_PAGE));
@@ -211,6 +213,7 @@ fn take_off_screen(
         Ok(Adoption::Adopted) => {}
         _ => {
             let _ = engine.close(engine_tab);
+            release_if_idle(c, &engine, profile);
             return Err(refused(CLOSED_IT));
         }
     }
@@ -227,8 +230,7 @@ fn take_off_screen(
 }
 
 fn count(field: &'static str) {
-    let consent = ardia_telemetry::counts::consent_in_scope();
-    ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
+    add(field, 1);
 }
 
 fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
@@ -294,6 +296,7 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             return done(Err(ControlError::new("failed", STOPPED)));
         };
         if found != Adoption::Adopted {
+            release_if_idle(&coordinator, &engine, profile);
             return done(Err(refused(COULDNT)));
         }
         let recheck = engine.call_service(
@@ -323,7 +326,12 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         {
             return done(Err(ControlError::new("no_window", NO_SUCH_TAB)));
         }
-        done(take_off_screen(&coordinator, &tab, engine_tab, window))
+        done(take_off_screen(
+            &coordinator,
+            &tab,
+            engine_tab,
+            (profile, window),
+        ))
     });
 }
 
@@ -350,6 +358,7 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
     let weak = c.weak();
     c.spawn(async move {
         let mut wait = CLOSE_AFTER;
+        let mut sweeps = 0;
         loop {
             let _ = timer(wait).await;
             let Some(coordinator) = weak.upgrade() else {
@@ -386,35 +395,124 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
                     return;
                 }
             }
-            with_book(&coordinator, |book| {
-                book.release(schedule);
-                book.served = false;
-            });
-            close_offscreen_tabs(&coordinator);
-            return;
+            let asked = close_offscreen_tabs(&coordinator, &engine);
+            drop(coordinator);
+            let _ = timer(CONFIRM_AFTER).await;
+            let Some(coordinator) = weak.upgrade() else {
+                return;
+            };
+            if !with_book(&coordinator, |book| book.owns(epoch, schedule)) {
+                return;
+            }
+            let left = offscreen_tabs(&coordinator, &engine);
+            let closed = asked
+                .tabs
+                .iter()
+                .filter(|tab| !left.tabs.contains(tab))
+                .count();
+            add("cli_offscreen_tabs_closed", closed as u64);
+            if left.tabs.is_empty() && asked.complete && left.complete {
+                with_book(&coordinator, |book| {
+                    book.release(schedule);
+                    book.served = false;
+                });
+                release_idle_windows(&coordinator, &engine);
+                return;
+            }
+            sweeps += 1;
+            if sweeps >= SWEEPS {
+                with_book(&coordinator, |book| book.release(schedule));
+                add("cli_offscreen_tabs_left_open", left.tabs.len() as u64);
+                return;
+            }
+            wait = CLOSE_AFTER;
         }
     });
 }
 
-pub fn close_offscreen_tabs(c: &AppCoordinator) {
-    let Some(engine) = c.engine() else {
-        return;
-    };
+pub struct Listed {
+    pub tabs: Vec<EngineTabId>,
+    pub complete: bool,
+}
+
+pub fn offscreen_tabs(
+    c: &AppCoordinator,
+    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
+) -> Listed {
     let windows: Vec<(EngineProfileId, EngineWindowId)> = with_book(c, |book| {
         book.windows.iter().map(|(p, w)| (*p, *w)).collect()
     });
-    let mut closed = 0;
+    let mut listed = Listed {
+        tabs: Vec::new(),
+        complete: true,
+    };
     for (profile, window) in windows {
-        for tab in engine.tabs_for_profile(window, profile).unwrap_or_default() {
-            if engine.close(tab).is_ok() {
-                closed += 1;
-            }
+        match engine.tabs_for_profile(window, profile) {
+            Ok(tabs) => listed.tabs.extend(tabs),
+            Err(problem) if problem.is_gone() => forget_window(c, profile, window),
+            Err(_) => listed.complete = false,
         }
     }
-    if closed > 0 {
-        let consent = ardia_telemetry::counts::consent_in_scope();
-        ardia_telemetry::counts::add_for(consent.as_ref(), "cli_offscreen_tabs_closed", closed);
+    listed
+}
+
+fn forget_window(c: &AppCoordinator, profile: EngineProfileId, window: EngineWindowId) {
+    with_book(c, |book| {
+        if book.windows.get(&profile) == Some(&window) {
+            book.windows.remove(&profile);
+        }
+    });
+}
+
+fn release_if_idle(
+    c: &AppCoordinator,
+    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
+    profile: EngineProfileId,
+) -> bool {
+    let Some(window) = with_book(c, |book| book.windows.get(&profile).copied()) else {
+        return false;
+    };
+    match engine.tabs_for_profile(window, profile) {
+        Ok(tabs) if tabs.is_empty() => {}
+        Err(problem) if problem.is_gone() => {
+            forget_window(c, profile, window);
+            return true;
+        }
+        _ => return false,
     }
+    if engine.close_window(window).is_err() {
+        return false;
+    }
+    forget_window(c, profile, window);
+    add("cli_offscreen_windows_released", 1);
+    true
+}
+
+fn release_idle_windows(
+    c: &AppCoordinator,
+    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
+) {
+    let profiles: Vec<EngineProfileId> =
+        with_book(c, |book| book.windows.keys().copied().collect());
+    for profile in profiles {
+        release_if_idle(c, engine, profile);
+    }
+}
+
+fn add(field: &'static str, by: u64) {
+    let consent = ardia_telemetry::counts::consent_in_scope();
+    ardia_telemetry::counts::add_for(consent.as_ref(), field, by);
+}
+
+pub fn close_offscreen_tabs(
+    c: &AppCoordinator,
+    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
+) -> Listed {
+    let listed = offscreen_tabs(c, engine);
+    for tab in &listed.tabs {
+        let _ = engine.close(*tab);
+    }
+    listed
 }
 
 pub const METHODS: &[SocketMethod] = &[SocketMethod {

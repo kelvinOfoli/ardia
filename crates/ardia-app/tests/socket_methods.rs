@@ -1143,6 +1143,94 @@ fn owns_from_shown_slots(r: &Running) {
         });
 }
 
+fn offscreen_window_of(r: &Running) -> Option<ardia_engine::EngineWindowId> {
+    r.engine.calls().into_iter().find_map(|call| match call {
+        MockCall::Window(w, ardia_engine::WindowCommand::SetInternal { on: true }) => Some(w),
+        _ => None,
+    })
+}
+
+fn window_closed(r: &Running, window: ardia_engine::EngineWindowId) -> bool {
+    r.engine.calls().into_iter().any(|call| {
+        matches!(call, MockCall::Window(w, ardia_engine::WindowCommand::Close) if w == window)
+    })
+}
+
+fn page_open(r: &Running, page: ardia_engine::EngineTabId) -> bool {
+    r.engine.tab_info(page).is_ok_and(|info| !info.closed)
+}
+
+#[test]
+fn a_tab_that_cannot_be_adopted_leaves_no_empty_hidden_window() {
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r.app.engine_tab(&hidden).expect("a page");
+    owns_from_shown_slots(&r);
+    r.engine.set_adoption_refused(page, true);
+    let hidden_id = hidden.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
+    assert_eq!(
+        error(&reply),
+        (
+            "refused".into(),
+            "Ardia couldn't take that tab off-screen.".into()
+        ),
+        "{reply}"
+    );
+    let made = offscreen_window_of(&r).expect("an off-screen window was made");
+    assert!(
+        window_closed(&r, made),
+        "the hidden window made for a tab it couldn't take is closed again"
+    );
+    assert!(page_open(&r, page), "the tab itself stays where it was");
+}
+
+#[test]
+fn an_off_screen_tab_whose_close_is_held_back_is_closed_by_a_later_sweep() {
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r.app.engine_tab(&hidden).expect("a page");
+    owns_from_shown_slots(&r);
+    r.engine.set_service_handler("ac_cli_control", |_, _| {
+        Ok(json!({ "state": "on", "connections": 0 }))
+    });
+    let hidden_id = hidden.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
+    assert_eq!(reply["result"]["ok"], true, "{reply}");
+    let offscreen = offscreen_window_of(&r).expect("an off-screen window");
+    r.engine.hold_closes(page, true);
+    control_status(&r, 1);
+    control_status(&r, 0);
+    assert!(
+        wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            CLOSE_AFTER + Duration::from_secs(3)
+        ),
+        "the cleanup asks the tab to close"
+    );
+    wait_pumping(&r, || false, Duration::from_secs(1));
+    assert!(page_open(&r, page), "the engine held the close back");
+    assert!(
+        !window_closed(&r, offscreen),
+        "the window stays while a tab is still in it"
+    );
+    r.engine.hold_closes(page, false);
+    assert!(
+        wait_pumping(
+            &r,
+            || window_closed(&r, offscreen),
+            CLOSE_AFTER + Duration::from_secs(3)
+        ),
+        "a later sweep closes the tab and then the empty window"
+    );
+    assert!(!page_open(&r, page));
+}
+
 #[test]
 fn a_tab_the_user_has_seen_is_refused_off_screen_after_they_switch_away() {
     let r = running();
