@@ -1,7 +1,17 @@
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn main() {}
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "windows"),
+    feature = "attached-harness"
+)))]
+fn main() {
+    eprintln!(
+        "refusal_dialog_attached: skipped, it runs on Linux and Windows with --features attached-harness"
+    );
+}
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    feature = "attached-harness"
+))]
 fn main() {
     if !harness::run() {
         return;
@@ -9,7 +19,10 @@ fn main() {
     eprintln!("refusal_dialog_attached: all checks passed");
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    feature = "attached-harness"
+))]
 mod harness {
     use std::cell::RefCell;
     use std::path::PathBuf;
@@ -213,7 +226,7 @@ mod harness {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "attached-harness"))]
 mod os {
     use std::cell::{Cell, RefCell};
     use std::os::fd::RawFd;
@@ -495,7 +508,7 @@ mod os {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "attached-harness"))]
 mod os {
     use std::cell::Cell;
     use std::rc::Rc;

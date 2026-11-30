@@ -137,7 +137,6 @@ harness = false
 name = "refusal_dialog_attached"
 path = "tests/refusal_dialog_attached.rs"
 harness = false
-required-features = ["attached-harness"]
 
 [lints]
 workspace = true
