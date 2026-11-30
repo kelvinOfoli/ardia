@@ -56,12 +56,9 @@ class CrashDumpTests(unittest.TestCase):
         start = body(host, 'void StartLinuxHost() {', 'g_ardia_auto_picture_in_picture_off = true;')
         self.assertIn('ardiacore::AnnotateLinuxCrashVersion();', start)
         core = (LINUX / 'ac_linux_crash_dumps_core.h').read_text()
-        shell = (REPO / 'apps/linux/src/hostCrashReports.ts').read_text()
         for constant, value in (('kCapability', 'crash.dumps'), ('kListCall', 'ArdiaCrash.list'), ('kReadCall', 'ArdiaCrash.read'), ('kVersionKey', 'ardia-ver')):
             self.assertIn(f'inline constexpr char {constant}[] = "{value}";', core)
-            self.assertIn(f'"{value}"', shell)
         self.assertIn('kListMost = 32', core)
-        self.assertRegex(shell, r'READ_AT_MOST = 16;')
         build = (LINUX / 'BUILD.gn').read_text()
         for name in ('ac_linux_crash_dumps.cc', 'ac_linux_crash_dumps_core.cc', '//third_party/crashpad/crashpad/client', '//components/crash/core/common:crash_key'):
             self.assertIn(f'"{name}"', build)

@@ -34,7 +34,7 @@ test("every job runs on Blacksmith, except Windows, which stays on GitHub", () =
       assert.ok(BLACKSMITH.test(label) || GITHUB_WINDOWS.has(label), `${name} runs on ${label}, which is neither a Blacksmith label nor a GitHub Windows one`);
     }
   }
-  assert.ok(seen.has("blacksmith-2vcpu-ubuntu-2404") && seen.has("blacksmith-12vcpu-macos-27") && seen.has("windows-11-arm"), "the scan finds the workflows' labels");
+  assert.ok(seen.has("blacksmith-2vcpu-ubuntu-2404") && seen.has("blacksmith-12vcpu-macos-27") && seen.has("windows-latest"), "the scan finds the workflows' labels");
 });
 
 test("a runner chosen by an expression is read as each label it can pick", () => {

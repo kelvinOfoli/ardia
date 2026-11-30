@@ -3,9 +3,9 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { launchArdia } from "../../apps/desktop/scripts/acceptance/lib/ardia.mjs";
-import { connectCdp, evaluate } from "../../apps/desktop/scripts/acceptance/lib/cdp.mjs";
-import { until } from "../../apps/desktop/scripts/acceptance/lib/util.mjs";
+import { launchArdia } from "./lib/ardia.mjs";
+import { connectCdp, evaluate } from "./lib/cdp.mjs";
+import { until } from "./lib/util.mjs";
 
 const USAGE = `usage: node scripts/linux/ubo-seed.mjs --chrome FILE --ui DIR --blocker DIR [--timeout-ms N]
 

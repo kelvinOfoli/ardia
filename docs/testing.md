@@ -73,7 +73,7 @@ holds the rest.
   picks the jobs from the change: `typecheck, tests and Mac bundle` (typecheck, the portable tests, the store
   simulator and the Mac bundle, Metro then Hermes) for the workspace code; the browser's tests in six shares
   (`--test-shard=I/6`) for what those tests read, which reaches past `apps/browser` into every package, the engine
-  sources, `apps/desktop/src`, `scripts/{lib,security,windows}`, `tests/` and two docs; and `repository, vouch and
+  sources, `scripts/{lib,security,windows}`, `tests/` and two docs; and `repository, vouch and
   stale tests` (`test:root`, no install) for `scripts/`, `engine/`, `.github/`, `.claude/`, the site, the release
   notes, `docs/dia-feature-parity.md` and any test file (for the promises lock and the parity citations). A
   docs-only change (other than the parity doc), phone-app, dashboard or videos change starts none of them, unless it
@@ -88,23 +88,21 @@ holds the rest.
   run's summary.
 - CI runs on Blacksmith's Linux and macOS runners; only the Windows jobs stay on GitHub's
   ([ci-runners.md](ci-runners.md)).
-- `linux.yml` starts on what the Linux build and its fixture suites read (`apps/desktop`, the shared UI and the desktop
+- `linux.yml` starts on what the Linux fixture suites read (the shared UI and the desktop
   packages' sources, the engine sources, its scripts, and the few Mac files the parity fixtures compare against,
   which `workflow-paths.test.mjs` finds in the suites and checks), not on the rest of the Mac, iPhone, Android or
-  Windows native code; `windows.yml`
-  leaves out `packages/phone`; `windows-engine-inputs.yml` starts on the engine inputs `check_inputs.py` reads;
+  Windows native code; `windows-engine-inputs.yml` starts on the engine inputs `check_inputs.py` reads;
   `deploy.yml` starts on `main` only for paths one of its services deploys from.
 - `mac.yml` compiles the Mac app (Debug, unsigned, on Blacksmith's macOS 27 with Xcode 27.1) on pull requests and pushes that touch its native code:
   `apps/browser/macos`, the packages' `ios` folders, the Dock tile and plugin host, the engine's public headers, the
   workspace manifests, the patches and the lockfile. It builds against this commit's engine, or the nearest published
   one before it, and any compiler error fails it. When `engine/ardiacore/src/ardia/core/public` changed since that
   engine it also fails after the build, asking for the engine to be published first.
-- The heavy workflows (`ios.yml`, `android.yml`, `linux.yml`, `windows.yml`, `mac.yml`, `rust.yml`, `engine-series.yml`) run their vouch
+- The heavy workflows (`ios.yml`, `android.yml`, `linux.yml`, `mac.yml`, `rust.yml`, `engine-series.yml`) run their vouch
   `gate` job only for pull requests from forks. Pushes, manual runs and branches of this repository skip it and start
   the build at once. A newer push or pull request run cancels the one before it (`engine-series.yml` cancels only
   superseded pull request runs: each push runs on its own); manual and release runs each have their own
-  group and are never cancelled. `windows.yml` reads the `full-ci` label in its `identity` job: from the event on a
-  first attempt, with no API call, and live on a re-run, so adding the label and re-running all jobs gives the full run.
+  group and are never cancelled.
 - Jobs on Blacksmith keep their `actions/cache` entries in Blacksmith's cache (25 GB per repo, least recently used
   entries over 7 days old evicted; `blacksmith cache list` or the Blacksmith dashboard shows them). GitHub's cache
   REST API doesn't see those, so `caches.yml` prunes only what GitHub's runners save (the Windows jobs). Caches that

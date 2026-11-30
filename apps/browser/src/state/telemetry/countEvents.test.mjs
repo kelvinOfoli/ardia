@@ -26,10 +26,8 @@ test("every event refused without consent is described in What's Sent as a measu
   assert.ok(exception.includes("memory"), "Kept on this Mac names the memory measurements");
 });
 
-test("the Mac and Linux report filters leave out the same events capture refuses", () => {
+test("the Mac report filter leaves out the same events capture refuses", () => {
   const swift = readFileSync(new URL("../../../../../packages/shell/ios/UpdaterCore/LocalReportLines.swift", import.meta.url), "utf8");
   const listed = /countEvents: Set<String> = \[([^\]]*)\]/.exec(swift)?.[1].match(/"([a-z_]+)"/g)?.map((s) => s.slice(1, -1));
   assert.deepEqual(listed?.sort(), [...COUNT_EVENTS].sort());
-  const linux = readFileSync(new URL("../../../../linux/src/hostTelemetryLocal.ts", import.meta.url), "utf8");
-  assert.match(linux, /import \{ COUNT_EVENTS \} from "\.\.\/\.\.\/browser\/src\/state\/telemetry\/countEvents"/);
 });

@@ -237,9 +237,7 @@ class ReportHostTests(unittest.TestCase):
             self.assertNotIn(refused, self.service)
         self.assertIn('std::ranges::any_of(report::kReportCalls,', self.service)
 
-    def test_the_shell_keeps_its_own_answers_until_it_opts_in(self):
-        fallbacks = (REPO / 'apps/linux/src/appModuleFallbacks.ts').read_text()
-        self.assertIn('if (hostSupports(`${name}.${method}`, host)) return undefined;', fallbacks)
+    def test_the_host_does_not_advertise_the_report_calls(self):
         header = (DESKTOP / 'ac_desktop_report_core.h').read_text()
         advertised = header[header.index('kReportCapabilities[] = {'):header.index('};')]
         self.assertNotIn('ArdiaReport.', advertised)

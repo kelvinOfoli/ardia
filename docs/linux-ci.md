@@ -1,16 +1,21 @@
 # Linux CI
 
-Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a Linux builder. GitHub Actions fetches
-a published, checksum-verified engine, builds the current `apps/desktop` UI, packages it and smoke-tests the package.
-Hosted CI never runs `gclient sync`, GN or a Chromium build.
+No Linux app ships until Linux runs on the GPUI app (#5416). The web UI the Linux package carried (`apps/desktop`,
+served from `chrome://ardia/`) is gone, so `linux.yml` runs only the engine-free checks below, and the packaging jobs
+are gone with it. The engine still builds on CI (the engine workflows), and the packaging scripts listed here stay for
+the GPUI app to ship through; `scripts/linux/release.sh` stops at its UI build step until the GPUI app replaces that
+step, and the Release workflow's `linux` input stays off until then.
+
+Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a Linux builder. Hosted CI never runs
+`gclient sync`, GN or a Chromium build.
 
 ## Pieces
 
 | Piece | What it does |
 | --- | --- |
-| [`.github/workflows/linux.yml`](../.github/workflows/linux.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then two `checks` jobs (the UI checks and the engine fixtures) and a `package` job on Blacksmith's `blacksmith-8vcpu-ubuntu-2404`. A pull request packages and smoke-tests the tarball alone unless it changes `scripts/linux`, the workflow or its setup action, or carries the `full-ci` label; pushes and manual runs also build, smoke-test and install the `.deb` and the AppImage and build and smoke-test the `.rpm`, then a `distro-packages` job installs the `.rpm` and builds and installs the Flatpak, one Blacksmith runner each |
+| [`.github/workflows/linux.yml`](../.github/workflows/linux.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then two `checks` jobs (the `scripts/linux` checks and the engine fixtures) on Blacksmith's `blacksmith-8vcpu-ubuntu-2404` |
 | [`.github/actions/linux-setup`](../.github/actions/linux-setup/action.yml) | Ubuntu packages for the fixtures (clang, dbus, NSS tools, gnome-keyring, PyGObject), Node 24, pnpm and `pnpm install --frozen-lockfile`. Packages go through [`scripts/linux/apt-install.sh`](../scripts/linux/apt-install.sh): no Recommends, and the package lists and `.deb`s a run fetched are kept in the actions cache (one entry per job and package list, renewed weekly), so a run installs them without the Ubuntu mirror and updates the lists only when they no longer suffice. It prints how many MB apt fetched and how long each apt command took |
-| [`scripts/linux/ci-checks.sh`](../scripts/linux/ci-checks.sh) | The engine-free checks. `--part ui` runs the `apps/desktop` and `scripts/linux` checks side by side; `--part engine --shard I/N` runs every Nth Python suite and `engine/ardiacore-linux/tests` module, those in parallel, because the suite takes well over five minutes serially. With no options it runs everything |
+| [`scripts/linux/ci-checks.sh`](../scripts/linux/ci-checks.sh) | The engine-free checks. `--part scripts` runs the `scripts/linux` checks and the bootstrap test side by side; `--part engine --shard I/N` runs every Nth Python suite and `engine/ardiacore-linux/tests` module, those in parallel, because the suite takes well over five minutes serially. With no options it runs everything |
 | [`scripts/linux/publish-engine.sh`](../scripts/linux/publish-engine.sh) | Builder side: stages, strips and archives an engine from a Chromium out dir; `--upload` publishes it and adds its table row |
 | [`packages/ardiacore/prebuilt-engines-linux.tsv`](../packages/ardiacore/prebuilt-engines-linux.tsv) | `key<TAB>tag<TAB>sha256` for each Linux engine published in ardia-browser/ardia, and a fourth field, the key it was published under, when that engine's sources are this key's (rows carried over when the key changed) |
 | `packages/ardiacore/scripts/fetch-engine.sh --arch linux-x86_64` | Dispatches to [`scripts/linux/fetch-engine.sh`](../scripts/linux/fetch-engine.sh); the Mac path is unchanged |
@@ -114,8 +119,7 @@ package job red after almost every merge.
 ## Jobs
 
 - **`checks`.** It needs no engine. It runs:
-  - the `apps/desktop` typecheck, host, symbol, module-graph and acceptance self-tests;
-  - the UI build;
+  - the `scripts/linux` unit tests and the ArdiaCore bootstrap test;
   - the Python and Node suites under `engine/patches/build/tests`, `engine/chromium/src/chrome/browser/ardia/tests` and
     `engine/ardiacore-linux/tests`.
 
@@ -207,8 +211,7 @@ fails `window-state`. `old` fails the gate unless
 
 It takes about 8 s without the CLI, and writes `results.json`, the launch logs and `cli.log`.
 
-A headless smoke can't cover focus, GPU, keyring or desktop dialogs, and no automated check here does. The headless
-acceptance suite ([linux-acceptance.md](linux-acceptance.md)) runs by hand.
+A headless smoke can't cover focus, GPU, keyring or desktop dialogs, and no automated check here does.
 
 ## Linux releases
 
@@ -291,11 +294,11 @@ hand. The one-time setup is in [releasing.md](releasing.md#linux-package).
 
 ## Triggers and gating
 
-- **When it runs.** On pull requests and pushes to `main` that touch what the Linux build reads: `apps/desktop`,
+- **When it runs.** On pull requests and pushes to `main` that touch what the Linux fixture suites read:
   `apps/browser`, `plugins`, `packages`, `engine`, `scripts/linux`, `scripts/lib`, `scripts/agent/locked`,
   `infra/feedback/lib`, `patches`, the workspace manifests and lockfile, the Linux setup action and the workflow itself.
   Mac-only changes elsewhere skip it. It can still be started by hand, with `exact` to require this commit's engine.
-- **Gate.** Like `ios.yml`, `android.yml`, `windows.yml` and `mac.yml`, a `gate` job runs `vouch.gate` first for a
+- **Gate.** Like `ios.yml`, `android.yml` and `mac.yml`, a `gate` job runs `vouch.gate` first for a
   pull request from a fork, and both jobs need it. An unvouched author's pull request waits until a maintainer comments
   `vouch` or adds `run-ci`; `linux.yml` is in `GATED_WORKFLOWS` (`.github/vouch/vouch.cjs`), so that re-runs its
   skipped run. Pushes, manual runs and pull requests from a branch of this repository skip the gate and build at once:

@@ -94,13 +94,8 @@ class NotificationTests(unittest.TestCase):
         self.assertLess(report.index('if (!chosen) return;'), report.index('if (clicked) chosen->FocusWindow();'))
         self.assertIn('chosen->Event("ArdiaApp", ardia::desktop_notifications::kResponseEvent, std::move(response));', report)
         core = (DESKTOP / 'ac_desktop_notifications_core.h').read_text()
-        fallbacks = (REPO / 'apps/linux/src/appModuleFallbacks.ts').read_text()
         for name in ('notificationPermission', 'requestNotificationPermission', 'postNotification', 'removeNotifications'):
             self.assertIn(f'"ArdiaApp.{name}"', core)
-            self.assertIn(f'  {name}: ', fallbacks)
-        self.assertIn('if (hostSupports(`${name}.${method}`, host)) return undefined;', fallbacks)
-        shim = (REPO / 'apps/linux/src/shims/expo-modules-core.ts').read_text()
-        self.assertIn('const APP_PARTS = ["ArdiaUpdater", "ArdiaNotifications", "ArdiaScripting", "ArdiaDev"];', shim)
 
 
 if __name__ == '__main__':

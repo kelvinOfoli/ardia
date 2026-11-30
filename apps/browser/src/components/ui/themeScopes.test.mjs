@@ -10,8 +10,7 @@ test("the sidebar's text scope and the tinted ink provide their theme without a 
   assert.match(read("./ThemeOverride.tsx"), /export function ThemeOverride\(\{ theme, children \}[^)]*\) \{\n  return themeOverride\(theme, children\);/);
 });
 
-test("the window's overlays mount no wrapper on macOS; Linux wraps them in its overlay region through the same seam", () => {
+test("the window's overlays mount no wrapper on macOS", () => {
   assert.match(read("../window/WindowOverlays.tsx"), /export const windowOverlays = \(children: ReactNode\) => <>\{children\}<\/>;/);
   assert.match(read("../../App.tsx"), /\{windowOverlays\(<ReportSheetHost \/>\)\}/);
-  assert.match(read("../../../../linux/src/WindowOverlays.tsx"), /export const windowOverlays = \(children: ReactNode\) => <PageOverlayRegion testID="ardia-window-overlays">\{browserWindowOverlays\(children\)\}<\/PageOverlayRegion>;/);
 });

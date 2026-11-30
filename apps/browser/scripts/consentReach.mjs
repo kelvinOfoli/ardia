@@ -3,8 +3,7 @@ import { readFileSync, realpathSync, writeFileSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { ROOT, TELEMETRY, TEST_FILE, arrivalStamps, declOf, nativeEventSections, queueSection, relOf, unclearedCounters, walk } from "./consentStatic.mjs";
-import { DESKTOP_MODES, platformSuffixes } from "../../desktop/desktopModes.ts";
+import { ROOT, TELEMETRY, TEST_FILE, declOf, nativeEventSections, queueSection, relOf, unclearedCounters } from "./consentStatic.mjs";
 
 const HELP = `Usage: node apps/browser/scripts/consentReach.mjs [--report | --write | --help]
 
@@ -13,7 +12,6 @@ apps/browser/src/consent-reach-baseline.json:
   noter, consentToken, consentNow, console  telemetry in helpers reached from an async continuation
   queues                                    retry and queue buffers that emit telemetry
   unstampedEvents                           native events emitted without a consent stamp
-  arrivalStamps                             Linux engine events the host stamps on arrival, not at emission
   unclearedCounters                         take functions the consent-boundary drain never calls
 
   --report  print the totals, the top files and what differs from the baseline
@@ -23,8 +21,8 @@ The check itself runs as apps/browser/src/consentReach.test.mjs.`;
 export const BASELINE_PATH = join(ROOT, "apps/browser/src/consent-reach-baseline.json");
 const CONSENT_BASELINE = join(ROOT, "apps/browser/src/consent-baseline.json");
 const REACH_SECTIONS = ["noter", "consentToken", "consentNow", "console"];
-export const SECTIONS = [...REACH_SECTIONS, "queues", "unstampedEvents", "arrivalStamps", "unclearedCounters"];
-const SCOPE = /^apps\/(?:browser|desktop)\/src\//;
+export const SECTIONS = [...REACH_SECTIONS, "queues", "unstampedEvents", "unclearedCounters"];
+const SCOPE = /^apps\/browser\/src\//;
 const LATER = new Set(["setTimeout", "setInterval", "requestAnimationFrame", "queueMicrotask", "setImmediate"]);
 const PROMISE = new Set(["then", "catch", "finally"]);
 const LISTENER = /^(?:on[A-Z]\w*|addListener|addEventListener|subscribe|subscribeTo)$/;
@@ -33,20 +31,14 @@ const NOTER = /^(?:note|count|track)[A-Z]/;
 const SINK_NAME = /^(?:capture|queueLog|warnFor|errorFor|counted|stillValid|(?:note|count|track)[A-Z]\w*)$/;
 const CONSENT_TYPE = /\bConsentToken\b/;
 
-export { DESKTOP_MODES };
+export const DESKTOP_MODES = ["linux", "win"];
 
-export const platformSeams = (mode, platform = join(ROOT, "apps/desktop/src/platform")) => ({
-  "@platform/*": platformSuffixes(mode).flatMap((suffix) => [`${platform}/*${suffix}.ts`, `${platform}/*${suffix}.tsx`]),
-});
+export const desktopModuleSuffixes = (mode) => [`.${mode}`, ".desktop", ".web", ""];
 
-export const desktopModuleSuffixes = (mode) => [...platformSuffixes(mode), ".web", ""];
-
-function buildProgram(mode, moduleSuffixes) {
+function buildProgram(moduleSuffixes) {
   const dir = join(ROOT, "apps/browser");
   const config = ts.parseJsonConfigFileContent(ts.readConfigFile(join(dir, "tsconfig.json"), ts.sys.readFile).config, ts.sys, dir);
-  const desktop = walk("apps/desktop/src", /\.tsx?$/).filter((rel) => !TEST_FILE.test(rel)).map((rel) => join(ROOT, rel));
-  const paths = { ...config.options.paths, ...platformSeams(mode) };
-  return ts.createProgram([...config.fileNames, ...desktop], { ...config.options, paths, ...(moduleSuffixes ? { moduleSuffixes } : {}), noEmit: true });
+  return ts.createProgram(config.fileNames, { ...config.options, ...(moduleSuffixes ? { moduleSuffixes } : {}), noEmit: true });
 }
 
 function activityListeners() {
@@ -232,7 +224,7 @@ export function reachSinksAcross(programs, listeners) {
 const bump = (section, key, n = 1) => void (section[key] = (section[key] ?? 0) + n);
 
 export function analyze() {
-  const programs = [buildProgram("linux"), ...DESKTOP_MODES.map((mode) => buildProgram(mode, desktopModuleSuffixes(mode)))];
+  const programs = [buildProgram(), ...DESKTOP_MODES.map((mode) => buildProgram(desktopModuleSuffixes(mode)))];
   const [program] = programs;
   const files = scopeFiles(program);
   const found = Object.fromEntries(SECTIONS.map((s) => [s, {}]));
@@ -240,7 +232,6 @@ export function analyze() {
   for (const sink of sinks) bump(found[sink.kind], sink.rel);
   for (const rel of queueSection(files)) bump(found.queues, rel);
   for (const key of nativeEventSections()) bump(found.unstampedEvents, key);
-  for (const key of arrivalStamps()) bump(found.arrivalStamps, key);
   const counters = unclearedCounters(program, files);
   for (const key of counters.uncleared) bump(found.unclearedCounters, key);
   return { found: sorted(found), reached, sinks, excludedTakes: counters.excluded };
@@ -256,7 +247,6 @@ const NEW_HINT = {
   console: "new site: take the token where the activity starts and log with warnFor/errorFor",
   queues: "new buffer that emits telemetry: keep the token taken when each item was queued",
   unstampedEvents: "new unstamped native event: stamp its payload with ArdiaConsentStamp onto:",
-  arrivalStamps: "new Linux event stamped on arrival: the engine has to stamp it when it is emitted",
   unclearedCounters: "new take function the consent-boundary drain never calls: drain it from takeHourlyExtras, emitCounts or consentBoundary",
 };
 

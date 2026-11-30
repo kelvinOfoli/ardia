@@ -5,7 +5,6 @@ on:
     paths: &inputs
       - ".gitattributes"
       - "apps/browser/**"
-      - "apps/desktop/**"
       - "apps/site/**"
       - "apps/phone/**"
       - "apps/ios/**"
@@ -74,7 +73,6 @@ jobs:
             code:
               - ".gitattributes"
               - "apps/browser/**"
-              - "apps/desktop/**"
               - "apps/phone/scripts/**"
               - "apps/site/src/assets/**"
               - "apps/site/src/scripts/meadowApp.ts"
@@ -100,8 +98,6 @@ jobs:
               - ".github/workflows/checks.yml"
             browser:
               - "apps/browser/**"
-              - "apps/desktop/src/**"
-              - "apps/desktop/package.json"
               - "apps/site/public/switches.json"
               - "packages/**"
               - "engine/ardiacore/src/**"
@@ -117,7 +113,6 @@ jobs:
               - "docs/plugin.schema.json"
               - "docs/plugins.md"
               - "docs/privacy.md"
-              - ".github/workflows/windows.yml"
               - "package.json"
               - "pnpm-lock.yaml"
               - "pnpm-workspace.yaml"
@@ -132,7 +127,6 @@ jobs:
               - "apps/ios/**"
               - "apps/site/**"
               - "apps/cli/**"
-              - "apps/desktop/scripts/**"
               - "apps/browser/scripts/consentReach.mjs"
               - "apps/browser/scripts/perf/**"
               - "apps/phone/scripts/**"

@@ -9,20 +9,21 @@ On the Mac, ArdiaCore is a framework that the React Native app hosts. On Linux t
 UI one privileged bridge, `window.__ardiaHost`. ArdiaCore is linked into `chrome`; there is no separate
 `libardiacore.so`.
 
-The acceptance suite is in [linux-acceptance.md](linux-acceptance.md) and CI in [linux-ci.md](linux-ci.md).
+**Status (#5416).** No Linux app ships until Linux runs on the GPUI app. The web UI this document describes
+(`apps/desktop`, the shell served from `chrome://ardia/`) was removed; the last tree that had it is `da91d83d26`. The
+engine layer (`engine/ardiacore-linux`, the Linux patches) still builds on CI, and the sections on the shell stay as
+the record of what the engine host serves until the GPUI port decides what it keeps. CI is in
+[linux-ci.md](linux-ci.md).
 
 ## Where things live
 
 | Path | What |
 | --- | --- |
-| `apps/desktop` | The desktop UI entry point, shared by Linux and the coming Windows WebUI host. `vite build --mode linux` builds it from the shared `apps/browser` components into `apps/desktop/dist/linux` (`--mode win` into `dist/win`). It holds the desktop adapters (native modules, WebView, menus, window controls) and the acceptance suite; Linux-only code (tiling, the GTK button layout, keyring and polkit wording, the EDS calendar, the tarball self-update, the sandbox notice) sits in `src/platform/linux`, reached through `@platform/<name>` seams that resolve `<name>.linux.ts` or `<name>.win.ts` before `<name>.desktop.ts`. |
 | `engine/ardiacore-linux` | The Aura host and every Linux-only native service (`src/ardia/linux/ac_linux_*`), the content blocker's bridge page, and their tests. It is the Linux patch-series layer. |
 | `engine/chromium/src/chrome/browser/ardia` | The shared engine services (`ac_*`), the `ardia` command's token server (`ac_cli_control.cc`, `ac_cli_token_policy*`) included. Linux-only parts are `ac_reauth_linux.*`, `pip/ac_pip_linux.cc` and `pip/ac_pip_hyprland.*`, behind `is_linux` in `BUILD.gn`. |
 | `engine/patches/chromium-linux-*.patch` | Chromium hooks the Linux host needs. They are selected with `linux` in `engine/patches/series`. |
 | `scripts/linux` | Build, package, install, engine publish and fetch, smoke gate, CI checks, the polkit policy and the Arch `PKGBUILD`. |
 | `.github/workflows/linux.yml` | The Linux workflow ([linux-ci.md](linux-ci.md)). |
-
-`packages/demo` (the ardia.dev web demo) has no Linux code and nothing under `apps/desktop` imports it.
 
 ## Architecture
 
@@ -929,12 +930,6 @@ CI builds packages from a prebuilt engine instead of compiling Chromium; see [li
 These checks need no Chromium tree. `scripts/linux/ci-checks.sh` runs all of them:
 
 ```bash
-pnpm --filter @ardia/desktop typecheck
-pnpm --filter @ardia/desktop test:host
-pnpm --filter @ardia/desktop test:symbols
-pnpm --filter @ardia/desktop test:graph
-pnpm --filter @ardia/desktop acceptance:self-test
-pnpm --filter @ardia/desktop build
 python3 -m unittest discover -s engine/patches/build/tests
 python3 -m unittest discover -s engine/chromium/src/chrome/browser/ardia/tests
 python3 -m unittest discover -s engine/ardiacore-linux/tests
@@ -952,21 +947,17 @@ node --test engine/ardiacore-linux/tests/bootstrap.test.mjs
   - Live folders against fake providers;
   - the EDS calendar client against a fake EDS on a real `dbus-daemon`;
   - sync against macOS-produced vectors.
-- **Host tests.** These drive the shared UI through the Linux adapters and the real bootstrap transport, against a
-  simulated native host.
 
 Against a built package:
 
 ```bash
 node scripts/linux/smoke.mjs --package <ardia-linux-x64.tar.xz> --results <dir>
-pnpm --filter @ardia/desktop acceptance -- <extracted>/ardia/bin/ardia
 ```
 
 - **Smoke gate.** Twelve checks: libraries resolve; the shell renders the packaged UI; the bootstrap reports
   `linux-host`; a native tab paints and can't see the bridge; renderers run under seccomp; the blocker loads; a restart restores the tab; `install.sh --destdir`
   stages correctly; and, for a release package, the app version, the bundled CLI install, `ardia` control, and a
   userscript installed with `ardia scripts install` running on the fixture page ([linux-ci.md](linux-ci.md) › Smoke gate).
-- **Acceptance suite.** Nine headless scenarios for core features; see [linux-acceptance.md](linux-acceptance.md).
 - **Shared changes.** A change to shared code also needs the Mac checks.
 
 ### The Rust sync core in the engine build

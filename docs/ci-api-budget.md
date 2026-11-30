@@ -13,7 +13,6 @@ No workflow uses a GitHub App token of its own. When the budget runs out, every 
 | `cla` | a signing comment | 4: the comment, the signature, the run lookup, the re-run | 1 |
 | `cla` | `recheck` | 1, plus 1 when it re-runs a failed check | 1 |
 | `cla` | merged | 1 (lock) | 0 |
-| `identity` (`windows.yml`) | pull_request | 0; 1 on a re-run | 0 |
 | `gate` (6 workflows, forks only) | pull_request | 0 for a trusted or denounced author; 1 for an unvouched one, whose `run-ci` label is read live; 1–2 on a re-run | 0 |
 | `vouch` | synchronize, edited, ready_for_review, converted_to_draft by the team or a bot | 0 | 0 |
 | `vouch` | the same by anyone else | 1 page of open pull requests, plus writes that change something | 1, plus up to 3 while `mergeable` is unknown |

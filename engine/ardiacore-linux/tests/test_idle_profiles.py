@@ -22,9 +22,7 @@ class IdleProfileTests(unittest.TestCase):
     def test_the_host_routes_and_advertises_the_name_the_shell_gates_on(self):
         header = (LINUX / 'ac_linux_idle_profiles.h').read_text()
         host = (LINUX / 'ac_linux_host.cc').read_text()
-        shell = (ROOT.parents[1] / 'apps/linux/src/hostCapabilities.ts').read_text()
         self.assertIn('inline constexpr char kLinuxUnloadIdleProfileCall[] = "profiles.unloadIdle";', header)
-        self.assertIn('export const UNLOAD_IDLE_PROFILES_CALL = "profiles.unloadIdle";', shell)
         self.assertIn('capabilities.Append(ardiacore::kLinuxUnloadIdleProfileCall);', host)
         route = host[host.index('if (name == ardiacore::kLinuxUnloadIdleProfileCall) {'):host.index('if (name == "profiles.loaded") {')]
         self.assertIn('UnloadLinuxIdleProfile(', route)

@@ -27,7 +27,7 @@ macOS 27 ships Xcode 27; the Mac and iPhone workflows pin Xcode 27.1 with `DEVEL
 
 ## What stays on GitHub
 
-The Windows jobs (`windows.yml` and `core-rs (windows-latest)`) stay on `windows-latest` and `windows-11-arm`.
+The Windows jobs (`core-rs (windows-latest)` and the Windows engine workflows) stay on `windows-latest` and `windows-11-arm`.
 Blacksmith's Windows Server 2025 runners are a public beta with Visual Studio Build Tools instead of the Visual Studio
 install the React Native Windows build finds with `vswhere`, and Blacksmith has no Windows on ARM.
 

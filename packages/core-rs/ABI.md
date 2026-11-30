@@ -133,8 +133,7 @@ small-order key's trivial signature; that can't matter for a release, since inst
 
 `crates/ardia-update-verify` is the command line called by both the Linux root helper (`lib/ardia/ardia-update-verify`,
 built static for `x86_64-unknown-linux-musl` by `scripts/linux/update-verify.sh`) and the Windows updater
-(`ardia-update-verify.exe`, built static with `+crt-static` by `scripts/windows/update-verify.ps1`, plus
-`scripts/windows/publish-alpha.sh` self-verification): `version <V>`, `manifest` and `package` over
+(`ardia-update-verify.exe`, built static with `+crt-static`): `version <V>`, `manifest` and `package` over
 `verify_linux_update`, and `windows-manifest` and `windows-package` over `verify_windows_update`, with no rule of its
 own besides reading the key's PEM, capping and refusing to follow its inputs (including Windows reparse points), and
 hashing the package. It links `ardia-update-core` as a Rust crate, not `libardia_update`, and nothing in `BUILD.gn`
@@ -147,8 +146,7 @@ implementation answers differently, that implementation's answer (`linuxPolicy`,
 the reason `ardia-update-verify` gives the root helper where it folds a core error into the helper's reasons).
 `tests/linux-update/test_linux_update.py` runs them against the engine's `ac_linux_self_update_policy.h`, the
 `ardia-update-verify` binary (with the shared hostile strings too), `openssl pkeyutl -verify -rawin`, Node's
-`crypto.verify` (which `sign-update.mjs` signs with) and the version rules in
-`apps/desktop/src/platform/linux/updateReleases.ts` and `apps/browser/src/lib/versions.ts`;
+`crypto.verify` (which `sign-update.mjs` signs with) and the version order in `apps/browser/src/lib/versions.ts`;
 `crates/ardia-update-verify/tests/cli.rs` runs them and the file-handling refusals through the binary under cargo.
 
 ## Bookmarks import: `ardia_import`

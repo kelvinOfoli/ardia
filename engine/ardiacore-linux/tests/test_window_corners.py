@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -32,18 +31,6 @@ class WindowCornersTests(unittest.TestCase):
                                     env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout, 'ok\n')
-
-    def test_the_engine_and_the_shell_name_the_same_tiling_desktops(self):
-        engine = re.findall(r'"([^"]+)"', CORE[CORE.index('kTilingDesktops[] = {'):CORE.index('};', CORE.index('kTilingDesktops[] = {'))])
-        shell = REPO / 'apps/linux/src/tilingDesktop.ts'
-        if not shell.exists():
-            self.skipTest('the shell has no tiling desktop list on this branch yet')
-        text = shell.read_text()
-        declaration = text[text.index('const TILING_DESKTOPS'):]
-        listed = declaration[declaration.index('= [') + len('= ['):]
-        array = listed[:listed.index(']')]
-        self.assertRegex(re.sub(r'"[^"]+"', '', array), r'^[\s,]*$')
-        self.assertEqual(engine, re.findall(r'"([^"]+)"', array))
 
     def test_every_window_clips_its_native_views_to_the_frames_corners(self):
         round_corners = between(HOST, 'void ShellHostView::RoundWindowCorners() {', '\n}\n')

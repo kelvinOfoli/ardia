@@ -75,8 +75,6 @@ class BangListTests(unittest.TestCase):
         self.assertIn('"ac_desktop_bang_list_policy.h"', (DESKTOP / 'BUILD.gn').read_text())
         self.assertIn('["ArdiaShell.fetchBangList", 75000],', (LINUX / 'bootstrap.js').read_text())
         self.assertIn('kTimeoutSeconds = 60;', (DESKTOP / 'ac_desktop_bang_list_policy.h').read_text())
-        modules = (REPO / 'apps/linux/src/hostModules.ts').read_text()
-        self.assertIn('if (name === "ArdiaShell" && !hostSupports(`${name}.${method}`, host)) {', modules)
 
 
 if __name__ == '__main__':

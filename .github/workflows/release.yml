@@ -11,10 +11,6 @@ on:
         description: Dry run, a release candidate that publishes nothing
         type: boolean
         default: true
-      windows:
-        description: Build and ship the Windows installers. Off skips the windows job; the Mac release publishes without them and the Windows feed stays on the build before. Off until Windows runs on GPUI.
-        type: boolean
-        default: false
       linux:
         description: Build and ship the Linux packages. Off skips the linux, linux-sign and aur jobs. Off until Linux runs on GPUI.
         type: boolean
@@ -713,18 +709,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  windows:
-    needs: preflight
-    if: ${{ inputs.windows }}
-    permissions:
-      contents: write
-      pull-requests: read
-    uses: ./.github/workflows/windows.yml
-    with:
-      version: ${{ inputs.version }}
-
   publish:
-    needs: [preflight, checks, sign, gpui-smoke, linux, linux-sign, windows]
+    needs: [preflight, checks, sign, gpui-smoke, linux, linux-sign]
     if: ${{ !cancelled() && needs.checks.result == 'success' && needs.sign.result == 'success' && needs.gpui-smoke.result == 'success' }}
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 30
@@ -767,19 +753,6 @@ jobs:
         run: |
           echo "::warning::the linux-sign job ended $SIGN_RESULT, so v$VERSION ships without Ardia-$VERSION-linux-update.txt and installed Linux apps can't update themselves to it: sign it with scripts/linux/sign-update.mjs and upload the manifest and its .sig by hand"
           echo "- Linux: no self-update manifest (the linux-sign job ended $SIGN_RESULT)" >> "$GITHUB_STEP_SUMMARY"
-      - if: needs.windows.result == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: windows-release-*
-          merge-multiple: true
-          path: dist/${{ inputs.version }}/windows
-      - name: Windows assets
-        if: needs.windows.result != 'success'
-        env:
-          WINDOWS_RESULT: ${{ needs.windows.result }}
-        run: |
-          echo "::warning::the Windows job ended $WINDOWS_RESULT, so v$VERSION ships without the Windows installers and installed Windows apps aren't offered it: see docs/windows.md › Releases to add them"
-          echo "- Windows: skipped (the windows job ended $WINDOWS_RESULT)" >> "$GITHUB_STEP_SUMMARY"
       - name: Tag
         if: ${{ !inputs.dry_run }}
         run: |
@@ -801,59 +774,6 @@ jobs:
             .claude/skills/release/scripts/publish.sh "$VERSION" --dry-run
           else
             .claude/skills/release/scripts/publish.sh "$VERSION"
-          fi
-
-  windows-update:
-    needs: [publish, windows]
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.windows.result == 'success' }}
-    concurrency:
-      group: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && format('ardia-windows-alpha-dry-run-{0}', github.run_id) || 'ardia-windows-alpha-publish' }}
-      cancel-in-progress: false
-      queue: max
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            packages/core-rs/target
-          key: win-update-verify-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
-          restore-keys: win-update-verify-${{ runner.os }}-
-      - name: Build ardia-update-verify
-        working-directory: packages/core-rs
-        run: |
-          set -euo pipefail
-          PATH="$HOME/.cargo/bin:$PATH" rustup toolchain install
-          PATH="$HOME/.cargo/bin:$PATH" cargo build --locked --release --quiet -p ardia-update-verify
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: windows-release-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/windows
-      - name: Offer it to installed Windows apps
-        env:
-          BUILD: ${{ needs.windows.outputs.build }}
-          WINDOWS_UPDATE_ED_PRIVATE_KEY: ${{ secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY || secrets.LINUX_UPDATE_ED_PRIVATE_KEY }}
-        run: |
-          args=(--installers "$RUNNER_TEMP/windows" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/windows-alpha" --verify-bin "$GITHUB_WORKSPACE/packages/core-rs/target/release/ardia-update-verify")
-          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
-          scripts/windows/publish-alpha.sh "${args[@]}"
-          if [ "$DRY_RUN" = true ]; then
-            echo "- Windows: build $BUILD, signed and packed for windows-alpha, not published" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "- Windows: build $BUILD (WebUI shell) is the signed update on windows-alpha" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   aur:

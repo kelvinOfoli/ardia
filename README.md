@@ -117,11 +117,8 @@ packages/
 
 ## Run it
 
-The Linux desktop target is `apps/desktop`, for x86-64 Linux on Wayland or X11. Releases ship it as a `.deb`
-(`sudo apt install ./Ardia-<version>-linux-x64.deb`), an `.rpm` (`sudo dnf install ./Ardia-<version>-linux-x64.rpm`),
-a Flatpak (`flatpak install --user ./Ardia-<version>-linux-x64.flatpak`), an AppImage, a tarball and an Arch source
-package (`makepkg -si`), all from the release page: [docs/linux-port.md › Installing on Linux](docs/linux-port.md#installing-on-linux). The same
-file has the source-build and packaging instructions. It builds against the dedicated Linux Chromium host.
+Linux and Windows builds are paused until they run on the GPUI app (#5416); releases before that shipped a Linux
+`.deb`, `.rpm`, Flatpak, AppImage, tarball and Arch package, and a Windows installer, from the release page.
 
 The macOS app requires Xcode 26+, CocoaPods, Node 24 (pinned in `.nvmrc`), pnpm 12.
 

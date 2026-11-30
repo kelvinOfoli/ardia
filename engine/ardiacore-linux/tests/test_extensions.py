@@ -21,8 +21,6 @@ class ExtensionHelperTests(unittest.TestCase):
                                      extra_includes=[root])
         self.assertIn('extensions scenarios passed', output)
         native = re.findall(r'^capability (\S+)$', output, re.M)
-        script = (REPO / 'apps/linux/src/hostExtensionView.ts').read_text()
-        self.assertEqual(sorted(native), sorted(set(re.findall(r'"(extensionView\.\w+)"', script))))
         self.assertEqual(len(native), 5)
 
 

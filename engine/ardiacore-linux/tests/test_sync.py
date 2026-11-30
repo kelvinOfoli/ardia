@@ -1,4 +1,3 @@
-import json
 import os
 import pathlib
 import re
@@ -61,11 +60,6 @@ class SyncHelperTests(unittest.TestCase):
             self.assertIn('reference verified 2 Linux files and 1 passwords', verified)
             self.assertNotIn(fixture_secret, output)
             native = re.findall(r'^capability (\S+)$', output, re.M)
-            script = ("import('./src/hostSync.ts').then((m) => console.log(JSON.stringify(m.SYNC_CAPABILITIES)))")
-            result = subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e', script],
-                                    cwd=REPO / 'apps/linux', capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(sorted(native), sorted(json.loads(result.stdout)))
 
     def test_two_devices_merge_through_the_native_vault(self):
         if shutil.which('node') is None:
@@ -73,7 +67,7 @@ class SyncHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='ardia-sync-tool-') as directory:
             tool = build(self, directory, 'sync_device_tool', 'sync_device_tool.cc')
             output = run(self, ['node', '--experimental-strip-types', '--no-warnings', '--import',
-                                REPO / 'apps/linux/scripts/host-test-loader.mjs', '--test', '--test-reporter=tap',
+                                REPO / 'apps/browser/src/test-loader.mjs', '--test', '--test-reporter=tap',
                                 ROOT / 'tests/sync_devices.test.mjs'],
                          env={'SYNC_DEVICE_TOOL': str(tool)}, timeout=300)
             self.assertIn("# pass 1", output)

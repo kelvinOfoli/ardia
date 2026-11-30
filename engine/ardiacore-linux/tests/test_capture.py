@@ -46,8 +46,6 @@ class CaptureTests(unittest.TestCase):
         self.assertIn('host_->BindingForKey(request->target)', route)
         self.assertIn('for (const char* capability : ardiacore::linux_capture::kCaptureCapabilities) capabilities.Append(capability);', host)
         self.assertIn('"ac_linux_capture.cc"', (LINUX / 'BUILD.gn').read_text())
-        cast = (REPO / 'apps/linux/src/hostCast.ts').read_text()
-        self.assertIn('supports(`media.${verb}`)', cast)
 
 
 if __name__ == '__main__':

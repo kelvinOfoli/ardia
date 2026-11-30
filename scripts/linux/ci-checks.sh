@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -uo pipefail
-usage='usage: scripts/linux/ci-checks.sh [--part all|ui|engine] [--shard I/N] [--jobs N] [--logs DIR]
+usage='usage: scripts/linux/ci-checks.sh [--part all|scripts|engine] [--shard I/N] [--jobs N] [--logs DIR]
 
-Runs the Linux checks that need no engine: the apps/desktop typecheck, host,
-symbol, module-graph and acceptance self-tests, the UI build, the smoke gate
-unit tests, and the Python and Node fixture suites under engine/.
+Runs the Linux checks that need no engine: the scripts/linux unit tests (smoke
+gate, uBlock seed, update signing, launcher and update helper), the ArdiaCore
+bootstrap test, and the Python and Node fixture suites under engine/.
 
---part ui runs the apps/desktop and scripts/linux checks, side by side.
+--part scripts runs the scripts/linux checks and the bootstrap test, side by side.
 --part engine runs the Python suites (engine/ardiacore-desktop/tests among them) and the engine/ardiacore-linux modules,
 N at a time (default: the CPU count), each under a 10-minute deadline.
 --shard I/N keeps the engine part to every Nth Python suite and module,
@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
     *) echo "$usage" >&2; exit 64 ;;
   esac
 done
-case "$part" in all|ui|engine) ;; *) echo "$usage" >&2; exit 64 ;; esac
+case "$part" in all|scripts|engine) ;; *) echo "$usage" >&2; exit 64 ;; esac
 if ! [[ "$shard" =~ ^[0-9]+$ && "$shards" =~ ^[0-9]+$ ]] || [ "$shard" -lt 1 ] || [ "$shard" -gt "$shards" ]; then
   echo "$usage" >&2
   exit 64
@@ -74,13 +74,6 @@ mine() {
 }
 
 if [ "$part" != engine ]; then
-  start linux-typecheck pnpm --filter @ardia/desktop typecheck
-  start linux-test-host pnpm --filter @ardia/desktop test:host
-  start linux-test-symbols pnpm --filter @ardia/desktop test:symbols
-  start linux-test-graph pnpm --filter @ardia/desktop test:graph
-  start linux-acceptance-self-test pnpm --filter @ardia/desktop acceptance:self-test
-  start linux-build pnpm --filter @ardia/desktop build
-  start desktop-build-win pnpm --filter @ardia/desktop build:win
   start ardiacore-linux-bootstrap node --test engine/ardiacore-linux/tests/bootstrap.test.mjs
   start linux-smoke-gate node --test scripts/linux/smoke.test.mjs
   start linux-ubo-seed node --test scripts/linux/ubo-seed.test.mjs
@@ -90,7 +83,7 @@ if [ "$part" != engine ]; then
   report
 fi
 
-if [ "$part" != ui ]; then
+if [ "$part" != scripts ]; then
   suites=$(printf '%s\n' patches-build-tests:engine/patches/build/tests chromium-ardia-tests:engine/chromium/src/chrome/browser/ardia/tests ardiacore-desktop-tests:engine/ardiacore-desktop/tests | mine)
   for suite in $suites; do
     start "${suite%%:*}" python3 -m unittest discover -s "${suite#*:}"

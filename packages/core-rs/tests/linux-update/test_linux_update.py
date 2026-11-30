@@ -142,9 +142,8 @@ NODE_DRIVER = r'''
 import { createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-const [vectorsPath, pairsPath, releasesPath, versionsPath] = process.argv.slice(2);
+const [vectorsPath, pairsPath, versionsPath] = process.argv.slice(2);
 const vectors = JSON.parse(readFileSync(vectorsPath, "utf8"));
-const releases = await import(pathToFileURL(releasesPath).href);
 const mac = await import(pathToFileURL(versionsPath).href);
 const prefix = Buffer.from("302a300506032b6570032100", "hex");
 const signatures = vectors.manifests.map((c) => {
@@ -161,10 +160,6 @@ const pairs = JSON.parse(readFileSync(pairsPath, "utf8"));
 const order = (compare) => pairs.map(([a, b]) => Math.sign(compare(a, b)) || 0);
 console.log(JSON.stringify({
   signatures,
-  linuxValid: vectors.versions.valid.map((v) => releases.isAppVersion(v.version)),
-  linuxInvalid: vectors.versions.invalid.map((v) => releases.isAppVersion(v.version)),
-  linuxChannels: vectors.versions.valid.map((v) => releases.channelOf(v.version)),
-  linuxOrder: order(releases.compareVersions),
   macOrder: order(mac.compareVersions),
 }));
 '''
@@ -332,7 +327,6 @@ class LinuxUpdateParityTests(unittest.TestCase):
         pairs_path = self.dir / 'pairs.json'
         pairs_path.write_text(json.dumps([[a, b] for a, b, _ in pairs]))
         result = subprocess.run([node, *flags, str(script), str(HERE.parent / 'update-vectors.json'), str(pairs_path),
-                                 str(REPO / 'apps/desktop/src/platform/linux/updateReleases.ts'),
                                  str(REPO / 'apps/browser/src/lib/versions.ts')], capture_output=True, text=True,
                                 timeout=120)
         if result.returncode != 0 and ('ERR_UNKNOWN_FILE_EXTENSION' in result.stderr or 'strip-types' in result.stderr):
@@ -341,13 +335,8 @@ class LinuxUpdateParityTests(unittest.TestCase):
         got = json.loads(result.stdout)
         for case, valid in zip(MANIFESTS, got['signatures']):
             self.assertEqual(valid, case.get('node', case['signatureValid']), case['name'])
-        self.assertEqual(got['linuxValid'], [True] * len(VERSIONS['valid']))
-        self.assertEqual(got['linuxChannels'], [v['channel'] for v in VERSIONS['valid']])
-        for entry, valid in zip(VERSIONS['invalid'], got['linuxInvalid']):
-            self.assertEqual(valid, 'linuxReleases' in entry['acceptedBy'], repr(entry['version']))
-        for implementation in ['linuxOrder', 'macOrder']:
-            for (a, b, want), order in zip(pairs, got[implementation]):
-                self.assertEqual(order, want, f'{implementation}: {a} vs {b}')
+        for (a, b, want), order in zip(pairs, got['macOrder']):
+            self.assertEqual(order, want, f'macOrder: {a} vs {b}')
 
     def test_the_vectors_cover_every_failure_reason(self):
         outcomes = {c['outcome'].get('error', 'ok') for c in MANIFESTS}

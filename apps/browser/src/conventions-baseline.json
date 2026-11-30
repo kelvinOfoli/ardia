@@ -117,20 +117,6 @@
     "apps/browser/src/state/telemetry/queue.test.mjs": 1,
     "apps/browser/src/state/telemetry/webNotificationFailures.test.mjs": 1,
     "apps/browser/src/state/windows/themeHold.test.mjs": 13,
-    "apps/desktop/scripts/acceptance/tests/ardia-shell.test.mjs": 1,
-    "apps/desktop/scripts/acceptance/tests/chromium.test.mjs": 1,
-    "apps/desktop/scripts/acceptance/tests/fixtures.test.mjs": 1,
-    "apps/desktop/scripts/acceptance/tests/lifecycle.test.mjs": 3,
-    "apps/desktop/scripts/acceptance/tests/scenario.test.mjs": 5,
-    "apps/desktop/src/host.test.mjs": 1,
-    "apps/desktop/src/hostFiles.test.mjs": 1,
-    "apps/desktop/src/hostPageEvents.test.mjs": 2,
-    "apps/desktop/src/hostSessionSync.test.mjs": 1,
-    "apps/desktop/src/hostSuggestions.test.mjs": 12,
-    "apps/desktop/src/hostSync.test.mjs": 3,
-    "apps/desktop/src/hostViewport.test.mjs": 2,
-    "apps/desktop/src/pageOperations.test.mjs": 2,
-    "apps/desktop/src/session.test.mjs": 3,
     "apps/phone/scripts/corex-build": 1,
     "apps/phone/scripts/corex-test": 1,
     "apps/phone/scripts/ios-update-launch-check": 2,
@@ -143,7 +129,6 @@
     "apps/phone/test/phone-runs/timed.sh": 2,
     "apps/videos/scripts/capture/run-all.sh": 2,
     "apps/videos/scripts/capture/sf-run.sh": 3,
-    "engine/ardiacore-linux/tests/live_services.test.mjs": 6,
     "engine/chromium/src/chrome/browser/ardia/tests/test_pip_hyprland.py": 1,
     "packages/ardiacore/tests/ubo-hiding-cleanup.test.mjs": 2,
     "packages/demo/tests/web-shims.tsx": 1,
@@ -157,7 +142,6 @@
   },
   "expiring-skip": {
     "apps/browser/scripts/sim/known.json": 2,
-    "apps/browser/src/hostileInputs.test.mjs": 1,
-    "apps/desktop/src/hostMedia.test.mjs": 1
+    "apps/browser/src/hostileInputs.test.mjs": 1
   }
 }

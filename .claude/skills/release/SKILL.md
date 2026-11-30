@@ -542,23 +542,8 @@ run `scripts/linux/release.sh <version>` and the `gh release upload` line it pri
 
 ### 5e. Windows installers
 
-The Release workflow's `windows` job calls `windows.yml` at the release commit with the version: the x64 and arm64
-builds with the engine pinned in `scripts/windows/engine/prebuilt.json` (a draft release in ardia-browser/ardia, read
-with the run's token), the same launch, tour and install checks as CI, and `Ardia-<version>-windows-<cpu>-setup.exe`
-with a `.sha256` for each, and the engine's source `Ardia-<version>-windows-source.tar.xz` with its `.sha256`
-(`scripts/windows/engine-source.sh`). `publish.sh` attaches the six files to the release, nightly or stable, and
-refuses the installers without their source. After `publish`, the
-`windows-update` job runs `scripts/windows/publish-alpha.sh --installers` on them, which puts them on the
-`windows-alpha` prerelease and points `windows-update.json` at them, so installed Windows apps offer the release. A dry
-run checks the files in `publish.sh --dry-run` and packs the feed with `publish-alpha.sh --dry-run`; nothing goes up.
-
-`-f windows=false` on the dispatch skips the `windows` job when the owner wants a Mac-focused release: `publish` ships without the
-installers and `windows-update` leaves the feed on the build before, as after a failed job. A failed `windows` job never blocks the Mac: `publish` warns, the release ships without Windows and the feed stays on
-the build before. Say so in the report. Don't re-run the release's failed jobs for it (that re-runs `publish`). If the
-cause is outside the code, dispatch `windows.yml` at `v<version>` with `-f version=<version>`, then upload its
-`windows-release-*` files and run `publish-alpha.sh --installers` (`docs/windows.md` › Releases has the four lines). If it's
-in the code, fix it on `main` and Windows ships with the next release. If only `windows-update` failed, re-run that
-job alone.
+None until Windows runs on the GPUI app (#5416): the Release workflow has no Windows job, and installed Windows apps
+stay on the last `windows-alpha` build. Say so in the report.
 
 ## 6. Deploy the site
 

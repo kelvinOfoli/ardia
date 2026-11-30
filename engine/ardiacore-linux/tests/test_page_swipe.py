@@ -53,8 +53,6 @@ class PageSwipeTests(unittest.TestCase):
         self.assertIn('if (!owner_ || !presented || !pane_visible) return;', report)
         self.assertIn('ardia::desktop_swipe::kPageSwipeEvent', report)
         self.assertIn('kPageSwipeEvent[] = "onPageSwipe"', (DESKTOP / 'ac_desktop_page_swipe.h').read_text())
-        shim = (REPO / 'apps/linux/src/shims/web/motion/swipe.ts').read_text()
-        self.assertIn('event === "onPageSwipe"', shim)
         self.assertIn('"ac_desktop_page_swipe.h"', (DESKTOP / 'BUILD.gn').read_text())
 
 

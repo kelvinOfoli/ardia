@@ -29,13 +29,11 @@ on:
       - "scripts/linux/dev.ardia.linux.policy"
       - "scripts/linux/arch/**"
       - ".github/actions/linux-update-verify/**"
-      - "apps/desktop/src/platform/linux/updateReleases.ts"
       - "apps/browser/src/lib/versions.ts"
       - "packages/import/ios/Core/**"
       - "scripts/windows/windows-update.pem"
       - "scripts/windows/sign-update.mjs"
       - "scripts/windows/sign-update.test.mjs"
-      - "scripts/windows/publish-alpha.sh"
       - "scripts/security/hostile-inputs.mjs"
       - ".github/workflows/rust.yml"
       - "scripts/linux/apt-install.sh"
@@ -236,7 +234,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           ARDIA_REQUIRE_WINDOWS_CROSSCHECK: "1"
-        run: python3 -I tests/windows-update/test_windows_update.py -v && node --test ../../scripts/windows/sign-update.test.mjs tests/windows-update/publish-alpha.test.mjs
+        run: python3 -I tests/windows-update/test_windows_update.py -v && node --test ../../scripts/windows/sign-update.test.mjs
       - name: Rust through the C ABI and the Linux C++ Netscape HTML parsers against the shared vectors and hostile inputs
         if: runner.os == 'Linux'
         env:

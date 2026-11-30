@@ -172,7 +172,6 @@ function fakeGithub({
   runs = {},
   androidRuns = {},
   linuxRuns = {},
-  windowsRuns = {},
   macRuns = {},
   jobs = {},
   currentList = FILES.list,
@@ -249,7 +248,7 @@ function fakeGithub({
     },
     actions: {
       listWorkflowRuns: record("actions.listWorkflowRuns", ({ head_sha, workflow_id }) => {
-        const found = ({ "ios.yml": runs, "android.yml": androidRuns, "linux.yml": linuxRuns, "windows.yml": windowsRuns, "mac.yml": macRuns }[workflow_id] || {})[head_sha] || [];
+        const found = ({ "ios.yml": runs, "android.yml": androidRuns, "linux.yml": linuxRuns, "mac.yml": macRuns }[workflow_id] || {})[head_sha] || [];
         return { data: { workflow_runs: typeof found === "function" ? found() : found } };
       }),
       listJobsForWorkflowRun: record("actions.listJobsForWorkflowRun", ({ run_id }) => ({ data: jobs[run_id] || [] })),
@@ -651,21 +650,16 @@ test("the run-ci label waits for a run that is still deciding, then starts its s
   assert.deepEqual(github.named("actions.reRunWorkflow").map((call) => call.params.run_id), [900]);
 });
 
-test("a Windows build waiting at the gate starts with the iPhone one", async () => {
-  const windowsWaiting = [
+test("a Linux build waiting at the gate starts with the iPhone one", async () => {
+  const linuxWaiting = [
     { name: "gate", conclusion: "success" },
-    { name: "javascript", conclusion: "skipped" },
-    { name: "app", conclusion: "skipped" },
-    { name: "arm64-app", conclusion: "skipped" },
-    { name: "x64", conclusion: "skipped" },
-    { name: "x64-gate", conclusion: "skipped" },
-    { name: "arm64", conclusion: "skipped" },
-    { name: "arm64-gate", conclusion: "skipped" },
+    { name: "checks (scripts)", conclusion: "skipped" },
+    { name: "checks (engine fixtures)", conclusion: "skipped" },
   ];
   const github = fakeGithub({
     runs: { s9: [runOf(9, 900)] },
-    windowsRuns: { s9: [runOf(9, 960)] },
-    jobs: { 900: GATE_SKIPPED, 960: windowsWaiting },
+    linuxRuns: { s9: [runOf(9, 960)] },
+    jobs: { 900: GATE_SKIPPED, 960: linuxWaiting },
   });
   await invoke("run", {
     github,

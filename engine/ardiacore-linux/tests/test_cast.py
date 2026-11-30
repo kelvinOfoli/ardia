@@ -30,12 +30,10 @@ class CastTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout, 'ok\n')
 
-    def test_the_six_calls_and_two_events_are_the_ones_the_shell_and_the_mac_use(self):
+    def test_the_six_calls_and_two_events_are_the_ones_the_mac_uses(self):
         core = (LINUX / 'ac_linux_cast_core.h').read_text()
         calls = re.findall(r'inline constexpr char k\w+Call\[\] = "(media\.\w+)";', core)
-        shell = (REPO / 'apps/linux/src/hostCast.ts').read_text()
-        verbs = re.search(r'const CAST_VERBS = \[([^\]]*)\];', shell).group(1)
-        self.assertEqual(sorted(calls), sorted(f'media.{verb}' for verb in re.findall(r'"(\w+)"', verbs)))
+        self.assertEqual(len(calls), 6)
         media = json.loads((REPO / 'packages/ardiacore/src/engine/generated/manifest.json').read_text())['domains']['media']
         for call in calls:
             row = media['calls'][call.removeprefix('media.')]

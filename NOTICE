@@ -39,8 +39,8 @@ Ardia builds on and ships third-party software under its own licenses, including
   before each copy, image callbacks released on error as on load, an optional still rim key light per lens that
   never follows the pointer)
   (third_party/liquid-glass/engine.ts and dom-snapshot.ts), draw the web Liquid Glass
-  of ardia.dev's demo and of the Linux, Windows and pre-Tahoe Mac app; its glass-layer.tsx mount is adapted in
-  packages/demo/src/shims/web/liquidGlass.tsx and apps/desktop/src/shims/web/liquidGlass.tsx
+  of ardia.dev's demo and of the pre-Tahoe Mac app; its glass-layer.tsx mount is adapted in
+  packages/demo/src/shims/web/liquidGlass.tsx
 - React Native and React Native macOS (MIT)
 - Phonon 31M (Apache-2.0), copyright Gradium, https://huggingface.co/gradium/phonon-31m-en, with its voices from
   https://huggingface.co/gradium/phonon-voices (Apache-2.0), run through Gradium's ptts package (MIT or Apache-2.0),

@@ -1,1 +1,0 @@
-export const CRASH_DUMP_PLATFORM_ID = 0x8101;
