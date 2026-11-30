@@ -166,7 +166,7 @@ impl EffectMask {
         let Some(layer) = layer else {
             return;
         };
-        let continuous = NSString::from_str("continuous");
+        let circular = NSString::from_str("circular");
         let cut = (!holes.is_empty()).then(|| {
             let pieces = pieces_around(self.shown(size), holes.iter().copied());
             let [width, height] = size;
@@ -215,7 +215,7 @@ impl EffectMask {
                 }
             };
             let _: () = msg_send![&*layer, setCornerRadius: radius];
-            let _: () = msg_send![&*layer, setCornerCurve: &*continuous];
+            let _: () = msg_send![&*layer, setCornerCurve: &*circular];
             let _: () = msg_send![&*layer, setMaskedCorners: corners];
             let _: () = msg_send![&*layer, setMasksToBounds: Bool::new(radius > 0.)];
             let _: () = msg_send![&*layer, setMask: mask.as_deref()];
@@ -854,6 +854,28 @@ mod tests {
         placement.appearance = BackdropAppearance::System;
         harness.apply(placement);
         assert_eq!(name(&harness), None);
+    }
+
+    #[test]
+    fn a_rounded_material_curves_its_corners_like_the_hole_gpui_cuts_for_it() {
+        let mut harness = Harness::new();
+        let mut placement = panel(VisualEffectMaterial::Raw(29));
+        placement.mask = EffectMask::Rounded {
+            radius: 10.,
+            corners: 15,
+        };
+        harness.apply(placement);
+        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*harness.view.view, layer] };
+        let layer = layer.expect("a layer-backed view");
+        let curve: Retained<NSString> = unsafe { msg_send![&*layer, cornerCurve] };
+        let radius: f64 = unsafe { msg_send![&*layer, cornerRadius] };
+        assert_eq!(radius, 10.);
+        assert_eq!(
+            curve.to_string(),
+            "circular",
+            "GPUI's rounded rects and the cutout above the material are circular arcs; a continuous \
+             curve leaves slivers at each corner where the window's grey shows"
+        );
     }
 
     fn sublayers(layer: &AnyObject) -> Vec<*const AnyObject> {
