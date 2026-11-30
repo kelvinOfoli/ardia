@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -12,6 +14,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "components/password_manager/core/browser/features/password_features.h"
+#include "components/password_manager/core/browser/password_store/password_store_built_in_backend.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 
 void ac_passwords_replace(ardia::Call& call);
@@ -74,7 +77,8 @@ bool SameKey(const StoredCredential& a, const StoredCredential& b) {
 
 base::SequencedTaskRunner& Runner() { return *base::SequencedTaskRunner::GetCurrentDefault(); }
 
-class FakeStore : public password_manager::PasswordStoreInterface {
+class FakeStore : public password_manager::PasswordStoreInterface,
+                  public password_manager::PasswordStoreBuiltInBackend {
  public:
   std::vector<StoredCredential> rows;
   int reads = 0;
@@ -83,6 +87,8 @@ class FakeStore : public password_manager::PasswordStoreInterface {
   bool answers = true;
   bool fails = false;
   bool drops_writes = false;
+  bool has_backend = true;
+  int removes = 0;
   std::function<void(FakeStore&)> before_write;
 
   void Seed(const std::vector<Row>& seeded) {
@@ -129,8 +135,69 @@ class FakeStore : public password_manager::PasswordStoreInterface {
     }), std::move(completion));
   }
 
+  void UpdateLoginsIfPasswordIsAsync(std::vector<StoredCredential> forms, PasswordString expected,
+                                     base::OnceCallback<void(bool)> completion) override {
+    ++updates;
+    Checked(base::OnceCallback<bool()>([this, forms = std::move(forms), expected = std::move(expected)]() mutable {
+      for (const StoredCredential& form : forms) {
+        if (!std::ranges::any_of(rows, [&](const StoredCredential& row) {
+              return SameKey(row, form) && row.password_value == expected.value();
+            })) {
+          return false;
+        }
+      }
+      for (const StoredCredential& form : forms) {
+        for (StoredCredential& row : rows) {
+          if (SameKey(row, form)) {
+            row.password_value = form.password_value;
+            row.date_password_modified = form.date_password_modified;
+            row.password_issues = form.password_issues;
+          }
+        }
+      }
+      return true;
+    }), std::move(completion));
+  }
+
+  void AddLoginIfAbsentAsync(StoredCredential form, base::OnceCallback<void(bool)> completion) override {
+    ++adds;
+    Checked(base::OnceCallback<bool()>([this, form = std::move(form)]() mutable {
+      if (std::ranges::any_of(rows, [&](const StoredCredential& row) {
+            return SameKey(row, form) || (!row.blocked_by_user && !row.federation_origin.IsValid() &&
+                                          row.signon_realm == form.signon_realm &&
+                                          row.username_value == form.username_value);
+          })) {
+        return false;
+      }
+      rows.push_back(std::move(form));
+      return true;
+    }), std::move(completion));
+  }
+
+  void RemoveLoginIfPasswordIsAsync(StoredCredential form, PasswordString expected,
+                                    base::OnceCallback<void(bool)> completion) override {
+    ++removes;
+    Checked(base::OnceCallback<bool()>([this, form = std::move(form), expected = std::move(expected)]() mutable {
+      auto row = std::ranges::find_if(rows, [&](const StoredCredential& row) {
+        return SameKey(row, form) && row.password_value == expected.value();
+      });
+      if (row == rows.end()) return false;
+      rows.erase(row);
+      return true;
+    }), std::move(completion));
+  }
+
  private:
   using OnceWrite = base::OnceClosure;
+
+  void Checked(base::OnceCallback<bool()> write, base::OnceCallback<void(bool)> completion) {
+    Runner().PostTask(FROM_HERE, base::OnceClosure([this, write = std::move(write),
+                                                    completion = std::move(completion)]() mutable {
+      if (before_write) std::exchange(before_write, nullptr)(*this);
+      const bool applied = drops_writes || std::move(write).Run();
+      std::move(completion).Run(applied);
+    }));
+  }
 
   void Write(OnceWrite write, base::OnceClosure completion) {
     Runner().PostTask(FROM_HERE, base::OnceClosure([this, write = std::move(write),
@@ -141,6 +208,17 @@ class FakeStore : public password_manager::PasswordStoreInterface {
     }));
   }
 };
+
+}
+
+namespace password_manager {
+PasswordStoreBuiltInBackend* PasswordStoreBuiltInBackend::FromStore(PasswordStoreInterface* store) {
+  auto* fake = static_cast<FakeStore*>(store);
+  return fake && fake->has_backend ? fake : nullptr;
+}
+}
+
+namespace {
 
 struct World {
   Profile profile;
@@ -339,14 +417,22 @@ void LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone() {
   assert(world.profile_store->adds == 0 && world.account_store->adds == 0);
 }
 
-void CallersWithoutAnExpectedPasswordReplaceEveryCopy() {
+void NewLoginThatIsAlreadyHereIsLeftAlone() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"profile"}});
   world.account_store->Seed({{"https://a.test/", u"me", u"account"}});
-  Ok(Replace(world, "https://a.test", "me", "again"));
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"again");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"again");
+  Failed(Replace(world, "https://a.test", "me", "again"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"profile");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"account");
   assert(world.profile_store->adds == 0 && world.account_store->adds == 0);
+  assert(world.profile_store->updates == 0 && world.account_store->updates == 0);
+}
+
+void NewLoginAlreadyHereWithTheSamePasswordWritesNothing() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"same"}});
+  Ok(Replace(world, "https://a.test", "me", "same"));
+  assert(world.profile_store->adds == 0 && world.profile_store->updates == 0);
 }
 
 void LoginDeletedBeforeTheReplaceIsNotAddedBack() {
@@ -403,6 +489,105 @@ void CopyInTheOtherStoreDoesNotStandInForTheOneWritten() {
   Failed(Replace(world, "https://a.test", "me", "remote", "old"), "The login changed while it was being saved");
   assert(world.profile_store->rows.empty() && world.profile_store->adds == 0);
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"remote");
+}
+
+void EditToTheSameFormDuringTheWriteIsKept() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
+  };
+  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
+  assert(world.profile_store->rows.size() == 1);
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
+}
+
+void LoginAddedHereDuringTheAddIsKept() {
+  World world;
+  world.profile_store->before_write = [](FakeStore& store) { store.Seed({{"https://a.test/", u"me", u"local"}}); };
+  Failed(Replace(world, "https://a.test", "me", "synced"), "The login changed while it was being saved");
+  assert(world.profile_store->rows.size() == 1);
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"local");
+}
+
+void NeverSaveEntryAddedDuringTheAddIsKept() {
+  World world;
+  world.profile_store->before_write = [](FakeStore& store) { store.Seed({{"https://a.test/", u"", u"", true}}); };
+  Failed(Replace(world, "https://a.test", "", "synced"), "The login changed while it was being saved");
+  assert(world.profile_store->rows.size() == 1);
+  assert(Find(*world.profile_store, "https://a.test/", u"")->blocked_by_user);
+}
+
+void MetadataEditedDuringTheWriteIsKept() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.rows.front().type = PasswordForm::Type::kManuallyAdded;
+  };
+  Ok(Replace(world, "https://a.test", "me", "new", "old"));
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"new");
+  assert(Find(*world.profile_store, "https://a.test/", u"me")->type == PasswordForm::Type::kManuallyAdded);
+}
+
+void AccountEditDuringTheWriteStopsBeforeTheProfileStore() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->before_write = [](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
+  };
+  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"edited");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"old");
+  assert(world.profile_store->updates == 0);
+}
+
+void ProfileRefusalUndoesTheAccountWrite() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  const base::Time before = base::Time::Now();
+  world.account_store->rows.front().date_password_modified = before;
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
+  };
+  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"old");
+  const StoredCredential* account = Find(*world.account_store, "https://a.test/", u"me");
+  assert(account->date_password_modified == before && !account->password_issues.empty());
+}
+
+void UndoLeavesAnEditMadeAfterTheWriteAlone() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  FakeStore* account = world.account_store.get();
+  world.profile_store->before_write = [account](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
+    account->rows.front().password_value = PasswordString(std::u16string(u"also edited"));
+  };
+  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"also edited");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
+}
+
+void LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd() {
+  World world;
+  FakeStore* account = world.account_store.get();
+  world.profile_store->before_write = [account](FakeStore&) { account->Seed({{"https://a.test/", u"me", u"local"}}); };
+  Failed(Replace(world, "https://a.test", "me", "synced"), "The login changed while it was being saved");
+  assert(!Find(*world.profile_store, "https://a.test/", u"me"));
+  assert(world.profile_store->removes == 1);
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"local");
+}
+
+void StoreWithoutItsBackendFails() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.profile_store->has_backend = false;
+  Failed(Replace(world, "https://a.test", "me", "new", "old"), "no password store");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"old");
 }
 
 void ConcurrentChangeIsKept() {
@@ -484,31 +669,47 @@ void BadRequestsAreRefused() {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
   assert(ac_passwords_replace_sensitive.max_bytes >= 2 * (4096 + 65536) + 2 * 2048 + 2 * 1024 + 256);
-  GroupedRealmsKeepTheirOwnPasswords();
-  EveryFormOfTheLoginChanges();
-  MissingLoginIsAddedToTheProfileStore();
-  NonAsciiLoginsKeepTheirText();
-  NonCanonicalOriginsAreRefused();
-  SamePasswordWritesNothing();
-  BlockedAndFederatedEntriesAreLeftAlone();
-  BlockedEntryWithAnotherKeyDoesNotStopTheAdd();
-  AccountOnlyLoginChangesWhereItLives();
-  SameLoginInBothStoresChangesInBoth();
-  DivergentPasswordsKeepTheOneThatWasNotSynced();
-  LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone();
-  CallersWithoutAnExpectedPasswordReplaceEveryCopy();
-  LoginDeletedBeforeTheReplaceIsNotAddedBack();
-  ProfileLoginLeavesTheAccountStoreAlone();
-  AccountStoreThatDropsTheChangeFails();
-  MissingAccountStoreUsesTheProfileStore();
-  LoginDeletedDuringTheWriteStaysDeleted();
-  CopyInTheOtherStoreDoesNotStandInForTheOneWritten();
-  ConcurrentChangeIsKept();
-  StoreThatNeverTakesTheChangeFails();
-  UnreadableAndSilentStoresFail();
-  ProfileTeardownAnswersOnce();
-  BadRequestsAreRefused();
+  const std::pair<const char*, void (*)()> scenarios[] = {
+      {"GroupedRealmsKeepTheirOwnPasswords", &GroupedRealmsKeepTheirOwnPasswords},
+      {"EveryFormOfTheLoginChanges", &EveryFormOfTheLoginChanges},
+      {"MissingLoginIsAddedToTheProfileStore", &MissingLoginIsAddedToTheProfileStore},
+      {"NonAsciiLoginsKeepTheirText", &NonAsciiLoginsKeepTheirText},
+      {"NonCanonicalOriginsAreRefused", &NonCanonicalOriginsAreRefused},
+      {"SamePasswordWritesNothing", &SamePasswordWritesNothing},
+      {"BlockedAndFederatedEntriesAreLeftAlone", &BlockedAndFederatedEntriesAreLeftAlone},
+      {"BlockedEntryWithAnotherKeyDoesNotStopTheAdd", &BlockedEntryWithAnotherKeyDoesNotStopTheAdd},
+      {"AccountOnlyLoginChangesWhereItLives", &AccountOnlyLoginChangesWhereItLives},
+      {"SameLoginInBothStoresChangesInBoth", &SameLoginInBothStoresChangesInBoth},
+      {"DivergentPasswordsKeepTheOneThatWasNotSynced", &DivergentPasswordsKeepTheOneThatWasNotSynced},
+      {"LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone", &LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone},
+      {"NewLoginThatIsAlreadyHereIsLeftAlone", &NewLoginThatIsAlreadyHereIsLeftAlone},
+      {"NewLoginAlreadyHereWithTheSamePasswordWritesNothing", &NewLoginAlreadyHereWithTheSamePasswordWritesNothing},
+      {"LoginDeletedBeforeTheReplaceIsNotAddedBack", &LoginDeletedBeforeTheReplaceIsNotAddedBack},
+      {"ProfileLoginLeavesTheAccountStoreAlone", &ProfileLoginLeavesTheAccountStoreAlone},
+      {"AccountStoreThatDropsTheChangeFails", &AccountStoreThatDropsTheChangeFails},
+      {"MissingAccountStoreUsesTheProfileStore", &MissingAccountStoreUsesTheProfileStore},
+      {"LoginDeletedDuringTheWriteStaysDeleted", &LoginDeletedDuringTheWriteStaysDeleted},
+      {"CopyInTheOtherStoreDoesNotStandInForTheOneWritten", &CopyInTheOtherStoreDoesNotStandInForTheOneWritten},
+      {"EditToTheSameFormDuringTheWriteIsKept", &EditToTheSameFormDuringTheWriteIsKept},
+      {"LoginAddedHereDuringTheAddIsKept", &LoginAddedHereDuringTheAddIsKept},
+      {"NeverSaveEntryAddedDuringTheAddIsKept", &NeverSaveEntryAddedDuringTheAddIsKept},
+      {"MetadataEditedDuringTheWriteIsKept", &MetadataEditedDuringTheWriteIsKept},
+      {"AccountEditDuringTheWriteStopsBeforeTheProfileStore", &AccountEditDuringTheWriteStopsBeforeTheProfileStore},
+      {"ProfileRefusalUndoesTheAccountWrite", &ProfileRefusalUndoesTheAccountWrite},
+      {"UndoLeavesAnEditMadeAfterTheWriteAlone", &UndoLeavesAnEditMadeAfterTheWriteAlone},
+      {"LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd", &LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd},
+      {"StoreWithoutItsBackendFails", &StoreWithoutItsBackendFails},
+      {"ConcurrentChangeIsKept", &ConcurrentChangeIsKept},
+      {"StoreThatNeverTakesTheChangeFails", &StoreThatNeverTakesTheChangeFails},
+      {"UnreadableAndSilentStoresFail", &UnreadableAndSilentStoresFail},
+      {"ProfileTeardownAnswersOnce", &ProfileTeardownAnswersOnce},
+      {"BadRequestsAreRefused", &BadRequestsAreRefused},
+  };
+  for (const auto& [name, scenario] : scenarios) {
+    if (argc > 1 && std::strcmp(argv[1], name) != 0) continue;
+    scenario();
+  }
   std::puts("passwords replace scenarios passed");
 }

@@ -119,6 +119,7 @@ chromium chromium-extension-renderer-relaunch.patch mac
 chromium chromium-extension-tab-move-closing-window.patch
 chromium chromium-webstore-icon-optional.patch
 chromium chromium-enterprise-context-info.patch
+chromium chromium-password-store-conditional-writes.patch
 chromium chromium-ardia-layer.patch mac
 chromium chromium-session-ending-hook.patch mac
 chromium chromium-ardia-linux-layer.patch linux

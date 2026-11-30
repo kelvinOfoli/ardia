@@ -225,8 +225,8 @@ void SyncedLogins() {
                               Hex(kPassword) + R"(","expectedHex":")" + Hex(old_password) + "\"}";
   ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, old_password), "ac_passwords_replace", replace,
                Reply::kOk, {Store::kPasswords});
-  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, std::nullopt), "ac_passwords_add", hex, Reply::kOk,
-               {Store::kPasswords});
+  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, std::nullopt), "ac_passwords_replace", hex,
+               Reply::kOk, {Store::kPasswords});
   const std::string long_saved(kMaxSavedSecretBytes, 'p');
   const std::string long_replace = std::string(R"({"origin":"https://example.com","username":"me","passwordHex":")") +
                                    Hex(kPassword) + R"(","expectedHex":")" + Hex(long_saved) + "\"}";

@@ -189,18 +189,13 @@ impl PasswordsAdapter {
             },
             None => None,
         };
-        let service = if expected.is_some() {
-            "ac_passwords_replace"
-        } else {
-            "ac_passwords_add"
-        };
         let mut args =
             json!({ "origin": origin, "username": username, "password": password.as_str() });
         if let Some(expected) = &expected {
             args["expected"] = Value::String(expected.as_str().to_owned());
         }
         let saved: Option<Zeroizing<String>> =
-            data_engine::call_secret(&self.cx, &self.profile, service, args);
+            data_engine::call_secret(&self.cx, &self.profile, "ac_passwords_replace", args);
         if expected.is_some() {
             replaced(saved.is_some());
             if saved.is_none() {
@@ -351,16 +346,17 @@ mod tests {
                 let list: Vec<Value> = logins.lock().iter().map(|(o, u, p)| json!({ "realm": format!("{o}/"), "username": u, "password": p, "created": 1000.0 })).collect();
                 Some(json!({ "logins": list }))
             }
-            "ac_passwords_add" => {
-                let entry = (args["origin"].as_str()?.to_owned(), args["username"].as_str()?.to_owned(), args["password"].as_str()?.to_owned());
-                logins.lock().retain(|(o, u, _)| (o, u) != (&entry.0, &entry.1));
-                logins.lock().push(entry);
-                Some(json!({ "ok": true }))
-            }
             "ac_passwords_replace" => {
                 let entry = (args["origin"].as_str()?.to_owned(), args["username"].as_str()?.to_owned(), args["password"].as_str()?.to_owned());
-                let expected = args["expected"].as_str()?;
                 let mut logins = logins.lock();
+                let Some(expected) = args["expected"].as_str() else {
+                    let here = logins.iter().find(|(o, u, _)| (o, u) == (&entry.0, &entry.1));
+                    if let Some((_, _, p)) = here {
+                        return (p == &entry.2).then(|| json!({ "ok": true }));
+                    }
+                    logins.push(entry);
+                    return Some(json!({ "ok": true }));
+                };
                 let login = logins.iter_mut().find(|(o, u, p)| (o, u) == (&entry.0, &entry.1) && p == expected)?;
                 *login = entry;
                 Some(json!({ "ok": true }))
@@ -536,7 +532,7 @@ mod tests {
         lb.lock()[0].2 = "new".into();
         cycle(&b, &mut sb, "BBBB");
 
-        *ea.failing.lock() = vec!["ac_passwords_add".into(), "ac_passwords_replace".into()];
+        *ea.failing.lock() = vec!["ac_passwords_replace".into()];
         cycle(&a, &mut sa, "AAAA");
         assert_eq!(
             *la.lock(),
@@ -608,7 +604,7 @@ mod tests {
         };
         cycle(&a, &mut sa, "AAAA");
         take();
-        *eb.failing.lock() = vec!["ac_passwords_add".into()];
+        *eb.failing.lock() = vec!["ac_passwords_replace".into()];
         cycle(&b, &mut sb, "BBBB");
         assert!(lb.lock().is_empty());
         let counts = take();
@@ -622,6 +618,10 @@ mod tests {
         assert_eq!(field(&counts, "sync_password_adds"), 1);
         assert_eq!(field(&counts, "sync_password_add_failures"), 0);
         assert_eq!(field(&counts, "sync_password_replaces"), 0);
+        assert!(
+            !eb.names().iter().any(|n| n == "ac_passwords_add"),
+            "a synced login is added only while it is absent, through ac_passwords_replace"
+        );
         drop(started);
     }
 
