@@ -217,7 +217,7 @@ pub fn menu_marks(
         .and_then(|w| w.chrome.peek.as_ref())
         .and_then(|card| state.tab(card.tab_id.as_str()))
         .cloned();
-    let page = peek.clone().or_else(|| tab.clone());
+    let page = tab.clone();
     let settings = &state.settings;
 
     let split = tab.as_ref().and_then(|t| state.split_of(t.id.as_str()));

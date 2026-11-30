@@ -406,6 +406,10 @@ impl AppCoordinator {
                     self.dismiss_command_bar_to_close(window);
                     return ran;
                 }
+                if untargeted && state.shown_peek(window.as_str()).is_some() {
+                    ardia_telemetry::counts::count("close_tab_closed_peek");
+                    return act(Action::ClosePeek { window });
+                }
                 let tab = need_tab()?;
                 let leaves_empty = crate::close_warnings::leaves_empty_window(&state, &tab);
                 if leaves_empty {
@@ -1011,7 +1015,7 @@ pub mod native {
                     id: id.to_string(),
                     title: title.clone(),
                     url: None,
-                    children: Some(if depth < 6 {
+                    children: Some(if depth < ardia_state::bookmarks::MAX_BOOKMARK_DEPTH {
                         menu_bookmark_rows(tree, id.as_str(), depth + 1)
                     } else {
                         Vec::new()

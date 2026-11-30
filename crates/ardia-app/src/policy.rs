@@ -218,14 +218,6 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         let window = self.command_window(&state);
         let tab = window.as_ref().and_then(|w| state.active_tab(w.as_str()));
-        let settings_in_front = state
-            .focus_order
-            .first()
-            .and_then(|id| state.window(id.as_str()))
-            .is_some_and(|w| w.kind == WindowKind::Settings);
-        if command == "findInPage" && settings_in_front {
-            return true;
-        }
         if self.menu_marks(&state).is_disabled(command, arg) {
             return false;
         }

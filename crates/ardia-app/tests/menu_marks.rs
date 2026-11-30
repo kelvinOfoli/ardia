@@ -221,6 +221,44 @@ fn titles_follow_the_active_tab() {
     }
 }
 
+#[test]
+fn with_a_peek_open_close_tab_closes_the_peek_and_page_marks_follow_the_tab_under_it() {
+    let h = Harness::new();
+    let under = h.open("https://under.example/");
+    h.app
+        .dispatch_action(Action::AddBookmark {
+            profile: ProfileId::new("default"),
+            parent: None,
+            title: "Under".into(),
+            url: "https://under.example/".into(),
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::OpenPeek {
+            window: h.window(),
+            url: "https://peeked.example/".into(),
+            source: None,
+        })
+        .unwrap();
+    h.pump();
+    assert!(h.state().shown_peek(h.window().as_str()).is_some());
+    let marks = h.app.menu_marks(&h.state());
+    assert_eq!(marks.title("closeTab", None), Some("Close Peek"));
+    if h.state().bookmarks_of(&ProfileId::new("default")).is_some() {
+        assert_eq!(
+            marks.title("bookmarkPage", None),
+            Some("Edit Bookmark…"),
+            "Bookmark This Page acts on the tab under the Peek, so its title does too"
+        );
+    }
+
+    h.app.run_command("closeTab", None).unwrap();
+    h.pump();
+    let state = h.state();
+    assert!(state.shown_peek(h.window().as_str()).is_none(), "the Peek closes");
+    assert!(state.tab(under.as_str()).is_some(), "the tab under it stays");
+}
+
 #[cfg(target_os = "macos")]
 mod bar {
     use super::*;
@@ -376,6 +414,52 @@ mod bar {
         );
         let tabs = hidden.menus.iter().find(|m| m.title == "Tabs").unwrap();
         assert!(find(&tabs.items, "bookmarkPage", None).is_none());
+    }
+
+    #[test]
+    fn deep_bookmark_folders_keep_their_bookmarks_in_the_menu() {
+        let h = Harness::new();
+        let profile = ProfileId::new("default");
+        let Some(bar) = h.state().bookmarks_of(&profile).map(|t| t.bar()) else {
+            return;
+        };
+        let mut parent = bar;
+        for level in 0..9 {
+            parent = h
+                .app
+                .dispatch_action(Action::AddBookmarkFolder {
+                    profile: profile.clone(),
+                    parent: Some(parent),
+                    title: format!("Level {level}"),
+                    index: None,
+                })
+                .unwrap()
+                .bookmark
+                .unwrap();
+        }
+        h.app
+            .dispatch_action(Action::AddBookmark {
+                profile: profile.clone(),
+                parent: Some(parent),
+                title: "Deep".into(),
+                url: "https://deep.example/".into(),
+            })
+            .unwrap();
+        h.pump();
+        let context = native::menu_context(&h.state(), &[]);
+        let mut rows = &context.bookmarks.bar;
+        for level in 0..9 {
+            let folder = rows
+                .iter()
+                .find(|row| row.title == format!("Level {level}"))
+                .unwrap_or_else(|| panic!("folder {level} is listed"));
+            rows = folder.children.as_ref().expect("a folder lists its children");
+        }
+        assert!(
+            rows.iter()
+                .any(|row| row.url.as_deref() == Some("https://deep.example/")),
+            "a bookmark nine folders down is in the menu: {rows:?}"
+        );
     }
 
     #[test]
