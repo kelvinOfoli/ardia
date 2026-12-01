@@ -246,14 +246,14 @@ mod fake {
             "libardia_app_host.so"
         };
         let exe = std::env::current_exe().expect("the harness knows where it is");
-        let deps = exe.parent().expect("the harness sits in a folder");
-        [deps.join(name), deps.join("..").join(name)]
-            .into_iter()
-            .find(|path| path.exists())
+        exe.ancestors()
+            .skip(1)
+            .flat_map(|dir| [dir.join(name), dir.join("deps").join(name)])
+            .find(|path| path.is_file())
             .unwrap_or_else(|| {
                 panic!(
-                    "the app library {name} wasn't built next to {}",
-                    deps.display()
+                    "the app library {name} wasn't built in any folder above {}",
+                    exe.display()
                 )
             })
     }
