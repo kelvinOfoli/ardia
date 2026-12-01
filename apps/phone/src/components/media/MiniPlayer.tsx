@@ -9,11 +9,13 @@ import { MINI_PLAYER_WORDS } from "../../state/media/copy";
 import { controlsThatFit, MINI_PLAYER_TARGET, miniPlayerLines, skipControls, type PlayingMedia, type SkipControl } from "../../state/media/nowPlaying";
 import { closeMiniPlayer, floatMedia, noteMiniPlayerBeside, noteMiniPlayerShown, openMiniPlayerTab, setMiniPlayerRoom, skipMedia, toggleMediaPlayback, useMiniPlayer, useMiniPlayerBeside } from "../../state/media/store";
 import { usePageBarDark, usePageBarShown } from "../../state/toasts/hooks";
-import { concentricArtCorners, MINI_PLAYER_GLYPH, miniPlayerDark, miniPlayerGlyph, miniPlayerInk } from "./miniPlayerLook";
+import { concentricArtCorners, MINI_PLAYER_GLYPH, materialMiniPlayerGlyph, miniPlayerDark, miniPlayerGlyph, miniPlayerInk } from "./miniPlayerLook";
 import { MINI_PLAYER_BESIDE } from "./miniPlayerTokens";
 import { useTabs } from "../../state/tabs/store";
 import { chromeLayout, ChromeSurface, Favicon, floatingBarLayout, font, PressInPlace, useDesign, useTheme } from "../ui";
 import { NativeGlyph } from "../ui/Symbol";
+import { MaterialArtwork } from "../ui/MaterialSymbol";
+import { systemGlyphsAvailable } from "../ui/SystemGlyph";
 import { GlassSource, PAGE_FROST, START_FROST, SURFACES_FROST } from "../ui/LookViews";
 import { useBrowse } from "../../state/browse/store";
 import { labTrace } from "../../platform/lab";
@@ -188,10 +190,15 @@ function SkipButton({ media, control, color }: { media: PlayingMedia; control: S
 
 function ControlButton({ testID, label, glyph, color, glyphSize, compact = false, onPress }: { testID: string; label: string; glyph: string; color: string; glyphSize?: number; compact?: boolean; onPress: () => void }) {
   const look = miniPlayerGlyph(glyph);
+  const material = systemGlyphsAvailable() ? null : materialMiniPlayerGlyph(glyph);
   return (
     <PressInPlace label={label} onPress={onPress} onPressIn={haptics.barPress} style={compact ? styles.besideButton : styles.button}>
       <View testID={testID} style={styles.glyph}>
-        <NativeGlyph systemName={glyph} pointSize={glyphSize ?? look.pointSize} weight={glyphSize ? MINI_PLAYER_GLYPH.weight : look.weight} color={color} style={styles.glyph} />
+        {material ? (
+          <MaterialArtwork symbol={material} size={Math.round(((glyphSize ?? MINI_PLAYER_GLYPH.size) * 4) / 3)} color={color} />
+        ) : (
+          <NativeGlyph systemName={glyph} pointSize={glyphSize ?? look.pointSize} weight={glyphSize ? MINI_PLAYER_GLYPH.weight : look.weight} color={color} style={styles.glyph} />
+        )}
       </View>
     </PressInPlace>
   );

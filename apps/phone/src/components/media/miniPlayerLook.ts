@@ -24,6 +24,14 @@ export const miniPlayerGlyphStroke = (glyph: string) => {
   return (pointSize / 18) * SYMBOL_STROKE_AT_18[weight];
 };
 
+const MATERIAL_GLYPHS: Readonly<Record<string, string>> = { "play.fill": "mediaPlay", "pause.fill": "mediaPause", "backward.fill": "mediaPrevious", "forward.fill": "mediaNext", xmark: "xmark" };
+
+export const materialMiniPlayerGlyph = (glyph: string): string | null => {
+  const skip = /^go(forward|backward)\.(10|15|30)$/.exec(glyph);
+  if (skip) return `${skip[1] === "forward" ? "mediaForward" : "mediaBack"}${skip[2]}`;
+  return MATERIAL_GLYPHS[glyph] ?? null;
+};
+
 export const concentricArtCorners = (outerRadius: number, inset: number, inner: number) => ({ borderTopLeftRadius: Math.max(outerRadius - inset, inner), borderBottomLeftRadius: Math.max(outerRadius - inset, inner), borderTopRightRadius: inner, borderBottomRightRadius: inner });
 
 export const miniPlayerDark = (isPrivate: boolean, barDark: boolean | null, themeDark: boolean) => isPrivate || (barDark ?? themeDark);

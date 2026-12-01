@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inkContrastOnPlate, READABLE_TEXT } from "../../lib/readableInk.ts";
-import { concentricArtCorners, isOutlinedMiniPlayerGlyph, MINI_PLAYER_GLYPH, miniPlayerDark, miniPlayerGlyph, miniPlayerGlyphStroke, miniPlayerInk } from "./miniPlayerLook.ts";
+import { readFileSync } from "node:fs";
+import { concentricArtCorners, isOutlinedMiniPlayerGlyph, materialMiniPlayerGlyph, MINI_PLAYER_GLYPH, miniPlayerDark, miniPlayerGlyph, miniPlayerGlyphStroke, miniPlayerInk } from "./miniPlayerLook.ts";
 
 const OUTLINED = ["gobackward.15", "goforward.15", "goforward.30", "pip.enter", "pip.exit", "xmark"];
 
@@ -40,4 +41,15 @@ test("the mini player's title, channel and close read at 4.5:1 over every shade 
       assert.ok(inkContrastOnPlate(color, dark) >= READABLE_TEXT, `${dark ? "dark" : "light"} ${role} ${color} reads ${inkContrastOnPlate(color, dark).toFixed(2)}:1`);
     }
   }
+});
+
+test("every button the mini player draws on Android has pinned Material artwork", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../../assets/material-symbols.json", import.meta.url), "utf8"));
+  const glyphs = ["play.fill", "pause.fill", "backward.fill", "forward.fill", "xmark", ...[10, 15, 30].flatMap((seconds) => [`gobackward.${seconds}`, `goforward.${seconds}`])];
+  for (const glyph of glyphs) {
+    const symbol = materialMiniPlayerGlyph(glyph);
+    assert.ok(symbol && manifest.icons[manifest.javascript[symbol]]?.paths.length, glyph);
+  }
+  assert.notEqual(materialMiniPlayerGlyph("gobackward.15"), materialMiniPlayerGlyph("goforward.15"));
+  assert.equal(materialMiniPlayerGlyph("pip.enter"), null);
 });
