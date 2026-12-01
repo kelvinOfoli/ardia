@@ -231,6 +231,55 @@ fn reopening_a_closed_tab_puts_it_back_where_it_was() {
 }
 
 #[test]
+fn reopening_a_tab_closed_from_a_group_puts_it_back_in_its_place_in_the_group() {
+    for closed in 0..3 {
+        let mut w = World::new();
+        let win = w.open();
+        w.open_tab(&win, "x.com");
+        let members = [
+            w.open_tab(&win, "a.com"),
+            w.open_tab(&win, "b.com"),
+            w.open_tab(&win, "c.com"),
+        ];
+        w.open_tab(&win, "y.com");
+        w.act(Action::CreateGroup {
+            tabs: members.to_vec(),
+            name: "G".into(),
+        });
+        let group = w.state.groups.keys().next().cloned().expect("a group");
+        let before = w.order(&win);
+        w.close(&[&members[closed]]);
+        assert_eq!(w.state.groups[&group].tab_ids.len(), 2);
+        w.act(Action::ReopenClosed {
+            window: Some(win.clone()),
+        });
+        let back = w.active(&win);
+        let swap = |ids: &[TabId]| {
+            ids.iter()
+                .map(|id| {
+                    if *id == members[closed] {
+                        back.clone()
+                    } else {
+                        id.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            w.state.groups[&group].tab_ids,
+            swap(&members),
+            "group order after reopening member {closed}"
+        );
+        assert_eq!(
+            w.order(&win),
+            swap(&before),
+            "window order after reopening member {closed}"
+        );
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
 fn closing_a_window_saves_it_and_parks_its_pins_for_the_next_one() {
     let mut w = World::new();
     let win = w.open();

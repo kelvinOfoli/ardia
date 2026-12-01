@@ -292,6 +292,36 @@ test("a reopened tab goes back to its group wherever it is now, in one chain onl
   assert.equal(S().groups[outer].tabIds.length, 2);
 });
 
+test("a reopened tab takes its old place inside its group, not the end of it", () => {
+  for (const [closed, expected] of [["b", ["a", "b", "c"]], ["a", ["a", "b", "c"]], ["c", ["a", "b", "c"]]]) {
+    reset();
+    const { w, ids } = windowWith("x", "a", "b", "c", "y");
+    const group = S().groupTabs(ids.slice(1, 4), { pinned: false, name: "G" });
+    const gone = ids[["x", "a", "b", "c", "y"].indexOf(closed)];
+    S().closeTab(gone);
+    S().reopenClosedTab(w);
+    assert.deepEqual(order(w), ["x", ...expected, "y"], `window order after reopening ${closed}`);
+    assert.deepEqual(hosts(S().groups[group].tabIds), expected, `group order after reopening ${closed}`);
+    assert.deepEqual(rows(group), expected, `sidebar rows after reopening ${closed}`);
+  }
+});
+
+test("a reopened tab keeps its place inside a nested group and its parent", () => {
+  reset();
+  const { w, b, c, outer, inner } = nested();
+  S().closeTab(c);
+  S().reopenClosedTab(w);
+  assert.deepEqual(order(w), ["a", "b", "c", "d", "e"]);
+  assert.deepEqual(hosts(S().groups[inner].tabIds), ["b", "c"]);
+  assert.deepEqual(hosts(S().groups[outer].tabIds), ["a", "b", "c", "d"]);
+  assert.deepEqual(rows(outer), ["a", "[Inner]", "d"]);
+  S().closeTab(b);
+  S().reopenClosedTab(w);
+  assert.deepEqual(order(w), ["a", "b", "c", "d", "e"]);
+  assert.deepEqual(hosts(S().groups[inner].tabIds), ["b", "c"]);
+  assert.deepEqual(rows(inner), ["b", "c"]);
+});
+
 test("nesting repair keeps a tab in a single chain", () => {
   reset();
   const { ids } = windowWith("a", "b", "c");

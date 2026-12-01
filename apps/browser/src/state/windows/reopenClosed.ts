@@ -1,6 +1,6 @@
 import { withEntry } from "../browser/changes";
 import type { BrowserState } from "../browser/store";
-import { rejoinGroups } from "../groups/groups";
+import { rejoinGroups, withGroupsPlaced } from "../groups/groups";
 import { withShownTab } from "../groups/shownTabs";
 import { findLast, inPinnedContainer, isIncognitoProfile, makeTab, newId, pinKeyOf, resolveWindowId } from "../browser/model";
 import { restoreId } from "../tabs/adoptIds";
@@ -132,7 +132,10 @@ export function restoreTab(s: BrowserState, entry: ClosedTab, requested?: string
     adoptId: entry.tabId && entry.tab.url ? restoreId(entry.restoreFrom ?? entry.tabId) : undefined,
   });
   next = withTab;
-  if (entry.group) next = { ...next, groups: withShownTab(rejoinGroups(next.groups, [entry.group, ...(entry.parents ?? [])], [tabId], windowId, profileId), tabId) };
+  if (entry.group) {
+    const groups = withShownTab(rejoinGroups(next.groups, [entry.group, ...(entry.parents ?? [])], [tabId], windowId, profileId), tabId);
+    next = withGroupsPlaced(next, windowId, groups);
+  }
   return next;
 }
 

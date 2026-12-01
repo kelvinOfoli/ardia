@@ -452,6 +452,12 @@ impl Tx<'_> {
                     if let Some(g) = self.group_mut(&group) {
                         g.tab_ids.push(id.clone());
                     }
+                    if let Some(at) = index
+                        && let Some(w) = self.window_mut(&window)
+                    {
+                        w.tab_ids.retain(|t| *t != id);
+                        w.tab_ids.insert(at.min(w.tab_ids.len()), id.clone());
+                    }
                 }
                 None => {
                     let gid = if self.s.groups.contains_key(&info.id) {
