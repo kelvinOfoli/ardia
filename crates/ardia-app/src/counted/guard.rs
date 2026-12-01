@@ -238,6 +238,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("window_frames.rs restore_and_watch_aux block", "per-event"),
     ("window_frames.rs watch block", "per-event"),
     ("window_frames.rs watch block", "per-event"),
+    ("window_roles.rs answer_for_class block", "no-telemetry"),
     ("plugins/service.rs schedule_flush thread", "token-captured"),
     ("meadow.rs cover_later dispatch", "no-telemetry"),
 ];

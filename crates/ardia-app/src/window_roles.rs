@@ -54,7 +54,10 @@ pub fn subrole_of(window: NativeWindowHandle) -> Option<String> {
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::c_void;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicPtr, Ordering};
 
+    use block2::{Block, RcBlock};
     use objc2::ffi;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
@@ -65,7 +68,7 @@ mod mac {
     use super::WindowRole;
 
     static ROLE_KEY: u8 = 0;
-    static ORIGINAL_SUBROLES: Mutex<Vec<(usize, Imp)>> = Mutex::new(Vec::new());
+    static HOOKED: Mutex<Vec<(usize, Imp)>> = Mutex::new(Vec::new());
 
     type SubroleGetter = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject;
 
@@ -73,36 +76,12 @@ mod mac {
         std::ptr::addr_of!(ROLE_KEY).cast()
     }
 
-    fn original_for(mut class: *const AnyClass) -> Option<Imp> {
-        let originals = ORIGINAL_SUBROLES.lock();
-        while !class.is_null() {
-            if let Some((_, imp)) = originals.iter().find(|(c, _)| *c == class as usize) {
-                return Some(*imp);
-            }
-            class = unsafe { ffi::class_getSuperclass(class) };
-        }
-        None
-    }
-
-    unsafe extern "C-unwind" fn answered_subrole(this: *mut AnyObject, cmd: Sel) -> *mut AnyObject {
-        let marked = unsafe { ffi::objc_getAssociatedObject(this, key()) };
-        if !marked.is_null() {
-            return marked.cast_mut();
-        }
-        let Some(original) = original_for(unsafe { ffi::object_getClass(this) }) else {
-            return std::ptr::null_mut();
-        };
-        let getter: SubroleGetter = unsafe { std::mem::transmute(original) };
-        unsafe { getter(this, cmd) }
-    }
-
     fn answer_for_class(class: *const AnyClass) {
-        if class.is_null()
-            || ORIGINAL_SUBROLES
-                .lock()
-                .iter()
-                .any(|(c, _)| *c == class as usize)
-        {
+        if class.is_null() {
+            return;
+        }
+        let mut hooked = HOOKED.lock();
+        if hooked.iter().any(|(c, _)| *c == class as usize) {
             return;
         }
         let selector = sel!(accessibilitySubrole);
@@ -113,16 +92,38 @@ mod mac {
         let Some(inherited) = (unsafe { ffi::method_getImplementation(method) }) else {
             return;
         };
+        if hooked
+            .iter()
+            .any(|(_, imp)| std::ptr::fn_addr_eq(*imp, inherited))
+        {
+            return;
+        }
         let types = unsafe { ffi::method_getTypeEncoding(method) };
+        let original = Arc::new(AtomicPtr::new(inherited as *mut c_void));
+        let fallback = Arc::clone(&original);
+        let block = RcBlock::new(move |this: *mut AnyObject| -> *mut AnyObject {
+            let marked = unsafe { ffi::objc_getAssociatedObject(this, key()) };
+            if !marked.is_null() {
+                return marked.cast_mut();
+            }
+            let ptr = fallback.load(Ordering::Acquire);
+            if ptr.is_null() {
+                return std::ptr::null_mut();
+            }
+            let getter: SubroleGetter = unsafe { std::mem::transmute(ptr) };
+            unsafe { getter(this, selector) }
+        });
+        let raw_block: *const Block<dyn Fn(*mut AnyObject) -> *mut AnyObject> = &*block;
         let answered: Imp =
-            unsafe { std::mem::transmute::<SubroleGetter, Imp>(answered_subrole as SubroleGetter) };
+            unsafe { ffi::imp_implementationWithBlock(raw_block.cast_mut().cast()) };
         let added = unsafe { ffi::class_addMethod(class.cast_mut(), selector, answered, types) };
-        let original = if added.as_bool() {
-            inherited
-        } else {
-            unsafe { ffi::method_setImplementation(method, answered) }.unwrap_or(inherited)
-        };
-        ORIGINAL_SUBROLES.lock().push((class as usize, original));
+        if !added.as_bool()
+            && let Some(previous) = unsafe { ffi::method_setImplementation(method, answered) }
+            && !std::ptr::fn_addr_eq(previous, answered)
+        {
+            original.store(previous as *mut c_void, Ordering::Release);
+        }
+        hooked.push((class as usize, answered));
     }
 
     pub fn mark(window: *mut AnyObject, role: WindowRole) {

@@ -241,6 +241,43 @@ mod macos {
         builder.register()
     }
 
+    fn inheriting_class() -> &'static objc2::runtime::AnyClass {
+        objc2::runtime::ClassBuilder::new(c"ArdiaTestInheritingWindow", class!(NSWindow))
+            .expect("a fresh class name")
+            .register()
+    }
+
+    extern "C-unwind" fn delegating_super_subrole(
+        this: *mut AnyObject,
+        cmd: objc2::runtime::Sel,
+    ) -> *mut AnyObject {
+        unsafe {
+            let sup = objc2::ffi::objc_super {
+                receiver: this,
+                super_class: class!(NSWindow),
+            };
+            let send: unsafe extern "C-unwind" fn(
+                *const objc2::ffi::objc_super,
+                objc2::runtime::Sel,
+            ) -> *mut AnyObject = std::mem::transmute(objc2::ffi::objc_msgSendSuper as *const ());
+            send(&sup, cmd)
+        }
+    }
+
+    fn super_calling_class() -> &'static objc2::runtime::AnyClass {
+        let mut builder =
+            objc2::runtime::ClassBuilder::new(c"ArdiaTestSuperSubroleWindow", class!(NSWindow))
+                .expect("a fresh class name");
+        unsafe {
+            builder.add_method(
+                objc2::sel!(accessibilitySubrole),
+                delegating_super_subrole
+                    as extern "C-unwind" fn(*mut AnyObject, objc2::runtime::Sel) -> *mut AnyObject,
+            );
+        }
+        builder.register()
+    }
+
     fn window_of(class: &objc2::runtime::AnyClass) -> *mut AnyObject {
         unsafe {
             let alloc: *mut AnyObject = msg_send![class, alloc];
@@ -301,7 +338,40 @@ mod macos {
             "an unmarked window of that class keeps its own answer",
             subrole_of(handle(other)).as_deref() == Some(STANDARD_SUBROLE),
         );
-        for made in [main, settings, little, other] {
+        let inheriting = inheriting_class();
+        let inherited_marked = shown(window_of(inheriting));
+        let inherited_unmarked = shown(window_of(inheriting));
+        float_for_window_managers(handle(inherited_marked), WindowRole::Dialog);
+        run.check(
+            "a subclass hooked after NSWindow answers its marked subrole",
+            subrole_of(handle(inherited_marked)).as_deref() == Some("AXDialog"),
+        );
+        run.check(
+            "an unmarked subclass window after NSWindow is hooked keeps AXStandardWindow without recursing",
+            subrole_of(handle(inherited_unmarked)).as_deref() == Some(STANDARD_SUBROLE),
+        );
+        let super_calling = super_calling_class();
+        let super_marked = shown(window_of(super_calling));
+        let super_unmarked = shown(window_of(super_calling));
+        float_for_window_managers(handle(super_marked), WindowRole::Floating);
+        run.check(
+            "a super-calling subclass answers its marked subrole",
+            subrole_of(handle(super_marked)).as_deref() == Some("AXSystemFloatingWindow"),
+        );
+        run.check(
+            "an unmarked super-calling subclass calls through to NSWindow without recursing",
+            subrole_of(handle(super_unmarked)).as_deref() == Some(STANDARD_SUBROLE),
+        );
+        for made in [
+            main,
+            settings,
+            little,
+            other,
+            inherited_marked,
+            inherited_unmarked,
+            super_marked,
+            super_unmarked,
+        ] {
             close(made);
         }
         pump(Duration::from_millis(20));
