@@ -387,6 +387,22 @@ mod fake {
         connection.flush().expect("flush the close");
     }
 
+    #[cfg(target_os = "windows")]
+    unsafe fn load_like_the_engine(
+        path: &std::path::Path,
+    ) -> Result<libloading::Library, libloading::Error> {
+        use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
+        unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }.map(Into::into)
+    }
+
+    #[cfg(target_os = "linux")]
+    unsafe fn load_like_the_engine(
+        path: &std::path::Path,
+    ) -> Result<libloading::Library, libloading::Error> {
+        use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
+        unsafe { Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }.map(Into::into)
+    }
+
     fn pump_until(what: &str, seconds: u64, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         while !done() {
@@ -440,8 +456,8 @@ mod fake {
         }
         *UI_THREAD.lock().unwrap() = Some(std::thread::current().id());
         let path = library_path();
-        let library = unsafe { libloading::Library::new(&path) }
-            .unwrap_or_else(|e| panic!("{} didn't load: {e}", path.display()));
+        let library = unsafe { load_like_the_engine(&path) }
+            .unwrap_or_else(|e| panic!("{} didn't load: {e:?}", path.display()));
         let abi: ArdiaAppAbiVersionFn = *unsafe { library.get(b"ArdiaAppAbiVersion\0") }.unwrap();
         let start: ArdiaAppStartFn = *unsafe { library.get(b"ArdiaAppStart\0") }.unwrap();
         let stop: ArdiaAppStopFn = *unsafe { library.get(b"ArdiaAppStop\0") }.unwrap();

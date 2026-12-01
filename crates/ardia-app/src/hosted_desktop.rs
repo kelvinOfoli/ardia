@@ -141,11 +141,11 @@ pub fn stop() -> bool {
     let Some(mut hosted) = HOSTED.with_borrow_mut(Option::take) else {
         return true;
     };
-    hosted.coordinator.begin_shutdown();
     let drained = drain_profile_writers_within(&hosted.coordinator, QUIT_DRAIN);
     if !drained {
         log::warn!("the profile writers weren't drained before the engine stopped");
     }
+    hosted.coordinator.begin_shutdown();
     hosted.coordinator.detach_app_windows();
     if let Some(app) = hosted.app.take() {
         app.update(|cx| {
