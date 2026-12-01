@@ -347,6 +347,39 @@ test("visits stored with no title are counted but never start a report of their 
   }
 });
 
+test("a redirect chain titled in one change is not a missed change", async () => {
+  S().hydrate({});
+  stub.docs.clear();
+  stub.historyDbs.clear();
+  const stop = startHistory();
+  await reloadHistory();
+  const warned = captureWarnings();
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    stub.chromeVisit("", "https://www.redirect.example/", "", Date.now());
+    stub.chromeHistoryEvent({
+      kind: "modified",
+      profile: "",
+      rows: [
+        { url: "http://redirect.example/", title: "Redirected", visits: 1 },
+        { url: "https://www.redirect.example/", title: "Redirected", visits: 1 },
+      ],
+    });
+    await settle();
+    mock.timers.tick(GAP_REPORT_MS * 2);
+    assert.deepEqual(warned.lines(), []);
+    assert.deepEqual(view(), ["https://www.redirect.example/ Redirected 1"], "the page the list holds takes the title");
+    stub.chromeHistoryEvent({ kind: "modified", profile: "", rows: [{ url: "http://alone.example/", title: "Alone", visits: 1 }] });
+    await settle();
+    mock.timers.tick(GAP_REPORT_MS);
+    assert.deepEqual(warned.lines(), ["[history] changes the list missed for the default profile: visit-untitled=1 modified-unknown=1"], "a change with no row the list holds is still counted");
+  } finally {
+    mock.timers.reset();
+    warned.restore();
+    stop();
+  }
+});
+
 test("changes Chrome reports while a profile's old history is moving in are counted as moving", async () => {
   S().hydrate({});
   stub.docs.clear();

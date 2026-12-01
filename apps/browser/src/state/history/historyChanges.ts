@@ -91,10 +91,12 @@ function applyToTouched(changes: readonly ListChange[], touched: Map<string, Tou
         break;
       }
       case "modified": {
-        for (const row of new Map(change.rows.map((r) => [r.url, r])).values()) {
+        const rows = [...new Map(change.rows.map((r) => [r.url, r])).values()];
+        const chainHeld = rows.some((r) => touched.get(r.url)?.entry);
+        for (const row of rows) {
           const state = touched.get(row.url);
           const h = state?.entry;
-          if (!h && isWebPageUrl(row.url)) note?.("modified-unknown");
+          if (!h && !chainHeld && isWebPageUrl(row.url)) note?.("modified-unknown");
           if (!state || !h || ((row.title === h.title || !row.title) && row.visits === h.visits)) continue;
           state.entry = { ...h, title: row.title || h.title, visits: row.visits };
           dirty = true;

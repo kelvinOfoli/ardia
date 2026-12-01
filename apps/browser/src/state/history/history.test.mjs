@@ -154,10 +154,48 @@ test("a title change for a web page the list doesn't hold is counted as unknown,
   assert.deepEqual(seen, [], "a page the list holds");
   applyHistoryChange(list, modified({ url: "chrome://settings/", title: "Settings", visits: 1 }), note);
   assert.deepEqual(seen, [], "a page the list never shows");
-  const same = applyHistoryChange(list, modified({ url: "https://absent.test/a", title: "A", visits: 1 }, { url: "https://absent.test/b", title: "B", visits: 1 }, { url: list[0].url, title: "Again", visits: 1 }), note);
-  assert.deepEqual(seen, [["modified-unknown", undefined], ["modified-unknown", undefined]], "one per absent web page");
-  assert.equal(same[0].title, "Again", "the known row is still applied");
-  assert.equal(same.length, list.length, "and the absent ones add nothing");
+  const absent = applyHistoryChange(list, modified({ url: "https://absent.test/a", title: "A", visits: 1 }, { url: "https://absent.test/b", title: "B", visits: 1 }), note);
+  assert.deepEqual(seen, [["modified-unknown", undefined], ["modified-unknown", undefined]], "one per absent web page in a change that holds none");
+  assert.equal(absent.length, list.length, "and the absent ones add nothing");
+});
+
+test("a title change for pages the list doesn't hold, next to one it holds, is a redirect chain and not counted", () => {
+  const list = view(6);
+  const seen = [];
+  const note = (gap, count) => seen.push([gap, count]);
+  const chain = applyHistoryChange(
+    list,
+    {
+      kind: "modified",
+      profile: "",
+      rows: [
+        { url: "http://absent.test/hop", title: "Again", visits: 1 },
+        { url: list[0].url, title: "Again", visits: 1 },
+        { url: "https://absent.test/", title: "Again", visits: 1 },
+      ],
+    },
+    note,
+  );
+  assert.deepEqual(seen, []);
+  assert.equal(chain[0].title, "Again", "the known row is still applied");
+  assert.equal(chain.length, list.length, "and the absent ones add nothing");
+});
+
+test("a redirect chain is judged by the list as the batch's earlier changes left it", () => {
+  const list = view(4);
+  const seen = [];
+  const url = "https://later.test/";
+  applyHistoryChanges(
+    list,
+    [
+      { kind: "visit", profile: "", url, title: "", visits: 1, at: 2_000_000 },
+      { kind: "modified", profile: "", rows: [{ url: "http://later.test/", title: "Later", visits: 1 }, { url, title: "Later", visits: 1 }] },
+      { kind: "deleted", profile: "", all: false, urls: [url] },
+      { kind: "modified", profile: "", rows: [{ url: "http://later.test/", title: "Gone", visits: 1 }, { url, title: "Gone", visits: 1 }] },
+    ],
+    (gap) => seen.push(gap),
+  );
+  assert.deepEqual(seen, ["visit-untitled", "modified-unknown", "modified-unknown"]);
 });
 
 test("a visit stored with no title is counted, unless the page already has one", () => {
