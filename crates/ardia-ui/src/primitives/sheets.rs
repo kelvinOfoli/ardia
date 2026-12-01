@@ -36,10 +36,13 @@ struct DialogMotion {
     appear: Tween,
 }
 
+type SheetDismiss = Rc<std::cell::RefCell<Option<DismissHandler>>>;
+
 struct SheetScope {
     surface: FocusHandle,
     restore: Option<FocusHandle>,
-    _tab: gpui::Subscription,
+    dismiss: SheetDismiss,
+    _keys: gpui::Subscription,
 }
 
 pub fn sheet_tab_back(keystroke: &gpui::Keystroke) -> Option<bool> {
@@ -47,20 +50,36 @@ pub fn sheet_tab_back(keystroke: &gpui::Keystroke) -> Option<bool> {
     (keystroke.key == "tab" && !(m.platform || m.control || m.alt || m.function)).then_some(m.shift)
 }
 
-fn tab_within(scope: FocusHandle, own: gpui::AnyWindowHandle, cx: &mut App) -> gpui::Subscription {
+fn sheet_keys(
+    scope: FocusHandle,
+    own: gpui::AnyWindowHandle,
+    dismiss: SheetDismiss,
+    cx: &mut App,
+) -> gpui::Subscription {
     cx.intercept_keystrokes(move |event, window, cx| {
-        if window.window_handle() != own || !scope.contains_focused(window, cx) {
+        if window.window_handle() != own || !scope.is_rendered(window) {
             return;
         }
-        let Some(back) = sheet_tab_back(&event.keystroke) else {
+        let lost = window
+            .focused(cx)
+            .is_none_or(|focused| !focused.is_rendered(window));
+        if !lost && !scope.contains_focused(window, cx) {
             return;
-        };
-        cx.stop_propagation();
-        ardia_telemetry::counts::count("sheet_tab_moves");
-        if back {
-            window.focus_prev_in(&scope, cx);
-        } else {
-            window.focus_next_in(&scope, cx);
+        }
+        if let Some(back) = sheet_tab_back(&event.keystroke) {
+            cx.stop_propagation();
+            ardia_telemetry::counts::count("sheet_tab_moves");
+            if back {
+                window.focus_prev_in(&scope, cx);
+            } else {
+                window.focus_next_in(&scope, cx);
+            }
+        } else if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            let handler = dismiss.borrow().clone();
+            if let Some(handler) = handler {
+                cx.stop_propagation();
+                handler(window, cx);
+            }
         }
     })
 }
@@ -68,6 +87,7 @@ fn tab_within(scope: FocusHandle, own: gpui::AnyWindowHandle, cx: &mut App) -> g
 pub fn sheet_focus(
     id: &ElementId,
     owned: Option<&FocusHandle>,
+    dismiss: Option<DismissHandler>,
     window: &mut Window,
     cx: &mut App,
 ) -> FocusHandle {
@@ -93,13 +113,16 @@ pub fn sheet_focus(
             });
         })
         .detach();
+        let dismiss = SheetDismiss::default();
         SheetScope {
-            _tab: tab_within(surface.clone(), own, cx),
+            _keys: sheet_keys(surface.clone(), own, dismiss.clone(), cx),
             restore: window.focused(cx).filter(|focused| focused != &surface),
+            dismiss,
             surface,
         }
     });
     let surface = scope.read(cx).surface.clone();
+    *scope.read(cx).dismiss.borrow_mut() = dismiss;
     if opened {
         let take = surface.clone();
         window.defer(cx, move |window, cx| {
@@ -115,6 +138,7 @@ pub fn sheet_focus(
 pub struct SheetFocus {
     id: ElementId,
     surface: gpui::Stateful<gpui::Div>,
+    dismiss: Option<DismissHandler>,
 }
 
 impl SheetFocus {
@@ -122,13 +146,19 @@ impl SheetFocus {
         SheetFocus {
             id: id.into(),
             surface,
+            dismiss: None,
         }
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.dismiss = Some(Rc::new(handler));
+        self
     }
 }
 
 impl RenderOnce for SheetFocus {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = sheet_focus(&self.id, None, window, cx);
+        let focus = sheet_focus(&self.id, None, self.dismiss, window, cx);
         self.surface
             .track_focus(&focus)
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
@@ -232,7 +262,7 @@ impl RenderOnce for Dialog {
         if running {
             window.request_animation_frame();
         }
-        let focus = sheet_focus(&self.id, None, window, cx);
+        let focus = sheet_focus(&self.id, None, None, window, cx);
         let dismiss = self.on_dismiss.clone();
         let closes = dialog_backdrop_closes(animated, self.backdrop_closes);
         let key_dismiss = self.on_dismiss;

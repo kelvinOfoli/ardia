@@ -160,7 +160,12 @@ impl Render for InputBoxView {
             None,
             &p,
             content.into_any_element(),
-            true,
+            Some({
+                let view = cx.entity().downgrade();
+                std::rc::Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                    let _ = view.update(cx, |view, cx| view.settle(None, cx));
+                })
+            }),
             cx.listener(|view, _, _, cx| view.settle(None, cx)),
         )
     }

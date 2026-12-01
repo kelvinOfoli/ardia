@@ -799,6 +799,7 @@ pub fn render(
     let p = ctx.p;
     let ui = ctx.ui.read(cx);
     let dialog = ui.dialog.as_ref()?;
+    let escape_keeps = matches!(dialog, Dialog::Added { .. } | Dialog::AllTabs { .. });
     let fields = dialog.fields();
     let tree = tree?;
     let template = template(ctx);
@@ -980,7 +981,16 @@ pub fn render(
             .child(title),
     )
     .children(body);
-    let panel = crate::primitives::sheets::SheetFocus::new("bookmark-dialog", panel);
+    let escape = ctx.clone();
+    let panel = crate::primitives::sheets::SheetFocus::new("bookmark-dialog", panel).on_dismiss(
+        move |_, cx| {
+            if escape_keeps {
+                done(&escape, cx);
+            } else {
+                close(&escape, cx);
+            }
+        },
+    );
     let dismiss = ctx.clone();
     let dismiss_placed = placed;
     let backdrop = div()

@@ -543,6 +543,7 @@ impl RenderOnce for HistoryPage {
                     self.tab
                 ))),
                 Some(&focus),
+                None,
                 window,
                 cx,
             );

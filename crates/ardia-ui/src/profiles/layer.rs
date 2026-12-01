@@ -684,21 +684,29 @@ fn sheet_frame(
         .justify_center()
         .occlude()
         .on_click(cx.listener(|layer, _, _, cx| layer.close(cx)))
-        .child(crate::primitives::sheets::SheetFocus::new(
-            SharedString::from(format!("{id}-sheet")),
-            crate::primitives::sheets::panel_surface(
-                p,
-                radius::sheet(),
-                crate::primitives::tokens::shadow::DIALOG,
+        .child(
+            crate::primitives::sheets::SheetFocus::new(
+                SharedString::from(format!("{id}-sheet")),
+                crate::primitives::sheets::panel_surface(
+                    p,
+                    radius::sheet(),
+                    crate::primitives::tokens::shadow::DIALOG,
+                )
+                .id(SharedString::from(format!("{id}-sheet")))
+                .debug_selector(move || id.into())
+                .w(px(SHEET_WIDTH))
+                .max_h(gpui::relative(0.9))
+                .p(px(space::XXL))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .children(body),
             )
-            .id(SharedString::from(format!("{id}-sheet")))
-            .debug_selector(move || id.into())
-            .w(px(SHEET_WIDTH))
-            .max_h(gpui::relative(0.9))
-            .p(px(space::XXL))
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .children(body),
-        ))
+            .on_dismiss({
+                let layer = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = layer.update(cx, |layer, cx| layer.close(cx));
+                }
+            }),
+        )
         .into_any_element()
 }
 

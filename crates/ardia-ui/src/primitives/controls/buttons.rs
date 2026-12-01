@@ -1448,16 +1448,22 @@ impl RenderOnce for PushButton {
             .when(look.border, |this| {
                 this.child(border_layer(self.p.control_border, BORDER_WIDTH, corner))
             });
-        let on_click = self.on_click.filter(|_| enabled);
-        let pressable = on_click.is_some();
-        clicks(element, on_click, Some(self.label))
-            .track_focus(&focus)
-            .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
-                if presses_focused_button(&event.keystroke) {
-                    cx.stop_propagation();
-                    if pressable && !event.is_held {
+        let on_click = self
+            .on_click
+            .filter(|_| enabled)
+            .map(|press| -> ClickHandler {
+                Rc::new(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Keyboard(_)) {
                         ardia_telemetry::counts::count("sheet_button_key_presses");
                     }
+                    press(event, window, cx);
+                })
+            });
+        clicks(element, on_click, Some(self.label))
+            .track_focus(&focus)
+            .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+                if presses_focused_button(&event.keystroke) {
+                    cx.stop_propagation();
                 }
             })
             .aria_disabled(!enabled)
@@ -1489,9 +1495,7 @@ fn keyboard_focus(
 }
 
 pub fn presses_focused_button(keystroke: &gpui::Keystroke) -> bool {
-    let m = keystroke.modifiers;
-    matches!(keystroke.key.as_str(), "space" | "enter")
-        && !(m.platform || m.control || m.alt || m.function)
+    matches!(keystroke.key.as_str(), "space" | "enter") && !keystroke.modifiers.modified()
 }
 
 fn focus_ring(accent: Hsla, corner: f32, link: bool) -> Div {

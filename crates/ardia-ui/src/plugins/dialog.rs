@@ -7,6 +7,8 @@ use gpui::{
 use super::tokens::dialog;
 use crate::look::Palette;
 use crate::primitives::sheets::{SheetFocus, panel_surface};
+
+pub type SheetDismissHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 use crate::scale::px;
 
 #[allow(clippy::too_many_arguments)]
@@ -17,7 +19,7 @@ pub fn dialog_frame(
     max_height: Option<gpui::Length>,
     p: &Palette,
     content: AnyElement,
-    sheet_keys: bool,
+    sheet_dismiss: Option<SheetDismissHandler>,
     on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let surface = panel_surface(p, radius::sheet(), shadow::DIALOG)
@@ -32,8 +34,10 @@ pub fn dialog_frame(
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(content);
-    let surface = if sheet_keys {
-        SheetFocus::new(SharedString::new_static(id), surface).into_any_element()
+    let surface = if let Some(dismiss) = sheet_dismiss {
+        SheetFocus::new(SharedString::new_static(id), surface)
+            .on_dismiss(move |window, cx| dismiss(window, cx))
+            .into_any_element()
     } else {
         surface.into_any_element()
     };

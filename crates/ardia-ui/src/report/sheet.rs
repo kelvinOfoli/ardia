@@ -820,49 +820,53 @@ impl Render for ReportSheetView {
         };
         let max_height = sheet_max_height(crate::scale::points(window.viewport_size().height));
         let host = Arc::clone(&self.host);
-        deferred(crate::primitives::sheets::SheetFocus::new(
-            "report-scrim",
-            div()
-                .id("report-scrim")
-                .absolute()
-                .inset_0()
-                .bg(p.scrim)
-                .flex()
-                .items_center()
-                .justify_center()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                    host.report_command(ReportCommand::Close)
-                })
-                .child(
-                    crate::primitives::sheets::panel_surface(
-                        &p,
-                        crate::primitives::tokens::radius::sheet(),
-                        crate::primitives::tokens::shadow::DIALOG,
-                    )
-                    .id("report-sheet")
-                    .debug_selector(|| "report-sheet".into())
-                    .w(px(width))
-                    .max_h(px(max_height))
-                    .p(px(PAD))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let escape = Arc::clone(&self.host);
+        deferred(
+            crate::primitives::sheets::SheetFocus::new(
+                "report-scrim",
+                div()
+                    .id("report-scrim")
+                    .absolute()
+                    .inset_0()
+                    .bg(p.scrim)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        host.report_command(ReportCommand::Close)
+                    })
                     .child(
-                        div()
-                            .id("report-sheet-scroll")
-                            .max_h(px(max_height - PAD * 2.0))
-                            .overflow_y_scroll()
-                            .child(body),
-                    )
-                    .opacity_group()
-                    .with_animation(
-                        "report-appear",
-                        Animation::new(Duration::from_millis(APPEAR_MS)).with_easing(|t| {
-                            ardia_theme::motion::ease_out_cubic(f64::from(t)) as f32
-                        }),
-                        |d, t| d.opacity(t),
+                        crate::primitives::sheets::panel_surface(
+                            &p,
+                            crate::primitives::tokens::radius::sheet(),
+                            crate::primitives::tokens::shadow::DIALOG,
+                        )
+                        .id("report-sheet")
+                        .debug_selector(|| "report-sheet".into())
+                        .w(px(width))
+                        .max_h(px(max_height))
+                        .p(px(PAD))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .id("report-sheet-scroll")
+                                .max_h(px(max_height - PAD * 2.0))
+                                .overflow_y_scroll()
+                                .child(body),
+                        )
+                        .opacity_group()
+                        .with_animation(
+                            "report-appear",
+                            Animation::new(Duration::from_millis(APPEAR_MS)).with_easing(|t| {
+                                ardia_theme::motion::ease_out_cubic(f64::from(t)) as f32
+                            }),
+                            |d, t| d.opacity(t),
+                        ),
                     ),
-                ),
-        ))
+            )
+            .on_dismiss(move |_, _| escape.report_command(ReportCommand::Close)),
+        )
         .with_priority(3)
         .into_any_element()
     }

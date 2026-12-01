@@ -172,3 +172,48 @@ fn tab_then_space_cancels_a_profile_sheet(cx: &mut TestAppContext) {
         before
     );
 }
+
+#[gpui::test]
+fn escape_closes_a_profile_sheet_while_one_of_its_buttons_has_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let id = ProfileId::default_profile();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(Msg::People(PeopleMsg::Rename(id.clone())), window, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    let window: AnyWindowHandle = browser.handle.into();
+    browser.keys(cx, "tab");
+    assert!(ring(cx, window).is_some(), "Tab lands on Cancel");
+    browser.keys(cx, "escape");
+    let layer = browser.view(cx, |view| view.people.clone());
+    assert!(
+        !layer.read_with(cx, |layer, _| layer.is_open()),
+        "Escape closes the sheet even though the field no longer has the keyboard"
+    );
+}
+
+#[gpui::test]
+fn shift_space_on_a_focused_button_presses_nothing(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let id = ProfileId::default_profile();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(Msg::People(PeopleMsg::Rename(id.clone())), window, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    let window: AnyWindowHandle = browser.handle.into();
+    browser.keys(cx, "tab");
+    press(cx, window, "shift-space");
+    let layer = browser.view(cx, |view| view.people.clone());
+    assert!(
+        layer.read_with(cx, |layer, _| layer.is_open()),
+        "Shift-Space isn't a press"
+    );
+}
