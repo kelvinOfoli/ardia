@@ -904,7 +904,7 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
         coordinator.bridge.lock().import_cancel = None;
         return;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::import::user_home();
     let unlocked = coordinator.take_unlocked_key(&plan.source_id);
     let consent = crate::counted::token();
     let me = coordinator.weak();

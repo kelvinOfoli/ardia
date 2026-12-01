@@ -604,7 +604,7 @@ pub fn plan_for_request(
 }
 
 pub fn start(coordinator: &AppCoordinator, source: String, profile: ProfileId) {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::import::user_home();
     match plan_for_request(&source, profile, home.as_deref()) {
         Ok(plan) => crate::import_run::run_without_unlocking(coordinator, plan),
         Err(problem) => {
@@ -1042,7 +1042,7 @@ pub fn detect_browsers_with(
 
 pub fn refresh_browsers(coordinator: &AppCoordinator) {
     let me = coordinator.weak();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::import::user_home();
     let carried = crate::counted::carried();
     let spawned = std::thread::Builder::new()
         .name("ardia-import-browsers".into())

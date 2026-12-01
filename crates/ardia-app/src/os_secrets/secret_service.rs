@@ -382,19 +382,26 @@ mod tests {
 
     #[test]
     fn a_chromium_keyring_item_is_found_by_its_application() {
+        let application: &'static str = Box::leak(unique("ardia-test-app").into_boxed_str());
+        let product: &'static str = Box::leak(unique("Ardia Test").into_boxed_str());
+        let storage = chromium::SafeStorage {
+            application,
+            product,
+        };
+        assert_eq!(chromium::keyring_secret(storage), Ok(None));
         let password = unique("chromium-password");
         run(async {
             let service = connect().await?;
             let collection = service.default_collection().await.map_err(failure_of)?;
             collection
                 .create_item(
-                    "Helium Safe Storage",
+                    "Ardia Test Safe Storage",
                     &[
-                        ("application", "helium"),
+                        ("application", application),
                         ("xdg:schema", chromium::SCHEMA_V2),
                     ],
                     Secret::text(&password),
-                    true,
+                    false,
                     None,
                 )
                 .await
@@ -402,17 +409,17 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let storage = chromium::safe_storage("helium").unwrap();
         let found = chromium::keyring_secret(storage).unwrap().unwrap();
         assert_eq!(found.as_slice(), password.as_bytes());
         run(async {
             let service = connect().await?;
-            for item in matching(&service, &[("application", "helium")]).await? {
+            for item in matching(&service, &[("application", application)]).await? {
                 item.delete(None).await.map_err(failure_of)?;
             }
             Ok(())
         })
         .unwrap();
+        assert_eq!(chromium::keyring_secret(storage), Ok(None));
     }
 
     #[test]
