@@ -1,6 +1,6 @@
 # Ardia Discord Support Bot (`apps/bot`)
 
-Customer-facing Discord support bot for Ardia powered by Vercel AI SDK, `gpt-6-luna`, DeepWiki MCP (`ardia-browser/ardia`), and OpenTelemetry analytics.
+Customer-facing Discord support bot for Ardia powered by Vercel AI SDK, `gpt-6-luna`, current Ardia source and GitHub, and OpenTelemetry analytics.
 
 ## Inference modes
 
@@ -17,7 +17,7 @@ Customer-facing Discord support bot for Ardia powered by Vercel AI SDK, `gpt-6-l
 pnpm -C apps/bot dev
 ```
 
-Or test a question directly in the terminal (uses VibeProxy + DeepWiki MCP + OTel without Discord):
+Or test a question directly in the terminal (uses the model, source cache, and GitHub without Discord):
 
 ```bash
 pnpm -C apps/bot ask "is there any way to use the spell checking?"

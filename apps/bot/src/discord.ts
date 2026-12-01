@@ -142,7 +142,7 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
 
   client.once(Events.ClientReady, (readyClient) => {
     console.log(
-      `Ardia Discord bot ready as ${readyClient.user.tag} (mode=${config.inferenceMode}, model=${config.modelId}, repo=${config.deepwikiRepo})`,
+      `Ardia Discord bot ready as ${readyClient.user.tag} (mode=${config.inferenceMode}, model=${config.modelId})`,
     );
   });
 

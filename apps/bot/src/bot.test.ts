@@ -19,7 +19,6 @@ test("loadConfig defaults to vibeproxy in dev and codex in production", () => {
   assert.equal(dev.inferenceMode, "vibeproxy");
   assert.equal(dev.modelId, "gpt-6-luna");
   assert.equal(dev.vibeproxyBaseUrl, "http://localhost:8317/v1");
-  assert.equal(dev.deepwikiRepo, "ardia-browser/ardia");
 
   const prod = loadConfig({
     NODE_ENV: "production",

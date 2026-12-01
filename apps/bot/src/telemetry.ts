@@ -110,7 +110,7 @@ export function startTelemetry(config: BotConfig): void {
       description: "Total LLM tokens consumed by the bot",
     }),
     toolCalls: meter.createCounter("ardia.bot.tool_calls.total", {
-      description: "Total DeepWiki MCP tool invocations",
+      description: "Total bot lookup tool invocations",
     }),
   };
 }

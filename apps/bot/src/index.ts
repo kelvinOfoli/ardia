@@ -1,7 +1,6 @@
 import { createServer } from "node:http";
 import { SupportAssistant, SYSTEM_PROMPT } from "./assistant.js";
 import { loadConfig } from "./config.js";
-import { DeepWikiClient } from "./deepwiki.js";
 import { createDiscordBot } from "./discord.js";
 import { createBotModel } from "./model.js";
 import { RepositoryCache } from "./repository.js";
@@ -17,9 +16,8 @@ async function main(): Promise<void> {
   startTelemetry(config);
 
   const model = createBotModel(config, SYSTEM_PROMPT);
-  const deepwiki = new DeepWikiClient(config);
   const repository = new RepositoryCache();
-  const assistant = new SupportAssistant(config, model, deepwiki, repository);
+  const assistant = new SupportAssistant(config, model, repository);
   const client = createDiscordBot(config, assistant);
 
   const healthPort = Number.parseInt(process.env.PORT || "", 10);
@@ -46,7 +44,7 @@ async function main(): Promise<void> {
     console.log(`Shutting down (${signal})...`);
     healthServer?.close();
     client.destroy();
-    await Promise.allSettled([deepwiki.close(), repository.close()]);
+    await repository.close().catch(() => undefined);
     await shutdownTelemetry().catch(() => undefined);
     process.exit(0);
   };

@@ -13,8 +13,6 @@ export interface BotConfig {
   codexToken?: string;
   codexRefreshToken?: string;
   codexAccountId?: string;
-  deepwikiMcpUrl: string;
-  deepwikiRepo: string;
   otelServiceName: string;
   otelEndpoint?: string;
   otelTracesEndpoint?: string;
@@ -80,8 +78,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     codexToken: env.CODEX_TOKEN?.trim() || env.CODEX_ACCESS_TOKEN?.trim() || undefined,
     codexRefreshToken: env.CODEX_REFRESH_TOKEN?.trim() || undefined,
     codexAccountId: env.CODEX_ACCOUNT_ID?.trim() || undefined,
-    deepwikiMcpUrl: env.DEEPWIKI_MCP_URL?.trim() || "https://mcp.deepwiki.com/mcp",
-    deepwikiRepo: env.DEEPWIKI_REPO?.trim() || "ardia-browser/ardia",
     otelServiceName: env.OTEL_SERVICE_NAME?.trim() || "ardia-discord-bot",
     otelEndpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || undefined,
     otelTracesEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() || undefined,
