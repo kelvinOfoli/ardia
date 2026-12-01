@@ -1151,6 +1151,16 @@ pub mod socket {
         )
     }
 
+    fn post_under(
+        coordinator: &AppCoordinator,
+        ticket: crate::request_ticket::Ticket,
+        job: impl FnOnce(&AppCoordinator) + Send + 'static,
+    ) {
+        coordinator.post(move |coordinator| {
+            crate::request_ticket::under(Some(ticket), || job(coordinator));
+        });
+    }
+
     fn answer_parsed(
         connection: u64,
         request: u64,
@@ -1199,27 +1209,25 @@ pub mod socket {
             abandoned.clone(),
         );
         if let Some(entry) = answers_later {
-            coordinator.post(move |coordinator| {
+            post_under(&coordinator, ticket, move |coordinator| {
                 let done: crate::control_ops::table::Done = Box::new(move |answer| {
                     let _ = sender.send(answer);
                 });
-                crate::request_ticket::under(Some(ticket), || {
-                    let admitted = coordinator
-                        .control_admits(connection, &method)
-                        .and_then(|()| entry.checked(&params));
-                    match (admitted, &entry.run) {
-                        (Err(problem), _) => done(Err(problem)),
-                        (Ok(()), crate::control_ops::table::Run::Later(run)) => {
-                            run(coordinator, connection, params, done)
-                        }
-                        (Ok(()), crate::control_ops::table::Run::Now(run)) => {
-                            done(run(coordinator, connection, &params))
-                        }
+                let admitted = coordinator
+                    .control_admits(connection, &method)
+                    .and_then(|()| entry.checked(&params));
+                match (admitted, &entry.run) {
+                    (Err(problem), _) => done(Err(problem)),
+                    (Ok(()), crate::control_ops::table::Run::Later(run)) => {
+                        run(coordinator, connection, params, done)
                     }
-                });
+                    (Ok(()), crate::control_ops::table::Run::Now(run)) => {
+                        done(run(coordinator, connection, &params))
+                    }
+                }
             });
         } else if method == "windows" {
-            coordinator.post(move |coordinator| {
+            post_under(&coordinator, ticket, move |coordinator| {
                 if let Err(problem) = coordinator.control_admits(connection, &method) {
                     let _ = sender.send(Err(problem));
                     return;
@@ -1229,7 +1237,7 @@ pub mod socket {
                 });
             });
         } else if usage || method == "tabs.consoleDelta" {
-            coordinator.post(move |coordinator| {
+            post_under(&coordinator, ticket, move |coordinator| {
                 if let Err(problem) = coordinator.control_admits(connection, &method) {
                     let _ = sender.send(Err(problem));
                     return;
@@ -1245,7 +1253,7 @@ pub mod socket {
             });
         } else if method == crate::control_methods::DEVTOOLS_ENDPOINT {
             let consent = crate::counted::token();
-            coordinator.post(move |coordinator| {
+            post_under(&coordinator, ticket, move |coordinator| {
                 let done = move |answer: Result<Value, ControlError>| {
                     crate::engine_cli_counts::note_devtools_endpoint(consent.as_ref(), &answer);
                     let _ = sender.send(answer);
@@ -1258,7 +1266,7 @@ pub mod socket {
                 }
             });
         } else if crate::plugins::service::is_socket_method(&method) {
-            coordinator.post(move |coordinator| {
+            post_under(&coordinator, ticket, move |coordinator| {
                 if let Err(problem) = coordinator.control_admits(connection, &method) {
                     let _ = sender.send(Err(problem));
                     return;
@@ -1272,9 +1280,12 @@ pub mod socket {
                 };
                 let weak = coordinator.weak();
                 let asked = method.clone();
+                let ticket = crate::request_ticket::current();
                 let serving: crate::plugins::service::Serving = Box::new(move || {
-                    weak.upgrade()
-                        .is_some_and(|c| c.control_admits(connection, &asked).is_ok())
+                    crate::request_ticket::under(ticket.clone(), || {
+                        weak.upgrade()
+                            .is_some_and(|c| c.control_admits(connection, &asked).is_ok())
+                    })
                 });
                 plugins.socket_method(
                     &method,
@@ -1289,7 +1300,7 @@ pub mod socket {
             });
         } else {
             let serving = abandoned.clone();
-            coordinator.post(move |coordinator| {
+            post_under(&coordinator, ticket, move |coordinator| {
                 let answer = crate::control_events::serving(request, serving, || {
                     coordinator.answer_control_from(connection, &method, &params)
                 });
@@ -1603,6 +1614,23 @@ pub mod socket {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn every_socket_request_job_is_posted_under_its_request_ticket() {
+            let source = include_str!("ipc.rs");
+            let start = source.find("fn answer_parsed(").expect("answer_parsed");
+            let end = start
+                + source[start..]
+                    .find("fn socket_call_field(")
+                    .expect("socket_call_field");
+            let dispatch = &source[start..end];
+            let unticketed = ["coordinator", ".post("].concat();
+            assert!(
+                !dispatch.contains(&unticketed),
+                "a socket request job posted without its ticket can run after the socket gave up; use post_under"
+            );
+            assert!(dispatch.matches("post_under(").count() >= 6);
+        }
 
         #[test]
         fn persistent_sessions_have_no_idle_cutoff_and_timed_ones_wait_for_expiry() {

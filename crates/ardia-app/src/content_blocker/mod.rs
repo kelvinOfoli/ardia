@@ -558,6 +558,11 @@ impl AppCoordinator {
                     Err(error) => break Err(error),
                 };
                 let origin = scripts::origin_of(&extension);
+                if held.as_ref().is_some_and(|reservation| {
+                    coordinator.hidden_state(reservation.window).is_none()
+                }) {
+                    held = None;
+                }
                 if held.is_none() {
                     match coordinator.blocker_window(profile) {
                         Ok(reservation) => held = Some(reservation),

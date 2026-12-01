@@ -51,6 +51,7 @@ pub struct Hidden {
 pub enum Left {
     Closed,
     Moved,
+    Unconfirmed(EngineTabId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,10 +301,10 @@ impl HiddenWindows {
                 let asked = self.asked.remove(&(window, tab));
                 let closed = self.will_close.remove(&tab);
                 TabOut {
-                    left: if closed || asked {
+                    left: if closed {
                         Left::Closed
                     } else {
-                        Left::Moved
+                        Left::Unconfirmed(tab)
                     },
                     asked,
                     purpose,
@@ -386,6 +387,19 @@ fn add(field: &'static str, by: u64) {
     }
     let consent = ardia_telemetry::counts::consent_in_scope();
     ardia_telemetry::counts::add_for(consent.as_ref(), field, by);
+}
+
+fn confirmed(engine: &dyn ardia_engine::BrowserEngine, out: TabOut) -> TabOut {
+    let Left::Unconfirmed(tab) = out.left else {
+        return out;
+    };
+    let left = match engine.tab_info(tab) {
+        Err(problem) if problem.is_gone() => Left::Closed,
+        Ok(info) if info.closed => Left::Closed,
+        Ok(_) => Left::Moved,
+        Err(_) => Left::Unconfirmed(tab),
+    };
+    TabOut { left, ..out }
 }
 
 fn count_tab_out(out: TabOut) {
@@ -551,7 +565,9 @@ impl AppCoordinator {
             }
             if let Ok(tabs) = engine.tabs_for_profile(window, profile) {
                 let (outs, asks) = self.hidden(|book| book.listed(window, &tabs, Instant::now()));
-                outs.into_iter().for_each(count_tab_out);
+                outs.into_iter()
+                    .map(|out| confirmed(engine.as_ref(), out))
+                    .for_each(count_tab_out);
                 self.ask_engine(asks);
             }
         }
@@ -797,7 +813,11 @@ mod tests {
         let (mut book, now) = closing_with_tab();
         let (outs, asks) = book.listed(window(1), &[], now);
         assert_eq!(outs.len(), 1);
-        assert_eq!(outs[0].left, Left::Closed);
+        assert_eq!(
+            outs[0].left,
+            Left::Unconfirmed(tab(7)),
+            "an asked tab missing from a listing may have moved; only the engine can confirm"
+        );
         assert_eq!(asks, vec![Ask::CloseWindow(window(1))]);
         assert_eq!(
             book.state(window(1)),
@@ -827,6 +847,37 @@ mod tests {
         let (_, asks) = book.tab_out(window(3), tab(9), now);
         assert!(asks.is_empty(), "a reserved window waits for its request");
         assert_eq!(book.state(window(3)), Some(State::Reserved(1)));
+    }
+
+    #[test]
+    fn a_tab_missing_from_a_listing_counts_closed_or_moved_only_as_the_engine_confirms() {
+        use ardia_engine::BrowserEngine;
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let live = world.app.engine_tab(&world.hidden[0]).expect("a page");
+        let unconfirmed = |tab| TabOut {
+            left: Left::Unconfirmed(tab),
+            asked: true,
+            purpose: Purpose::Offscreen,
+        };
+        assert_eq!(
+            confirmed(world.engine.as_ref(), unconfirmed(live)).left,
+            Left::Moved,
+            "an asked tab still alive elsewhere moved; a close request isn't a close"
+        );
+        world
+            .engine
+            .tab_command(live, ardia_engine::TabCommand::CloseNow)
+            .expect("the page closes");
+        world.pump();
+        assert_eq!(
+            confirmed(world.engine.as_ref(), unconfirmed(live)).left,
+            Left::Closed
+        );
+        let seen_closing = TabOut {
+            left: Left::Closed,
+            ..unconfirmed(live)
+        };
+        assert_eq!(confirmed(world.engine.as_ref(), seen_closing), seen_closing);
     }
 
     #[test]

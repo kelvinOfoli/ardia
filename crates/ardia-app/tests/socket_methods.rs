@@ -1231,6 +1231,10 @@ struct Staying {
 }
 
 fn asking_and_staying(path: std::path::PathBuf, tab: String) -> Staying {
+    calling_and_staying(path, "offscreen", json!({ "tab": tab }))
+}
+
+fn calling_and_staying(path: std::path::PathBuf, method: &'static str, params: Value) -> Staying {
     let (reply, replies) = std::sync::mpsc::channel();
     let (leave, stay) = std::sync::mpsc::channel::<()>();
     let client = std::thread::spawn(move || {
@@ -1244,7 +1248,7 @@ fn asking_and_staying(path: std::path::PathBuf, tab: String) -> Staying {
             id: 0,
             events: Vec::new(),
         };
-        let _ = reply.send(client.call("offscreen", json!({ "tab": tab })));
+        let _ = reply.send(client.call(method, params));
         let _ = stay.recv_timeout(Duration::from_secs(30));
     });
     Staying {
@@ -1482,6 +1486,37 @@ fn a_request_still_queued_when_the_socket_gives_up_moves_nothing() {
     assert!(
         r.app.engine_tab(&waiting).is_some(),
         "the tab stays where it was"
+    );
+    staying.leave();
+}
+
+#[test]
+fn a_request_outside_the_method_table_still_queued_when_the_socket_gives_up_never_reaches_the_engine()
+ {
+    let r = running();
+    r.app.cap_control_waits(Duration::from_millis(400));
+    let staying = calling_and_staying(
+        r.path.clone(),
+        ardia_app::control_methods::DEVTOOLS_ENDPOINT,
+        json!({}),
+    );
+    let reply = staying
+        .replies
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the socket answers by itself");
+    assert_eq!(error(&reply).0, "failed", "the socket gave up: {reply}");
+    pump(&r.app);
+    r.app.poll_parked();
+    pump(&r.app);
+    let asked = r
+        .engine
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, MockCall::Service { name, .. } if name == ardia_app::control_methods::DEVTOOLS_ENDPOINT_CALL))
+        .count();
+    assert_eq!(
+        asked, 0,
+        "the queued request ran under its expired ticket and was refused, though its connection is still open"
     );
     staying.leave();
 }
