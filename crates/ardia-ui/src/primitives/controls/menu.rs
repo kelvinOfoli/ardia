@@ -105,8 +105,11 @@ impl MenuRow {
 }
 
 impl RenderOnce for MenuRow {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.p;
+        let pressable = !self.disabled && self.on_click.is_some();
+        let focus = keyboard_focus(&self.id, pressable, window, cx);
+        let focused = pressable && focus.is_focused(window);
         let ink = if self.destructive {
             p.destructive
         } else {
@@ -116,9 +119,8 @@ impl RenderOnce for MenuRow {
         let slot = menu_row_reserves_icon_slot(self.glyph.is_some(), self.checked);
         let title = self.title.clone();
         div().px(px(panel::ROW_INSET)).child(
-            div()
+            keyboard_only(div().id(self.id), &focus)
                 .debug_selector(move || selector)
-                .id(self.id)
                 .a11y(Role::MenuItem, title)
                 .aria_disabled(self.disabled)
                 .min_h(px(panel::ROW_HEIGHT))
@@ -126,6 +128,7 @@ impl RenderOnce for MenuRow {
                     this.opacity(MENU_ROW_DISABLED_OPACITY)
                 })
                 .when(self.selected, |this| this.bg(p.row_selected))
+                .when(focused, |this| this.bg(p.menu_hover))
                 .px(px(panel::ROW_PADDING))
                 .rounded(px(panel::ROW_RADIUS))
                 .flex()

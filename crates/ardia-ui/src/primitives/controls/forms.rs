@@ -795,6 +795,8 @@ impl RenderOnce for Checkbox {
         let checked = self.checked;
         let on = checked || self.mixed;
         let interactive = self.on_toggle.is_some() && !self.disabled;
+        let focus = keyboard_focus(&self.id, interactive, window, cx);
+        let ring = interactive && focus.is_focused(window);
         let (row, pressed) = pressing(
             div().id(self.id.clone()),
             press_key(&self.id, "check"),
@@ -802,6 +804,11 @@ impl RenderOnce for Checkbox {
             window,
             cx,
         );
+        let row = keyboard_only(row, &focus);
+        let ring_corner = match self.look {
+            CheckLook::Ring => self.size.ring().0 / 2.0,
+            CheckLook::Form => radius::control(),
+        };
         let face = match self.look {
             CheckLook::Ring => ring_check(self.id.clone(), on, self.size, &p, window, cx),
             CheckLook::Form => div()
@@ -823,7 +830,12 @@ impl RenderOnce for Checkbox {
                 .into_any_element(),
         };
         let label = self.label;
-        let face = press_scaled(div().flex_none().child(face), pressed.scale);
+        let face = press_scaled(
+            div().flex_none().relative().child(face).when(ring, |this| {
+                this.child(focus_ring(p.form_accent, ring_corner, false))
+            }),
+            pressed.scale,
+        );
         row.when(!label.is_empty(), |row| {
             row.a11y(Role::CheckBox, label.clone())
                 .aria_disabled(self.disabled)
@@ -1233,8 +1245,10 @@ impl RenderOnce for PopUp {
         if !self.native {
             return self.desktop(window, cx).into_any_element();
         }
-        let base = div()
-            .id(self.id)
+        let focus = keyboard_focus(&self.id, enabled && self.on_click.is_some(), window, cx);
+        let ring = enabled && self.on_click.is_some() && focus.is_focused(window);
+        let base = keyboard_only(div().id(self.id), &focus)
+            .relative()
             .a11y_maybe(Role::Button, self.label)
             .aria_disabled(self.disabled)
             .aria_value(self.title.clone())
@@ -1269,6 +1283,9 @@ impl RenderOnce for PopUp {
                     .justify_center()
                     .child(icon(Icon::ChevronUpDown, m::PLAIN_GLYPH, p.text_secondary)),
             )
+            .when(ring, |this| {
+                this.child(focus_ring(p.form_accent, radius::control(), false))
+            })
             .into_any_element()
     }
 }
@@ -1279,6 +1296,8 @@ impl PopUp {
         let p = self.p;
         let enabled = !self.disabled;
         let key = press_key(&self.id, "pop-up");
+        let focus = keyboard_focus(&self.id, enabled && self.on_click.is_some(), window, cx);
+        let ring = enabled && self.on_click.is_some() && focus.is_focused(window);
         let (element, shown) = pressing(
             div()
                 .id(self.id)
@@ -1322,13 +1341,17 @@ impl PopUp {
                     .justify_center()
                     .child(icon(Icon::ChevronUpDown, m::INDICATOR_GLYPH, p.on_accent)),
             );
-        element
+        keyboard_only(element, &focus)
             .flex_none()
+            .relative()
             .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
             .when_some(self.on_click.filter(|_| enabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .child(press_scaled(body, shown.scale))
+            .when(ring, |this| {
+                this.child(focus_ring(p.form_accent, radius::control(), false))
+            })
     }
 }
 

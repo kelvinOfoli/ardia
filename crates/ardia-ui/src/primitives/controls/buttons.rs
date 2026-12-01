@@ -1480,7 +1480,7 @@ impl RenderOnce for PushButton {
 pub const FOCUS_RING_WIDTH: f32 = 3.0;
 pub const FOCUS_RING_ALPHA: f32 = 0.5;
 
-fn keyboard_focus(
+pub(crate) fn keyboard_focus(
     id: &ElementId,
     enabled: bool,
     window: &mut Window,
@@ -1498,7 +1498,18 @@ pub fn presses_focused_button(keystroke: &gpui::Keystroke) -> bool {
     matches!(keystroke.key.as_str(), "space" | "enter") && !keystroke.modifiers.modified()
 }
 
-fn focus_ring(accent: Hsla, corner: f32, link: bool) -> Div {
+pub(crate) fn keyboard_only(element: Stateful<Div>, focus: &gpui::FocusHandle) -> Stateful<Div> {
+    element
+        .track_focus(focus)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+            if presses_focused_button(&event.keystroke) {
+                cx.stop_propagation();
+            }
+        })
+}
+
+pub(crate) fn focus_ring(accent: Hsla, corner: f32, link: bool) -> Div {
     let outset = if link { 0.0 } else { FOCUS_RING_WIDTH };
     div()
         .debug_selector(|| "focus-ring".into())

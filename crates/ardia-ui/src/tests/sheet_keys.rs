@@ -217,3 +217,56 @@ fn shift_space_on_a_focused_button_presses_nothing(cx: &mut TestAppContext) {
         "Shift-Space isn't a press"
     );
 }
+
+#[gpui::test]
+fn tab_reaches_every_control_in_historys_clear_dialog(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.keys(cx, "cmd-y");
+    browser.redraw(cx);
+    browser.click(cx, "history-clear-data");
+    assert!(browser.bounds(cx, "clear-data-dialog").is_some());
+    let window: AnyWindowHandle = browser.handle.into();
+    let mut stops: Vec<(i32, i32)> = Vec::new();
+    for _ in 0..8 {
+        browser.keys(cx, "tab");
+        if let Some(b) = ring(cx, window) {
+            let at = (f32::from(b.origin.x) as i32, f32::from(b.origin.y) as i32);
+            if !stops.contains(&at) {
+                stops.push(at);
+            }
+        }
+    }
+    assert_eq!(
+        stops.len(),
+        5,
+        "the range menu, both checkboxes, Cancel and Clear Data each take the keyboard: {stops:?}"
+    );
+}
+
+#[gpui::test]
+fn closing_a_profile_sheet_gives_the_keyboard_back_to_the_window(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser
+        .handle
+        .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                Msg::People(PeopleMsg::Rename(ProfileId::default_profile())),
+                window,
+                cx,
+            )
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    browser.keys(cx, "escape");
+    browser.redraw(cx);
+    let back = browser
+        .handle
+        .update(cx, |view, window, _| view.focus.is_focused(window))
+        .expect("the window is open");
+    assert!(back, "focus returns to the window that opened the sheet");
+}
