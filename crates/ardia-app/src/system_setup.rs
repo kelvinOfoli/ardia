@@ -63,6 +63,320 @@ pub fn apply(
     applied
 }
 
+pub fn desktop_id(flatpak_id: Option<&str>) -> String {
+    match flatpak_id.filter(|id| {
+        !id.is_empty()
+            && id.len() <= 255
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    }) {
+        Some(id) => format!("{id}.desktop"),
+        None => "ardia.desktop".to_owned(),
+    }
+}
+
+pub fn says_yes(output: &[u8]) -> bool {
+    String::from_utf8_lossy(output).trim() == "yes"
+}
+
+pub const WINDOWS_PROG_ID: &str = "ArdiaHTM";
+pub const WINDOWS_REGISTERED_APP: &str = "Ardia";
+pub const WINDOWS_DEFAULT_APPS: &str = "ms-settings:defaultapps?registeredAppUser=Ardia";
+
+pub fn is_windows_default(http: Option<&str>, https: Option<&str>) -> bool {
+    [http, https]
+        .iter()
+        .all(|choice| choice.is_some_and(|id| id.eq_ignore_ascii_case(WINDOWS_PROG_ID)))
+}
+
+#[cfg(target_os = "linux")]
+pub mod desktop {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::{LoginStatus, SystemCalls, desktop_id, says_yes};
+
+    const XDG_SETTINGS_WAIT: Duration = Duration::from_secs(10);
+
+    fn xdg_settings(args: &[&str]) -> Option<Vec<u8>> {
+        let mut child = Command::new("xdg-settings")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .inspect_err(|problem| log::warn!("[system] xdg-settings didn't start: {problem}"))
+            .ok()?;
+        let deadline = Instant::now() + XDG_SETTINGS_WAIT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut out = Vec::new();
+                    if let Some(mut stdout) = child.stdout.take() {
+                        let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
+                    }
+                    return status.success().then_some(out);
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    log::warn!("[system] xdg-settings didn't answer in time");
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn own_id() -> String {
+        desktop_id(std::env::var("FLATPAK_ID").ok().as_deref())
+    }
+
+    pub struct DesktopSystem;
+
+    impl SystemCalls for DesktopSystem {
+        fn is_default_browser(&self) -> bool {
+            xdg_settings(&["check", "default-web-browser", &own_id()])
+                .is_some_and(|out| says_yes(&out))
+        }
+
+        fn set_default_browser(&self) -> bool {
+            xdg_settings(&["set", "default-web-browser", &own_id()]).is_some()
+                && self.is_default_browser()
+        }
+
+        fn in_dock(&self) -> Option<bool> {
+            None
+        }
+
+        fn add_to_dock(&self) -> bool {
+            false
+        }
+
+        fn login_status(&self) -> LoginStatus {
+            LoginStatus::NotRegistered
+        }
+
+        fn set_login(&self, _enabled: bool) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(windows)]
+pub mod desktop {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::UI::Shell::{
+        ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW, ShellExecuteW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    use super::{LoginStatus, SystemCalls, WINDOWS_DEFAULT_APPS, is_windows_default};
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn shell_choice(scheme: &str) -> Option<String> {
+        let scheme = wide(scheme);
+        let mut buffer = [0u16; 256];
+        let mut length = buffer.len() as u32;
+        let answered = unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL,
+                ASSOCSTR_PROGID,
+                scheme.as_ptr(),
+                std::ptr::null(),
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if answered != 0 || length == 0 {
+            return None;
+        }
+        let text = &buffer[..(length as usize).min(buffer.len())];
+        let end = text.iter().position(|&u| u == 0).unwrap_or(text.len());
+        String::from_utf16(&text[..end])
+            .ok()
+            .filter(|id| !id.is_empty())
+    }
+
+    fn current_choice(scheme: &str) -> Option<String> {
+        shell_choice(scheme)
+            .or_else(|| user_choice(scheme, "UserChoiceLatest"))
+            .or_else(|| user_choice(scheme, "UserChoice"))
+    }
+
+    fn user_choice(scheme: &str, leaf: &str) -> Option<String> {
+        let key = wide(&format!(
+            "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\{leaf}"
+        ));
+        let name = wide("ProgId");
+        let mut buffer = [0u16; 256];
+        let mut bytes = (buffer.len() * 2) as u32;
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if read != ERROR_SUCCESS {
+            return None;
+        }
+        let units = (bytes as usize / 2).min(buffer.len());
+        let text = &buffer[..units];
+        let end = text.iter().position(|&u| u == 0).unwrap_or(text.len());
+        String::from_utf16(&text[..end]).ok()
+    }
+
+    pub struct DesktopSystem;
+
+    impl SystemCalls for DesktopSystem {
+        fn is_default_browser(&self) -> bool {
+            is_windows_default(
+                current_choice("http").as_deref(),
+                current_choice("https").as_deref(),
+            )
+        }
+
+        fn set_default_browser(&self) -> bool {
+            let open = wide("open");
+            let page = wide(WINDOWS_DEFAULT_APPS);
+            let shown = unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    open.as_ptr(),
+                    page.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if (shown as isize) <= 32 {
+                log::warn!("[system] Windows' Default Apps settings didn't open");
+            }
+            self.is_default_browser()
+        }
+
+        fn in_dock(&self) -> Option<bool> {
+            None
+        }
+
+        fn add_to_dock(&self) -> bool {
+            false
+        }
+
+        fn login_status(&self) -> LoginStatus {
+            LoginStatus::NotRegistered
+        }
+
+        fn set_login(&self, _enabled: bool) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub use desktop::DesktopSystem as PlatformSystem;
+#[cfg(any(target_os = "linux", windows))]
+pub mod background {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ardia_ui::{OnboardingSystem, OnboardingSystemChoice};
+    use parking_lot::Mutex;
+
+    use super::PlatformSystem;
+
+    static PROBED: Mutex<Option<OnboardingSystem>> = Mutex::new(None);
+    static PROBING: AtomicBool = AtomicBool::new(false);
+
+    fn refresh() {
+        if PROBING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let started =
+            crate::counted::thread_under("ardia-default-browser", crate::counted::token(), || {
+                *PROBED.lock() = Some(super::probe(&PlatformSystem));
+                PROBING.store(false, Ordering::Release);
+            });
+        if started.is_err() {
+            PROBING.store(false, Ordering::Release);
+        }
+    }
+
+    const FIRST_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+    const CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+    const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+    pub fn probed() -> OnboardingSystem {
+        refresh();
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(answer) = *PROBED.lock() {
+                return answer;
+            }
+            if started.elapsed() >= FIRST_ANSWER_WAIT || !PROBING.load(Ordering::Acquire) {
+                return OnboardingSystem::default();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    fn confirmed_default(calls: &PlatformSystem) -> bool {
+        use super::SystemCalls;
+        let started = std::time::Instant::now();
+        while started.elapsed() < CONFIRM_WAIT {
+            if calls.is_default_browser() {
+                return true;
+            }
+            std::thread::sleep(CONFIRM_EVERY);
+        }
+        false
+    }
+
+    pub fn apply(
+        choice: OnboardingSystemChoice,
+        allowed: bool,
+        data_dir: Option<std::path::PathBuf>,
+    ) {
+        let started = crate::counted::thread_under(
+            "ardia-default-browser",
+            crate::counted::token(),
+            move || {
+                let calls = PlatformSystem;
+                let before = super::probe(&calls);
+                let applied = super::apply(&calls, choice, before, allowed);
+                let asked_for_trial =
+                    allowed && choice.set_default && choice.trial && !before.is_default;
+                let became_default = applied.became_default
+                    || (cfg!(windows) && asked_for_trial && confirmed_default(&calls));
+                if became_default
+                    && choice.trial
+                    && let Some(dir) = data_dir
+                {
+                    crate::onboarding_doc::record_trial(&dir, ardia_state::store::now_ms());
+                }
+                *PROBED.lock() = Some(super::probe(&calls));
+            },
+        );
+        if let Err(problem) = started {
+            log::warn!("[system] the default-browser choice wasn't applied: {problem}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::MacSystem as PlatformSystem;
+
 #[cfg(target_os = "macos")]
 pub mod mac {
     use std::ffi::c_void;
@@ -364,6 +678,35 @@ mod tests {
                 .push(if enabled { "login on" } else { "login off" });
             true
         }
+    }
+
+    #[test]
+    fn linux_and_windows_name_the_ardia_their_installers_register() {
+        assert_eq!(desktop_id(None), "ardia.desktop");
+        assert_eq!(desktop_id(Some("")), "ardia.desktop");
+        assert_eq!(
+            desktop_id(Some("dev.ardia.Ardia")),
+            "dev.ardia.Ardia.desktop"
+        );
+        assert_eq!(desktop_id(Some("a b;rm")), "ardia.desktop");
+        assert_eq!(desktop_id(Some("../x")), "ardia.desktop");
+        assert!(says_yes(b"yes\n"));
+        assert!(!says_yes(b"no\n"));
+        assert!(!says_yes(b"yes please"));
+        assert!(is_windows_default(Some("ArdiaHTM"), Some("ardiahtm")));
+        assert!(!is_windows_default(Some("ArdiaHTM"), Some("ChromeHTML")));
+        assert!(!is_windows_default(None, Some("ArdiaHTM")));
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_desktop_probe_answers_without_a_dock_or_login_item() {
+        let calls = PlatformSystem;
+        assert_eq!(calls.in_dock(), None);
+        assert_eq!(calls.login_status(), LoginStatus::NotRegistered);
+        let probed = probe(&calls);
+        assert!(!probed.dock_available);
+        assert!(!probed.login_enabled);
     }
 
     #[test]

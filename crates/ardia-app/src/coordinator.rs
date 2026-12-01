@@ -4017,9 +4017,13 @@ impl UiHost for AppCoordinator {
     fn onboarding_system(&self) -> ardia_ui::OnboardingSystem {
         #[cfg(target_os = "macos")]
         {
-            crate::system_setup::probe(&crate::system_setup::mac::MacSystem)
+            crate::system_setup::probe(&crate::system_setup::PlatformSystem)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            crate::system_setup::background::probed()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             ardia_ui::OnboardingSystem::default()
         }
@@ -4028,9 +4032,11 @@ impl UiHost for AppCoordinator {
     fn apply_onboarding_system(&self, choice: ardia_ui::OnboardingSystemChoice) {
         let allowed = !self.config.background && !self.config.scratch;
         let dir = self.config.data_dir.clone();
+        #[cfg(any(target_os = "linux", windows))]
+        crate::system_setup::background::apply(choice, allowed, dir);
         #[cfg(target_os = "macos")]
         {
-            let calls = crate::system_setup::mac::MacSystem;
+            let calls = crate::system_setup::PlatformSystem;
             let before = crate::system_setup::probe(&calls);
             let applied = crate::system_setup::apply(&calls, choice, before, allowed);
             if applied.became_default
@@ -4040,7 +4046,7 @@ impl UiHost for AppCoordinator {
                 crate::onboarding_doc::record_trial(&dir, ardia_state::store::now_ms());
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = (choice, allowed, dir);
         }
