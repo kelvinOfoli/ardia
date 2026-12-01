@@ -25,14 +25,8 @@ pub const SAFARI_EXPORT: &str = "safari-export";
 const HISTORY_BATCH: usize = 2000;
 const COOKIE_BATCH: usize = 500;
 
-#[cfg(target_os = "macos")]
 type Cookie = crate::import_readers::chromium_secrets::Cookie;
-#[cfg(target_os = "macos")]
 pub type UnlockedKey = Option<crate::import_readers::chromium_secrets::Key>;
-#[cfg(not(target_os = "macos"))]
-pub type UnlockedKey = Option<()>;
-#[cfg(not(target_os = "macos"))]
-type Cookie = ();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DiaOutcome {
@@ -248,7 +242,6 @@ fn read_safari(_plan: &ImportPlan, _home: Option<&Path>) -> Result<ReadProfile, 
     Err("Safari can only be imported on a Mac".into())
 }
 
-#[cfg(target_os = "macos")]
 fn decrypted<T>(
     outcome: crate::import_readers::chromium_secrets::Outcome<T>,
     word: &str,
@@ -277,7 +270,6 @@ fn decrypted<T>(
     Ok(outcome.items)
 }
 
-#[cfg(target_os = "macos")]
 fn read_secrets(
     plan: &ImportPlan,
     profile: &Path,
@@ -306,7 +298,6 @@ fn read_secrets(
     }
 }
 
-#[cfg(target_os = "macos")]
 fn read_autofill(
     plan: &ImportPlan,
     profile: &Path,
@@ -459,12 +450,13 @@ fn read_pages(read: &ReadProfile) -> Vec<String> {
     )
 }
 
-#[cfg(target_os = "macos")]
 fn unlock_key(plan: &ImportPlan) -> Result<crate::import_readers::chromium_secrets::Key, String> {
-    use crate::import_readers::chromium_secrets;
-    let items = chromium_secrets::keychain_items(&plan.source_id);
-    let secret = chromium_secrets::keychain_secret(&items)?;
-    Ok(chromium_secrets::derive_key(&secret))
+    crate::import_readers::chromium_secrets::unlock(
+        &plan.source_id,
+        plan.profiles
+            .first()
+            .map(|profile| Path::new(&profile.path)),
+    )
 }
 
 fn read_chromium(
@@ -506,7 +498,7 @@ fn read_chromium(
         let sidebar = tabs_key
             .ok_or_else(|| "Unlock Dia to read its sidebar".to_owned())
             .and_then(|key| {
-                crate::import_readers::dia_sidebar::load(&path, &profile.id, key.as_ref())
+                crate::import_readers::dia_sidebar::load(&path, &profile.id, key.root_bytes())
             });
         match sidebar {
             Ok(found) if !found.spaces.is_empty() => {
@@ -673,8 +665,6 @@ pub fn read_plan_reading(
     asks: bool,
     dia_tabs: DiaTabsReader<'_>,
 ) -> Result<Vec<ReadProfile>, String> {
-    #[cfg(not(target_os = "macos"))]
-    let _ = &unlocked;
     if plan.source_id == SAFARI || plan.source_id == SAFARI_EXPORT {
         return read_safari(plan, home).map(|read| vec![read]);
     }
@@ -687,7 +677,6 @@ pub fn read_plan_reading(
         }]);
     }
     let chromium_based = family(plan) != Family::Firefox;
-    #[cfg(target_os = "macos")]
     let mut key = match unlocked {
         Some(key) => Some(Ok(key)),
         None if chromium_based && needs_unlock(plan) => Some(unlock_key(plan)),
@@ -710,22 +699,15 @@ pub fn read_plan_reading(
             out.push(read_firefox(plan, profile, cancel));
             continue;
         }
-        #[cfg(target_os = "macos")]
         let tabs_key = key.as_ref().and_then(|k| k.as_ref().ok());
-        #[cfg(not(target_os = "macos"))]
-        let tabs_key = None;
-        #[allow(unused_mut)]
         let mut read = read_chromium(plan, profile, cancel, tabs_key, asks);
         read.color = None;
-        #[cfg(target_os = "macos")]
         if let Some(key) = &key {
             read_secrets(plan, Path::new(&profile.path), key, cancel, &mut read);
         }
-        #[cfg(target_os = "macos")]
         if wants(plan, "autofill") && !cancel.load(Ordering::Acquire) {
             read_autofill(plan, Path::new(&profile.path), tabs_key, cancel, &mut read);
         }
-        #[cfg(target_os = "macos")]
         if index + 1 == plan.profiles.len() || cancel.load(Ordering::Acquire) {
             key = None;
         }
@@ -922,7 +904,7 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
         coordinator.bridge.lock().import_cancel = None;
         return;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::import::user_home();
     let unlocked = coordinator.take_unlocked_key(&plan.source_id);
     let consent = crate::counted::token();
     let me = coordinator.weak();
@@ -1209,7 +1191,6 @@ impl Tally {
 
 #[derive(Default)]
 pub struct UnlockedKeys {
-    #[cfg(target_os = "macos")]
     keys: std::collections::HashMap<String, crate::import_readers::chromium_secrets::Key>,
     generation: u64,
 }
@@ -1222,23 +1203,30 @@ impl std::fmt::Debug for UnlockedKeys {
 
 pub const UNLOCK_DENIED: &str = "macOS didn't allow access to the keychain item";
 
+fn unlock_refused(name: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!(
+            "macOS didn't allow access to {name}'s keychain item. Try again, or skip the encrypted data."
+        )
+    } else if cfg!(target_os = "linux") {
+        format!(
+            "The system keyring didn't allow access to {name}'s key. Unlock your keyring and try again, or skip the encrypted data."
+        )
+    } else {
+        format!(
+            "Windows didn't open {name}'s encryption key for this user. Try again, or skip the encrypted data."
+        )
+    }
+}
+
 impl AppCoordinator {
     pub(crate) fn take_unlocked_key(&self, browser: &str) -> UnlockedKey {
-        #[cfg(target_os = "macos")]
-        {
-            self.bridge.lock().unlocked.keys.remove(browser)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = browser;
-            None
-        }
+        self.bridge.lock().unlocked.keys.remove(browser)
     }
 
     pub(crate) fn forget_unlocked_keys(&self) {
         let mut bridge = self.bridge.lock();
         bridge.unlocked.generation += 1;
-        #[cfg(target_os = "macos")]
         bridge.unlocked.keys.clear();
     }
 
@@ -1253,16 +1241,10 @@ impl AppCoordinator {
         let spawned = std::thread::Builder::new()
             .name("ardia-import-unlock".into())
             .spawn(move || {
-                #[cfg(target_os = "macos")]
-                let result = {
-                    use crate::import_readers::chromium_secrets;
-                    let items = chromium_secrets::keychain_items(&browser);
-                    chromium_secrets::keychain_secret(&items).map(|secret| chromium_secrets::derive_key(&secret))
-                };
-                #[cfg(not(target_os = "macos"))]
-                let result: Result<(), String> = Err("Encrypted data can only be unlocked on macOS".into());
+                let user_data = crate::import::browser_data_dir(&browser);
+                let result =
+                    crate::import_readers::chromium_secrets::unlock(&browser, user_data.as_deref());
                 let outcome = match result {
-                    #[cfg(target_os = "macos")]
                     Ok(key) => {
                         if let Some(me) = me.upgrade() {
                             let mut bridge = me.bridge.lock();
@@ -1272,13 +1254,9 @@ impl AppCoordinator {
                         }
                         Ok(())
                     }
-                    #[cfg(not(target_os = "macos"))]
-                    Ok(()) => Ok(()),
                     Err(problem) => {
                         log::info!("{browser} didn't unlock: {problem}");
-                        Err(format!(
-                            "macOS didn't allow access to {name}'s keychain item. Try again, or skip the encrypted data."
-                        ))
+                        Err(unlock_refused(&name))
                     }
                 };
                 let _ = answer.send(outcome);
@@ -1938,7 +1916,6 @@ impl AppCoordinator {
         }))
     }
 
-    #[cfg(target_os = "macos")]
     fn import_cookies(
         &self,
         profile: &ProfileId,
@@ -1975,16 +1952,6 @@ impl AppCoordinator {
             }
             (landed, problems)
         }))
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn import_cookies(
-        &self,
-        _profile: &ProfileId,
-        _cookies: Vec<Cookie>,
-        _cancel: &Arc<AtomicBool>,
-    ) -> Result<Pending, String> {
-        Err("cookies can only be imported on a Mac".into())
     }
 
     fn installed_extension_ids(&self, profile: &ProfileId) -> HashSet<String> {

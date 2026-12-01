@@ -3,10 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{ImportedTab, ImportedTabGroup, OpenTabs};
 
-#[cfg(target_os = "macos")]
 pub type SessionKey = super::chromium_secrets::Key;
-#[cfg(not(target_os = "macos"))]
-pub type SessionKey = [u8; 16];
 
 const SIGNATURE: u32 = 0x5353_4E53;
 const MARKER: u8 = 255;
@@ -123,14 +120,8 @@ pub fn load(profile: &Path, key: Option<&SessionKey>) -> Result<OpenTabs, String
     Err(first_error.unwrap_or_else(|| LOCKED.to_owned()))
 }
 
-#[cfg(target_os = "macos")]
 fn decrypt(blob: &[u8], key: &SessionKey) -> Option<Vec<u8>> {
     super::chromium_secrets::decrypt_bytes(blob, key).map(|plain| plain.to_vec())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn decrypt(_blob: &[u8], _key: &SessionKey) -> Option<Vec<u8>> {
-    None
 }
 
 pub fn parse(data: &[u8], key: Option<&SessionKey>) -> Result<OpenTabs, String> {

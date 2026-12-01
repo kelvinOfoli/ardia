@@ -9,6 +9,35 @@ pub const KEYCHAIN_SERVICE: &str = "Ardia Sync Key";
 pub const ENTROPY_BYTES: usize = 32;
 pub const MAX_KEY_FILE: u64 = 64 * 1024;
 
+pub fn plain_account(account: &str) -> bool {
+    !account.is_empty()
+        && account.len() <= 128
+        && account
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub fn hex_encode(bytes: &[u8]) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+    for byte in bytes {
+        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(byte & 15), 16).unwrap_or('0'));
+    }
+    out
+}
+
+pub fn hex_decode(text: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    if !text.len().is_multiple_of(2) || text.len() > 2 * MAX_KEY_FILE as usize {
+        return None;
+    }
+    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Zeroizing::new(Vec::with_capacity(text.len() / 2));
+    for [high, low] in text.as_chunks::<2>().0 {
+        out.push(digit(*high)? << 4 | digit(*low)?);
+    }
+    Some(out)
+}
+
 pub trait KeyStore: Send + Sync {
     fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>>;
     fn save(&self, secret: &[u8], account: &str) -> bool;
@@ -27,11 +56,7 @@ impl FileKeyStore {
     }
 
     fn path(&self, account: &str) -> Option<PathBuf> {
-        let plain = !account.is_empty()
-            && account
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        plain.then(|| self.directory.join(format!("sync-key-{account}")))
+        plain_account(account).then(|| self.directory.join(format!("sync-key-{account}")))
     }
 }
 
@@ -137,8 +162,160 @@ impl KeyStore for KeychainKeyStore {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub struct SecretServiceKeyStore;
+
+#[cfg(target_os = "linux")]
+impl KeyStore for SecretServiceKeyStore {
+    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
+        use crate::os_secrets::secret_service::{SYNC_KEY, lookup};
+        if !plain_account(account) {
+            return None;
+        }
+        match lookup(&SYNC_KEY, account) {
+            Ok(found) => hex_decode(&found?),
+            Err(failure) => {
+                log::warn!("[sync] the sync key couldn't be read: {failure}");
+                None
+            }
+        }
+    }
+
+    fn save(&self, secret: &[u8], account: &str) -> bool {
+        use crate::os_secrets::secret_service::{SYNC_KEY, store};
+        if !plain_account(account) {
+            return false;
+        }
+        store(&SYNC_KEY, account, hex_encode(secret).as_bytes())
+            .inspect_err(|failure| log::warn!("[sync] the sync key couldn't be saved: {failure}"))
+            .is_ok()
+    }
+
+    fn delete(&self, account: &str) {
+        use crate::os_secrets::secret_service::{SYNC_KEY, clear};
+        if plain_account(account)
+            && let Err(failure) = clear(&SYNC_KEY, account)
+        {
+            log::warn!("[sync] the sync key couldn't be removed: {failure}");
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+pub struct SealedKeyStore {
+    folder: crate::os_secrets::sealed_folder::SealedFolder,
+}
+
+#[cfg(any(windows, test))]
+impl SealedKeyStore {
+    pub fn new(
+        data_dir: &Path,
+        test_instance: bool,
+        sealer: Box<dyn crate::os_secrets::sealed_folder::Sealer>,
+    ) -> Self {
+        SealedKeyStore {
+            folder: crate::os_secrets::sealed_folder::SealedFolder::new(
+                data_dir,
+                crate::os_secrets::sealed_folder::SYNC_KEYS,
+                test_instance,
+                sealer,
+            ),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl KeyStore for SealedKeyStore {
+    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
+        if !plain_account(account) {
+            return None;
+        }
+        self.folder
+            .load(account)
+            .inspect_err(|problem| log::warn!("[sync] the sync key couldn't be read: {problem}"))
+            .ok()
+            .flatten()
+    }
+
+    fn save(&self, secret: &[u8], account: &str) -> bool {
+        plain_account(account)
+            && self
+                .folder
+                .save(account, secret)
+                .inspect_err(|problem| {
+                    log::warn!("[sync] the sync key couldn't be saved: {problem}")
+                })
+                .is_ok()
+    }
+
+    fn delete(&self, account: &str) {
+        if plain_account(account)
+            && let Err(problem) = self.folder.delete(account)
+        {
+            log::warn!("[sync] the sync key couldn't be removed: {problem}");
+        }
+    }
+}
+
+pub struct AdoptingKeyStore {
+    secure: Box<dyn KeyStore>,
+    legacy: FileKeyStore,
+}
+
+impl AdoptingKeyStore {
+    pub fn new(secure: Box<dyn KeyStore>, legacy_directory: &Path) -> Self {
+        AdoptingKeyStore {
+            secure,
+            legacy: FileKeyStore::new(legacy_directory),
+        }
+    }
+}
+
+impl KeyStore for AdoptingKeyStore {
+    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
+        if let Some(found) = self.secure.load(account) {
+            if self
+                .legacy
+                .load(account)
+                .is_some_and(|legacy| legacy.as_slice() == found.as_slice())
+            {
+                self.legacy.delete(account);
+            }
+            return Some(found);
+        }
+        let legacy = self.legacy.load(account)?;
+        let adopted = self.secure.save(&legacy, account)
+            && self
+                .secure
+                .load(account)
+                .is_some_and(|stored| stored.as_slice() == legacy.as_slice());
+        if adopted {
+            self.legacy.delete(account);
+        } else {
+            log::warn!("[sync] the sync key couldn't move into the system's secret store yet");
+        }
+        Some(legacy)
+    }
+
+    fn save(&self, secret: &[u8], account: &str) -> bool {
+        let saved = self.secure.save(secret, account);
+        if saved {
+            self.legacy.delete(account);
+        }
+        saved
+    }
+
+    fn delete(&self, account: &str) {
+        self.secure.delete(account);
+        self.legacy.delete(account);
+    }
+}
+
 pub fn uses_keychain(data_dir: &Path, scratch: bool) -> bool {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
     let default = crate::cli::default_data_dir(home.as_deref(), &|name| std::env::var(name).ok());
     !scratch && data_dir == default
 }
@@ -148,6 +325,23 @@ pub fn store_for(data_dir: &Path, scratch: bool) -> Box<dyn KeyStore> {
     if uses_keychain(data_dir, scratch) {
         return Box::new(KeychainKeyStore::new(KEYCHAIN_SERVICE));
     }
+    #[cfg(target_os = "linux")]
+    if uses_keychain(data_dir, scratch) {
+        return Box::new(AdoptingKeyStore::new(
+            Box::new(SecretServiceKeyStore),
+            data_dir,
+        ));
+    }
+    #[cfg(windows)]
+    return Box::new(AdoptingKeyStore::new(
+        Box::new(SealedKeyStore::new(
+            data_dir,
+            !uses_keychain(data_dir, scratch),
+            Box::new(crate::os_secrets::dpapi::Dpapi),
+        )),
+        data_dir,
+    ));
+    #[cfg(not(windows))]
     Box::new(FileKeyStore::new(data_dir))
 }
 
@@ -248,6 +442,123 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(!uses_keychain(dir.path(), false));
         assert!(!uses_keychain(dir.path(), true));
+    }
+
+    #[test]
+    fn sync_keys_are_hex_in_the_keyring_and_sealed_on_windows() {
+        assert_eq!(hex_encode(&[0, 0xab, 0x7f]).as_str(), "00ab7f");
+        assert_eq!(hex_decode(b"00AB7f").unwrap().as_slice(), &[0, 0xab, 0x7f]);
+        assert!(hex_decode(b"0").is_none());
+        assert!(hex_decode(b"zz").is_none());
+        assert!(plain_account("DEVICE_1-a"));
+        assert!(!plain_account("../x"));
+        assert!(!plain_account(""));
+        let dir = tempfile::tempdir().unwrap();
+        let store = SealedKeyStore::new(
+            dir.path(),
+            false,
+            Box::new(crate::os_secrets::sealed_folder::MixingSealer),
+        );
+        assert!(store.load("DEVICE1").is_none());
+        assert!(store.save(&[9u8; 32], "DEVICE1"));
+        assert_eq!(store.load("DEVICE1").unwrap().as_slice(), &[9u8; 32]);
+        assert!(
+            dir.path()
+                .join("Sync/sync-key-x44455649434531.dpapi")
+                .is_file()
+        );
+        let scratch = SealedKeyStore::new(
+            dir.path(),
+            true,
+            Box::new(crate::os_secrets::sealed_folder::MixingSealer),
+        );
+        assert!(scratch.load("DEVICE1").is_none());
+        assert!(!store.save(&[1], "../escape"));
+        store.delete("DEVICE1");
+        assert!(store.load("DEVICE1").is_none());
+    }
+
+    struct Refusing;
+
+    impl KeyStore for Refusing {
+        fn load(&self, _account: &str) -> Option<Zeroizing<Vec<u8>>> {
+            None
+        }
+
+        fn save(&self, _secret: &[u8], _account: &str) -> bool {
+            false
+        }
+
+        fn delete(&self, _account: &str) {}
+    }
+
+    #[test]
+    fn an_earlier_plaintext_key_moves_into_the_secure_store_only_once_it_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = FileKeyStore::new(dir.path());
+        assert!(legacy.save(&[4u8; 32], "DEVICE3"));
+        let sealed = || {
+            Box::new(SealedKeyStore::new(
+                dir.path(),
+                false,
+                Box::new(crate::os_secrets::sealed_folder::MixingSealer),
+            ))
+        };
+        let refusing = AdoptingKeyStore::new(Box::new(Refusing), dir.path());
+        assert_eq!(refusing.load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(dir.path().join("sync-key-DEVICE3").is_file());
+        let adopting = AdoptingKeyStore::new(sealed(), dir.path());
+        assert_eq!(adopting.load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(!dir.path().join("sync-key-DEVICE3").exists());
+        assert_eq!(sealed().load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(legacy.save(&[4u8; 32], "DEVICE3"));
+        assert_eq!(adopting.load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(!dir.path().join("sync-key-DEVICE3").exists());
+        assert!(legacy.save(&[5u8; 32], "DEVICE3"));
+        assert!(adopting.save(&[6u8; 32], "DEVICE3"));
+        assert!(!dir.path().join("sync-key-DEVICE3").exists());
+        assert_eq!(adopting.load("DEVICE3").unwrap().as_slice(), &[6u8; 32]);
+        assert!(legacy.save(&[7u8; 32], "DEVICE3"));
+        adopting.delete("DEVICE3");
+        assert!(adopting.load("DEVICE3").is_none());
+        assert!(!dir.path().join("sync-key-DEVICE3").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_key_store_seals_with_dpapi() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_for(dir.path(), true);
+        assert!(store.save(&[5u8; 32], "DEVICE2"));
+        assert_eq!(store.load("DEVICE2").unwrap().as_slice(), &[5u8; 32]);
+        let sealed = std::fs::read(dir.path().join("Sync/sync-key-x44455649434532.dpapi")).unwrap();
+        assert!(!sealed.windows(32).any(|w| w == [5u8; 32]));
+        assert!(
+            crate::os_secrets::dpapi::unprotect(
+                &sealed,
+                Some(b"ardia-sync-key/v1/test-instance/DEVICE2")
+            )
+            .is_some()
+        );
+        store.delete("DEVICE2");
+        assert!(store.load("DEVICE2").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_key_store_keeps_the_web_ui_item_in_the_secret_service() {
+        use crate::os_secrets::secret_service::{SYNC_KEY, lookup};
+        let account = format!("TEST{}", uuid::Uuid::new_v4().simple());
+        let store = SecretServiceKeyStore;
+        assert!(store.load(&account).is_none());
+        assert!(store.save(&[0xa5u8; 32], &account));
+        assert_eq!(store.load(&account).unwrap().as_slice(), &[0xa5u8; 32]);
+        assert_eq!(
+            lookup(&SYNC_KEY, &account).unwrap().unwrap().as_slice(),
+            "a5".repeat(32).as_bytes()
+        );
+        store.delete(&account);
+        assert!(store.load(&account).is_none());
     }
 
     #[test]

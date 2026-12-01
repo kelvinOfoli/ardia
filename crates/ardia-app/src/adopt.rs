@@ -2150,6 +2150,20 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn spawn_copied(executable: &std::path::Path) -> std::process::Child {
+        for _ in 0..100 {
+            match std::process::Command::new(executable).arg("30").spawn() {
+                Ok(child) => return child,
+                Err(problem) if problem.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(problem) => panic!("the copied program didn't start: {problem}"),
+            }
+        }
+        panic!("the copied program stayed busy: another test's fork kept it open for writing")
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_live_ardia_process_holding_the_lock_stops_the_start() {
         let dir = folder_with(&[("session.json", "{}")]);
@@ -2157,10 +2171,7 @@ mod tests {
         let fake = tempfile::tempdir().unwrap();
         let executable = fake.path().join("Ardia");
         std::fs::copy("/bin/sleep", &executable).unwrap();
-        let mut other = std::process::Command::new(&executable)
-            .arg("30")
-            .spawn()
-            .unwrap();
+        let mut other = spawn_copied(&executable);
         let host = this_host().unwrap();
         std::os::unix::fs::symlink(
             format!("{host}-{}", other.id()),

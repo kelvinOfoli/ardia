@@ -719,6 +719,8 @@ fn other_browsers_are_found_with_their_profiles() {
     let home = tempfile::tempdir().unwrap();
     let chrome = home.path().join(if cfg!(target_os = "macos") {
         "Library/Application Support/Google/Chrome"
+    } else if cfg!(windows) {
+        "AppData/Local/Google/Chrome/User Data"
     } else {
         ".config/google-chrome"
     });

@@ -39,6 +39,8 @@ impl Write for Lines {
     }
 }
 
+static ONE_MOUSE: Mutex<()> = Mutex::new(());
+
 struct Fixture {
     _quiet: Option<ardia_telemetry::counts::CountingNothing>,
     app: Arc<AppCoordinator>,
@@ -47,10 +49,12 @@ struct Fixture {
     buffer: Arc<Mutex<Vec<u8>>>,
     connection: u64,
     hooks: Value,
+    _mouse: parking_lot::MutexGuard<'static, ()>,
 }
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        let mouse = ONE_MOUSE.lock();
         let hooks: Value = serde_json::from_str(HOOKS).expect("hooks");
         let data = std::env::temp_dir().join(format!(
             "feng3-{name}-{}-{}",
@@ -99,6 +103,7 @@ impl Fixture {
             buffer: Arc::new(Mutex::new(Vec::new())),
             connection: NEXT.fetch_add(1, Ordering::Relaxed),
             hooks,
+            _mouse: mouse,
         };
         fixture.pump();
         let writer: Writer = Arc::new(Mutex::new(Box::new(Lines(fixture.buffer.clone()))));

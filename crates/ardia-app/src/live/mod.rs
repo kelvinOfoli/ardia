@@ -1108,7 +1108,7 @@ impl crate::coordinator::AppCoordinator {
         }
         let created = LiveHub::new(
             self.data_dir(),
-            SecretStore::for_launch(),
+            SecretStore::for_instance(self.config.data_dir.as_deref(), self.config.scratch),
             crate::net::shared_when_first_used(),
             Endpoints::from_env(),
             Some(Arc::clone(&self.store)),

@@ -105,8 +105,9 @@ impl PluginSecrets {
     fn index(&self, plugin: &str) -> Result<Vec<String>, String> {
         match self.read(&index_account(plugin))? {
             None => Ok(Vec::new()),
-            Some(text) => serde_json::from_str(&text)
-                .map_err(|_| "The Keychain's list of this plugin's secrets can't be read, so Ardia leaves it alone.".to_owned()),
+            Some(text) => {
+                serde_json::from_str(&text).map_err(|_| keychain::INDEX_UNREADABLE.to_owned())
+            }
         }
     }
 
@@ -180,15 +181,7 @@ impl PluginSecrets {
         };
         match (indexed, remaining.len()) {
             (Ok(()), 0) => Ok(()),
-            (_, 0) => Err(format!(
-                "Its secrets may still be in your Keychain, under ardia.plugin.{plugin}. Delete them in Keychain Access."
-            )),
-            (_, 1) => Err(format!(
-                "1 secret is still in your Keychain, under ardia.plugin.{plugin}. Delete it in Keychain Access."
-            )),
-            (_, count) => Err(format!(
-                "{count} secrets are still in your Keychain, under ardia.plugin.{plugin}. Delete them in Keychain Access."
-            )),
+            (_, count) => Err(keychain::leftover(plugin, count)),
         }
     }
 }
@@ -201,6 +194,23 @@ mod keychain {
     };
 
     const NOT_FOUND: i32 = -25300;
+
+    pub const INDEX_UNREADABLE: &str =
+        "The Keychain's list of this plugin's secrets can't be read, so Ardia leaves it alone.";
+
+    pub fn leftover(plugin: &str, count: usize) -> String {
+        match count {
+            0 => format!(
+                "Its secrets may still be in your Keychain, under ardia.plugin.{plugin}. Delete them in Keychain Access."
+            ),
+            1 => format!(
+                "1 secret is still in your Keychain, under ardia.plugin.{plugin}. Delete it in Keychain Access."
+            ),
+            count => format!(
+                "{count} secrets are still in your Keychain, under ardia.plugin.{plugin}. Delete them in Keychain Access."
+            ),
+        }
+    }
 
     fn get_from(service: &str, account: &str) -> Result<Option<String>, String> {
         match get_generic_password(service, account) {
@@ -240,8 +250,101 @@ mod keychain {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", windows))]
+fn text_of(found: Option<&[u8]>) -> Result<Option<String>, String> {
+    found
+        .map(|bytes| {
+            std::str::from_utf8(bytes)
+                .map(str::to_owned)
+                .map_err(|_| "The saved secret isn't text, so Ardia leaves it alone.".to_owned())
+        })
+        .transpose()
+}
+
+#[cfg(target_os = "linux")]
 mod keychain {
+    use super::text_of;
+    use crate::os_secrets::secret_service::{self, CONNECTED_ACCOUNTS};
+
+    pub const INDEX_UNREADABLE: &str =
+        "The keyring's list of this plugin's secrets can't be read, so Ardia leaves it alone.";
+
+    pub fn leftover(plugin: &str, count: usize) -> String {
+        match count {
+            0 => format!(
+                "Its secrets may still be in your keyring, under ardia.plugin.{plugin}. Delete them in Passwords and Keys or KWalletManager."
+            ),
+            1 => format!(
+                "1 secret is still in your keyring, under ardia.plugin.{plugin}. Delete it in Passwords and Keys or KWalletManager."
+            ),
+            count => format!(
+                "{count} secrets are still in your keyring, under ardia.plugin.{plugin}. Delete them in Passwords and Keys or KWalletManager."
+            ),
+        }
+    }
+
+    pub fn get(account: &str) -> Result<Option<String>, String> {
+        secret_service::lookup(&CONNECTED_ACCOUNTS, account)
+            .map_err(|failure| failure.message())
+            .and_then(|found| text_of(found.as_deref().map(Vec::as_slice)))
+    }
+
+    pub fn set(account: &str, value: &str) -> Result<(), String> {
+        secret_service::store(&CONNECTED_ACCOUNTS, account, value.as_bytes())
+            .map_err(|failure| failure.message())
+    }
+
+    pub fn delete(account: &str) -> Result<(), String> {
+        secret_service::clear(&CONNECTED_ACCOUNTS, account).map_err(|failure| failure.message())
+    }
+}
+
+#[cfg(windows)]
+mod keychain {
+    use super::text_of;
+    use crate::os_secrets::sealed_folder::{CONNECTED_ACCOUNTS, SealedFolder};
+
+    pub const INDEX_UNREADABLE: &str =
+        "Ardia's list of this plugin's saved secrets can't be read, so Ardia leaves it alone.";
+
+    pub fn leftover(plugin: &str, count: usize) -> String {
+        let _ = plugin;
+        match count {
+            0 => "Its secrets may still be saved in Ardia's Secrets folder. Remove the plugin again to delete them.".to_owned(),
+            1 => "1 secret is still saved in Ardia's Secrets folder. Remove the plugin again to delete it.".to_owned(),
+            count => format!(
+                "{count} secrets are still saved in Ardia's Secrets folder. Remove the plugin again to delete them."
+            ),
+        }
+    }
+
+    fn folder() -> SealedFolder {
+        crate::os_secrets::real_folder(CONNECTED_ACCOUNTS)
+    }
+
+    pub fn get(account: &str) -> Result<Option<String>, String> {
+        folder()
+            .load(account)
+            .and_then(|found| text_of(found.as_deref().map(Vec::as_slice)))
+    }
+
+    pub fn set(account: &str, value: &str) -> Result<(), String> {
+        folder().save(account, value.as_bytes())
+    }
+
+    pub fn delete(account: &str) -> Result<(), String> {
+        folder().delete(account)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+mod keychain {
+    pub const INDEX_UNREADABLE: &str = "Secrets aren't available here.";
+
+    pub fn leftover(_plugin: &str, _count: usize) -> String {
+        "Secrets aren't available here.".into()
+    }
+
     pub fn get(_: &str) -> Result<Option<String>, String> {
         Err("Secrets aren't available here.".into())
     }

@@ -26,6 +26,14 @@ impl SecretStore {
         }
     }
 
+    pub fn for_instance(data_dir: Option<&std::path::Path>, scratch: bool) -> SecretStore {
+        match (data_dir, scratch) {
+            (Some(dir), true) => SecretStore::isolated(dir.to_path_buf()),
+            (Some(_), false) => SecretStore::keychain(),
+            (None, _) => SecretStore::for_launch(),
+        }
+    }
+
     pub fn for_launch() -> SecretStore {
         match std::env::var_os(crate::cli::DATA_DIR_ENV).filter(|d| !d.is_empty()) {
             Some(dir) => SecretStore::isolated(PathBuf::from(dir)),
@@ -127,7 +135,83 @@ mod keychain {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+mod keychain {
+    use crate::os_secrets::secret_service::{self, CONNECTED_ACCOUNTS};
+
+    pub fn get(account: &str) -> Option<String> {
+        match secret_service::lookup(&CONNECTED_ACCOUNTS, account) {
+            Ok(found) => found
+                .as_deref()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            Err(failure) => {
+                log::warn!("[secrets] a connected account couldn't be read: {failure}");
+                None
+            }
+        }
+    }
+
+    pub fn set(account: &str, secret: &str) -> bool {
+        secret_service::store(&CONNECTED_ACCOUNTS, account, secret.as_bytes())
+            .inspect_err(|failure| {
+                log::warn!("[secrets] a connected account couldn't be saved: {failure}")
+            })
+            .is_ok()
+    }
+
+    pub fn delete(account: &str) -> bool {
+        secret_service::clear(&CONNECTED_ACCOUNTS, account)
+            .inspect_err(|failure| {
+                log::warn!("[secrets] a connected account couldn't be removed: {failure}")
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(windows)]
+mod keychain {
+    use crate::os_secrets::sealed_folder::CONNECTED_ACCOUNTS;
+
+    fn folder() -> crate::os_secrets::sealed_folder::SealedFolder {
+        crate::os_secrets::real_folder(CONNECTED_ACCOUNTS)
+    }
+
+    pub fn get(account: &str) -> Option<String> {
+        match folder().load(account) {
+            Ok(found) => found
+                .as_deref()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            Err(problem) => {
+                log::warn!("[secrets] a connected account couldn't be read: {problem}");
+                None
+            }
+        }
+    }
+
+    pub fn set(account: &str, secret: &str) -> bool {
+        folder()
+            .save(account, secret.as_bytes())
+            .inspect_err(|problem| {
+                log::warn!("[secrets] a connected account couldn't be saved: {problem}")
+            })
+            .is_ok()
+    }
+
+    pub fn delete(account: &str) -> bool {
+        folder()
+            .delete(account)
+            .inspect_err(|problem| {
+                log::warn!("[secrets] a connected account couldn't be removed: {problem}")
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod keychain {
     pub fn get(_account: &str) -> Option<String> {
         None
@@ -138,13 +222,29 @@ mod keychain {
     }
 
     pub fn delete(_account: &str) -> bool {
-        true
+        false
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scratch_instance_never_reaches_the_real_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SecretStore::for_instance(Some(dir.path()), true);
+        assert_eq!(
+            store.isolated.as_deref(),
+            Some(dir.path().join(ISOLATED_FILE).as_path())
+        );
+        assert!(store.set("github", "scratch-token"));
+        assert!(dir.path().join(ISOLATED_FILE).is_file());
+        assert_eq!(
+            SecretStore::for_instance(Some(dir.path()), false).isolated,
+            None
+        );
+    }
 
     #[test]
     fn isolated_store_round_trips_without_touching_the_keychain() {

@@ -1,11 +1,9 @@
 pub mod arc_extras;
 pub mod arc_sidebar;
-#[cfg(target_os = "macos")]
 pub mod chromium_autofill;
 #[cfg(target_os = "macos")]
 pub mod chromium_history;
 pub mod chromium_search_engine;
-#[cfg(target_os = "macos")]
 pub mod chromium_secrets;
 pub mod chromium_sessions;
 pub mod csv;
@@ -24,7 +22,6 @@ pub mod plist;
 pub mod safari;
 #[cfg(target_os = "macos")]
 pub mod safari_cookies;
-#[cfg(target_os = "macos")]
 pub mod sqlite;
 #[cfg(target_os = "macos")]
 pub mod zen;
