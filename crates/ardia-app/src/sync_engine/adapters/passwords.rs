@@ -211,6 +211,24 @@ impl PasswordsAdapter {
     }
 }
 
+impl PasswordsAdapter {
+    fn remove(&self, have: &Local) -> bool {
+        let Some(keys) = self.cx.keys.clone() else {
+            return false;
+        };
+        let Ok(expected) = keys.open_password(&have.sealed, &have.origin, &have.username) else {
+            log::warn!("[sync] the saved password didn't open for its login; it stays");
+            return false;
+        };
+        let args = json!({
+            "origin": have.origin,
+            "username": have.username,
+            "expected": expected.as_str(),
+        });
+        data_engine::call_secret(&self.cx, &self.profile, "ac_passwords_remove_synced", args).is_some()
+    }
+}
+
 impl Adapter for PasswordsAdapter {
     fn prefix(&self) -> &str {
         PASSWORD
@@ -283,13 +301,7 @@ impl Adapter for PasswordsAdapter {
                     ok = saved && ok;
                 }
                 (None, Some(have)) => {
-                    let deleted = data_engine::call(
-                        &self.cx,
-                        &self.profile,
-                        "ac_passwords_remove",
-                        json!({ "origin": have.origin, "username": have.username }),
-                    )
-                    .is_some();
+                    let deleted = self.remove(have);
                     if deleted {
                         records.landed(key);
                     }
@@ -361,9 +373,14 @@ mod tests {
                 *login = entry;
                 Some(json!({ "ok": true }))
             }
-            "ac_passwords_remove" => {
+            "ac_passwords_remove_synced" => {
                 let (o, u) = (args["origin"].as_str()?.to_owned(), args["username"].as_str()?.to_owned());
-                logins.lock().retain(|(lo, lu, _)| (lo, lu) != (&o, &u));
+                let expected = args["expected"].as_str()?;
+                let mut logins = logins.lock();
+                if logins.iter().any(|(lo, lu, p)| (lo, lu) == (&o, &u) && p != expected) {
+                    return None;
+                }
+                logins.retain(|(lo, lu, _)| (lo, lu) != (&o, &u));
                 Some(json!({ "ok": true }))
             }
             _ => None,
@@ -478,6 +495,11 @@ mod tests {
             vec![adapter(&a, &profile, true)],
         );
         assert!(!la.lock().iter().any(|(o, _, _)| o == "https://a.com"));
+        assert!(
+            ea.names().iter().any(|n| n == "ac_passwords_remove_synced")
+                && !ea.names().iter().any(|n| n == "ac_passwords_remove"),
+            "a synced deletion removes only copies that still hold the synced password"
+        );
         assert_eq!(sa.records["pw:https://c.com\ncat"].v["p"], json!("plain"));
         assert!(
             transport

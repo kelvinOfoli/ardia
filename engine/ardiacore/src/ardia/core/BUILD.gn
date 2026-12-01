@@ -185,6 +185,7 @@ source_set("core") {
     "//chrome/browser/ui:recently_audible_helper",
     "//chrome/browser/ui/views/exclusive_access",
     "//chrome/browser/ui/views/eye_dropper",
+    "//chrome/browser/webauthn",
     "//chrome/common",
     "//components/os_crypt/common:switches",
     "//crypto",

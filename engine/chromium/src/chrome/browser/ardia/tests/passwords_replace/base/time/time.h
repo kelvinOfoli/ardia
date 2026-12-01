@@ -25,6 +25,7 @@ class Time {
   }
   bool is_null() const { return value_ == 0; }
   bool operator==(const Time&) const = default;
+  auto operator<=>(const Time&) const = default;
 
  private:
   int64_t value_ = 0;

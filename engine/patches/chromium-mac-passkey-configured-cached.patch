@@ -1,15 +1,35 @@
-A cold profile load no longer waits on a synchronous XPC to the AuthenticationServices agent (#4229).
+A profile ArdiaCore loads no longer waits on a synchronous XPC to the AuthenticationServices agent (#4229).
 `ChromeAuthenticatorRequestDelegate::RegisterProfilePrefs` runs for every profile and computes the default of
 `kCreatePasskeysInICloudKeychain` from `IsICloudKeychainConfiguredForPasskeys()`, which on macOS 26.2+ calls
 `+[ASAuthorizationWebBrowserPublicKeyCredentialManager isDeviceConfiguredForPasskeys]` on the UI thread: 1 to 9 ms
-per call on a loaded Mac, and Apple doesn't cache it. The first call in a process still asks the system on the UI
-thread; later calls answer from the last result and refresh it on a background task, so a profile loaded during a
-swipe or a passkey request reads a value at most one call old. Removable when Chromium caches the answer itself or
-the call becomes asynchronous.
+per call on a loaded Mac, and Apple doesn't cache it. Inside a `ScopedICloudKeychainAnswerForPrefDefaults` (ArdiaCore
+holds one around `CreateProfileAsync`), a call answers from the last result once there is one and refreshes it on a
+background task; every other call, a live WebAuthn request included, still asks the system and records the answer.
+Upstream's own comment calls that pref default an approximation, and an explicitly set pref still controls. Removable
+when Chromium caches the answer itself or the call becomes asynchronous.
 
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h
+@@ -13,6 +13,16 @@
+ // whether iCloud Drive is available as an approximation.
+ bool IsICloudKeychainConfiguredForPasskeys();
+ 
++class ScopedICloudKeychainAnswerForPrefDefaults {
++ public:
++  ScopedICloudKeychainAnswerForPrefDefaults();
++  ScopedICloudKeychainAnswerForPrefDefaults(
++      const ScopedICloudKeychainAnswerForPrefDefaults&) = delete;
++  ScopedICloudKeychainAnswerForPrefDefaults& operator=(
++      const ScopedICloudKeychainAnswerForPrefDefaults&) = delete;
++  ~ScopedICloudKeychainAnswerForPrefDefaults();
++};
++
+ struct ScopedICloudKeychainOverride {
+   virtual ~ScopedICloudKeychainOverride() = 0;
+ };
 --- a/chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm
 +++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm
-@@ -4,29 +4,73 @@
+@@ -4,29 +4,104 @@
  
  #include "chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h"
  
@@ -22,6 +42,7 @@ the call becomes asynchronous.
  #include "base/check.h"
  #include "base/feature_list.h"
 +#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
 +#include "base/location.h"
 +#include "base/task/thread_pool.h"
 +#include "base/task/thread_pool/thread_pool_instance.h"
@@ -37,27 +58,46 @@ the call becomes asynchronous.
 +
 +std::atomic<Configured> g_configured{Configured::kUnknown};
 +std::atomic<bool> g_refreshing{false};
++int g_pref_default_scopes = 0;
 +
-+bool AskTheSystem(bool on_ui_thread) {
++bool AsksTheDevice() {
 +  if (base::FeatureList::IsEnabled(
 +          device::kWebAuthnICloudKeychainUseDeviceConfiguredForPasskeys)) {
 +    if (@available(macOS 26.2, *)) {
-+      return on_ui_thread
-+                 ? device::fido::icloud_keychain::IsConfiguredForPasskeys()
-+                 : [ASAuthorizationWebBrowserPublicKeyCredentialManager
-+                       isDeviceConfiguredForPasskeys];
++      return true;
 +    }
 +  }
-+  return [NSFileManager defaultManager].ubiquityIdentityToken != nil;
++  return false;
 +}
 +
 +void Remember(bool configured) {
 +  g_configured.store(configured ? Configured::kYes : Configured::kNo);
 +}
 +
-+void Refresh() {
-+  Remember(AskTheSystem(false));
-+  g_refreshing.store(false);
++void Refresh(bool asks_the_device, base::ScopedClosureRunner done) {
++  bool configured = false;
++  if (asks_the_device) {
++    if (@available(macOS 26.2, *)) {
++      configured = [ASAuthorizationWebBrowserPublicKeyCredentialManager
++          isDeviceConfiguredForPasskeys];
++    }
++  } else {
++    configured = [NSFileManager defaultManager].ubiquityIdentityToken != nil;
++  }
++  Remember(configured);
++}
++
++void RefreshInTheBackground() {
++  if (!base::ThreadPoolInstance::Get() || g_refreshing.exchange(true)) {
++    return;
++  }
++  base::ScopedClosureRunner done(
++      base::BindOnce([] { g_refreshing.store(false); }));
++  base::ThreadPool::PostTask(
++      FROM_HERE,
++      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++      base::BindOnce(&Refresh, AsksTheDevice(), std::move(done)));
 +}
 +
 +}
@@ -68,24 +108,33 @@ the call becomes asynchronous.
    }
 -  if (base::FeatureList::IsEnabled(
 -          device::kWebAuthnICloudKeychainUseDeviceConfiguredForPasskeys)) {
--    if (@available(macOS 26.2, *)) {
--      return device::fido::icloud_keychain::IsConfiguredForPasskeys();
--    }
 +  const Configured known = g_configured.load();
-+  if (known == Configured::kUnknown || !base::ThreadPoolInstance::Get()) {
-+    const bool configured = AskTheSystem(true);
-+    Remember(configured);
-+    return configured;
++  if (g_pref_default_scopes > 0 && known != Configured::kUnknown) {
++    RefreshInTheBackground();
++    return known == Configured::kYes;
++  }
++  bool configured = false;
++  if (AsksTheDevice()) {
+     if (@available(macOS 26.2, *)) {
+-      return device::fido::icloud_keychain::IsConfiguredForPasskeys();
++      configured = device::fido::icloud_keychain::IsConfiguredForPasskeys();
+     }
++  } else {
++    configured = [NSFileManager defaultManager].ubiquityIdentityToken != nil;
    }
 -  return [NSFileManager defaultManager].ubiquityIdentityToken != nil;
-+  if (!g_refreshing.exchange(true)) {
-+    base::ThreadPool::PostTask(
-+        FROM_HERE,
-+        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
-+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
-+        base::BindOnce(&Refresh));
-+  }
-+  return known == Configured::kYes;
++  Remember(configured);
++  return configured;
++}
++
++ScopedICloudKeychainAnswerForPrefDefaults::
++    ScopedICloudKeychainAnswerForPrefDefaults() {
++  ++g_pref_default_scopes;
++}
++
++ScopedICloudKeychainAnswerForPrefDefaults::
++    ~ScopedICloudKeychainAnswerForPrefDefaults() {
++  --g_pref_default_scopes;
  }
  
  ScopedICloudKeychainOverride::~ScopedICloudKeychainOverride() = default;

@@ -133,11 +133,8 @@ class ReplacesState;
 
 struct Step {
   bool account = false;
-  bool add = false;
-  bool issued = false;
-  bool refused = false;
+  enum class Kind { kUpdate, kAdd, kRemove } kind = Kind::kUpdate;
   Credentials written;
-  Credentials originals;
 };
 
 class Replace : public password_manager::PasswordStoreConsumer {
@@ -147,15 +144,20 @@ class Replace : public password_manager::PasswordStoreConsumer {
           scoped_refptr<PasswordStoreInterface> profile_store,
           scoped_refptr<PasswordStoreInterface> account_store,
           Login login,
-          const std::u16string& password,
+          std::optional<std::u16string> password,
           std::optional<std::u16string> expected)
       : owner_(owner),
         reply_(std::move(reply)),
         profile_store_(std::move(profile_store)),
         account_store_(std::move(account_store)),
         login_(std::move(login)),
-        password_(password),
-        expected_(std::move(expected)) {}
+        removing_(!password),
+        password_(password.value_or(std::u16string())),
+        expected_(std::move(expected)) {
+    if (password) {
+      Cleanse(*password);
+    }
+  }
 
   ~Replace() override {
     Cleanse(password_);
@@ -169,15 +171,16 @@ class Replace : public password_manager::PasswordStoreConsumer {
 
   void Start() {
     timeout_.Start(FROM_HERE, kReplaceTimeout,
-                   base::BindOnce(&Replace::Settle, weak_factory_.GetWeakPtr(),
+                   base::BindOnce(&Replace::Finish, weak_factory_.GetWeakPtr(),
                                   std::string_view("The password store didn't answer")));
+    read_at_ = base::Time::Now();
     Read(Stage::kWrite);
   }
 
   void OnGetPasswordStoreResultsOrErrorFrom(PasswordStoreInterface* from,
                                             CredentialsOrError result) override {
     if (!result.has_value()) {
-      return Settle("unreadable");
+      return Finish("unreadable");
     }
     (from == profile_store_.get() ? profile_ : account_) = std::move(*result);
     if (!profile_ || !account_) {
@@ -192,7 +195,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
   }
 
  private:
-  enum class Stage { kWrite, kVerify, kUndo };
+  enum class Stage { kWrite, kVerify };
 
   void Read(Stage stage) {
     stage_ = stage;
@@ -224,7 +227,6 @@ class Replace : public password_manager::PasswordStoreConsumer {
   void ForgetSteps() {
     for (Step& step : steps_) {
       Forget(step.written);
-      Forget(step.originals);
     }
   }
 
@@ -242,9 +244,8 @@ class Replace : public password_manager::PasswordStoreConsumer {
       if (credential.password_value == password_) {
         continue;
       }
-      step.originals.push_back(KeyOf(credential));
       credential.password_value = StoredPassword(password_);
-      credential.date_password_modified = base::Time::Now();
+      credential.date_password_modified = read_at_;
       credential.password_issues.clear();
       written_.push_back(Written::Of(credential, step.account));
       step.written.push_back(std::move(credential));
@@ -252,7 +253,18 @@ class Replace : public password_manager::PasswordStoreConsumer {
     return found;
   }
 
+  bool Backends() const {
+    return PasswordStoreBuiltInBackend::FromStore(profile_store_.get()) &&
+           (!account_store_ || PasswordStoreBuiltInBackend::FromStore(account_store_.get()));
+  }
+
   void Write() {
+    if (!Backends()) {
+      return Finish("no password store");
+    }
+    if (removing_) {
+      return WriteRemoval();
+    }
     if (expected_) {
       return WriteOver();
     }
@@ -261,17 +273,17 @@ class Replace : public password_manager::PasswordStoreConsumer {
       const auto same = [this](const StoredCredential& credential) {
         return !Replaceable(credential, login_) || credential.password_value == password_;
       };
-      return Settle(std::ranges::all_of(*profile_, same) && std::ranges::all_of(*account_, same)
+      return Finish(std::ranges::all_of(*profile_, same) && std::ranges::all_of(*account_, same)
                         ? std::string_view()
                         : std::string_view(kChanged));
     }
     if (std::ranges::any_of(*profile_, [this](const StoredCredential& credential) {
           return HoldsKeyOf(credential, login_);
         })) {
-      return Settle("A blocked or federated entry holds this login");
+      return Finish("A blocked or federated entry holds this login");
     }
     Step step;
-    step.add = true;
+    step.kind = Step::Kind::kAdd;
     step.written.push_back(Added());
     written_.push_back(Written::Of(step.written.front(), false));
     steps_.push_back(std::move(step));
@@ -285,7 +297,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
     const bool in_account = Changes(*account_, account);
     const bool in_profile = Changes(*profile_, profile);
     if (!in_profile && !in_account) {
-      return Settle(kChanged);
+      return Finish(kChanged);
     }
     for (Step* step : {&account, &profile}) {
       if (!step->written.empty()) {
@@ -293,7 +305,31 @@ class Replace : public password_manager::PasswordStoreConsumer {
       }
     }
     if (steps_.empty()) {
-      return Settle({});
+      return Finish({});
+    }
+    Next();
+  }
+
+  void WriteRemoval() {
+    for (bool account : {true, false}) {
+      for (StoredCredential& credential : account ? *account_ : *profile_) {
+        if (!Replaceable(credential, login_)) {
+          continue;
+        }
+        if (!Expected(credential)) {
+          ForgetSteps();
+          steps_.clear();
+          return Finish(kChanged);
+        }
+        Step step;
+        step.account = account;
+        step.kind = Step::Kind::kRemove;
+        step.written.push_back(KeyOf(credential));
+        steps_.push_back(std::move(step));
+      }
+    }
+    if (steps_.empty()) {
+      return Finish({});
     }
     Next();
   }
@@ -303,36 +339,46 @@ class Replace : public password_manager::PasswordStoreConsumer {
   }
 
   void Next() {
-    auto next = std::ranges::find_if(steps_, [](const Step& step) { return !step.issued; });
-    if (next == steps_.end()) {
+    if (next_ == steps_.size()) {
       return Read(Stage::kVerify);
     }
-    PasswordStoreBuiltInBackend* backend = BackendOf(*next);
+    Step& step = steps_[next_++];
+    PasswordStoreBuiltInBackend* backend = BackendOf(step);
     if (!backend) {
-      return Settle("no password store");
+      return Finish("no password store");
     }
-    next->issued = true;
-    auto applied = base::BindOnce(&Replace::Applied, weak_factory_.GetWeakPtr(),
-                                  static_cast<size_t>(next - steps_.begin()));
-    if (next->add) {
-      StoredCredential added = std::move(next->written.front());
-      next->written.front() = KeyOf(added);
-      return backend->AddLoginIfAbsentAsync(std::move(added), std::move(applied));
+    auto applied = base::BindOnce(&Replace::Applied, weak_factory_.GetWeakPtr());
+    Credentials written = std::move(step.written);
+    step.written.clear();
+    switch (step.kind) {
+      case Step::Kind::kAdd:
+        return backend->AddLoginIfAbsentAsync(std::move(written.front()), std::move(applied));
+      case Step::Kind::kRemove:
+        return backend->RemoveLoginIfPasswordIsAsync(std::move(written.front()), StoredPassword(*expected_),
+                                                     std::move(applied));
+      case Step::Kind::kUpdate:
+        return backend->UpdateLoginsIfPasswordIsAsync(std::move(written), StoredPassword(*expected_),
+                                                      std::move(applied));
     }
-    Credentials written = std::move(next->written);
-    next->written.clear();
-    backend->UpdateLoginsIfPasswordIsAsync(std::move(written), StoredPassword(*expected_), std::move(applied));
   }
 
-  void Applied(size_t index, bool applied) {
+  void Applied(bool applied) {
     if (!applied) {
-      steps_[index].refused = true;
-      return Settle(kChanged);
+      return Finish(kChanged);
     }
     Next();
   }
 
   void Verify() {
+    if (removing_) {
+      bool left = false;
+      for (const Credentials* read : {&*profile_, &*account_}) {
+        left = left || std::ranges::any_of(*read, [this](const StoredCredential& credential) {
+                 return Replaceable(credential, login_);
+               });
+      }
+      return Finish(left ? std::string_view(kChanged) : std::string_view());
+    }
     const bool landed = std::ranges::all_of(written_, [this](const Written& written) {
       return std::ranges::any_of(written.account ? *account_ : *profile_, [&](const StoredCredential& credential) {
         return written.IsFormOf(credential) && credential.password_value == password_;
@@ -344,57 +390,8 @@ class Replace : public password_manager::PasswordStoreConsumer {
                 return Expected(credential) && credential.password_value != password_;
               });
     }
-    Settle(landed && !stale ? std::string_view() : std::string_view(kChanged));
+    Finish(landed && !stale ? std::string_view() : std::string_view(kChanged));
   }
-
-  void Settle(std::string_view error) {
-    if (error.empty() || stage_ == Stage::kUndo) {
-      return Finish(error);
-    }
-    stage_ = Stage::kUndo;
-    error_ = std::string(error);
-    weak_factory_.InvalidateWeakPtrs();
-    timeout_.Start(FROM_HERE, kReplaceTimeout,
-                   base::BindOnce(&Replace::Finish, weak_factory_.GetWeakPtr(), std::string_view(kUndoTimedOut)));
-    Undo();
-  }
-
-  void Undo() {
-    while (!steps_.empty() && (!steps_.back().issued || steps_.back().refused)) {
-      Forget(steps_.back().written);
-      Forget(steps_.back().originals);
-      steps_.pop_back();
-    }
-    if (steps_.empty()) {
-      return Finish(error_);
-    }
-    Step step = std::move(steps_.back());
-    steps_.pop_back();
-    PasswordStoreBuiltInBackend* backend = BackendOf(step);
-    if (!backend) {
-      Forget(step.written);
-      Forget(step.originals);
-      return Undo();
-    }
-    auto undone = base::BindOnce(&Replace::Undone, weak_factory_.GetWeakPtr());
-    if (step.add) {
-      backend->RemoveLoginIfPasswordIsAsync(std::move(step.written.front()), StoredPassword(password_),
-                                            std::move(undone));
-    } else {
-      Credentials one;
-      one.push_back(std::move(step.originals.back()));
-      step.originals.pop_back();
-      if (!step.originals.empty()) {
-        steps_.push_back(std::move(step));
-      }
-      backend->UpdateLoginsIfPasswordIsAsync(std::move(one), StoredPassword(password_), std::move(undone));
-      return;
-    }
-    Forget(step.written);
-    Forget(step.originals);
-  }
-
-  void Undone(bool) { Undo(); }
 
   StoredCredential Added() const {
     StoredCredential added;
@@ -404,8 +401,8 @@ class Replace : public password_manager::PasswordStoreConsumer {
     added.username_value = login_.username;
     added.password_value = StoredPassword(password_);
     added.type = PasswordForm::Type::kManuallyAdded;
-    added.date_created = base::Time::Now();
-    added.date_password_modified = added.date_created;
+    added.date_created = read_at_;
+    added.date_password_modified = read_at_;
     added.in_store = PasswordForm::Store::kProfileStore;
     return added;
   }
@@ -413,7 +410,6 @@ class Replace : public password_manager::PasswordStoreConsumer {
   void Finish(std::string_view error);
 
   static constexpr std::string_view kChanged = "The login changed while it was being saved";
-  static constexpr std::string_view kUndoTimedOut = "The password store didn't answer";
 
   const raw_ref<ReplacesState> owner_;
   Reply reply_;
@@ -421,13 +417,15 @@ class Replace : public password_manager::PasswordStoreConsumer {
   scoped_refptr<PasswordStoreInterface> profile_store_;
   scoped_refptr<PasswordStoreInterface> account_store_;
   const Login login_;
+  const bool removing_;
   std::u16string password_;
   std::optional<std::u16string> expected_;
   std::optional<Credentials> profile_;
   std::optional<Credentials> account_;
   std::vector<Written> written_;
   std::vector<Step> steps_;
-  std::string error_;
+  size_t next_ = 0;
+  base::Time read_at_;
   Stage stage_ = Stage::kWrite;
   base::OneShotTimer timeout_;
   base::WeakPtrFactory<Replace> weak_factory_{this};
@@ -441,11 +439,11 @@ class ReplacesState : public ProfileState {
              scoped_refptr<PasswordStoreInterface> profile_store,
              scoped_refptr<PasswordStoreInterface> account_store,
              Login login,
-             const std::u16string& password,
+             std::optional<std::u16string> password,
              std::optional<std::u16string> expected) {
     replaces_.push_back(std::make_unique<Replace>(*this, std::move(reply), std::move(profile_store),
-                                                  std::move(account_store), std::move(login), password,
-                                                  std::move(expected)));
+                                                  std::move(account_store), std::move(login),
+                                                  std::move(password), std::move(expected)));
     replaces_.back()->Start();
   }
 
@@ -516,4 +514,30 @@ AC_PROFILE_CALL(ac_passwords_replace, ardia::Sensitive{ardia::kMaxReplaceArgsByt
   if (expected16) {
     ardia::Cleanse(*expected16);
   }
+}
+
+AC_PROFILE_CALL(ac_passwords_remove_synced, ardia::Sensitive{ardia::kMaxReplaceArgsBytes}) {
+  if (base::FeatureList::IsEnabled(password_manager::features::kSkipUndecryptablePasswords)) {
+    return call.TakeReply().Error("partial password reads");
+  }
+  std::optional<ardia::Secret> expected = call.SecretAt("expected");
+  if (!expected) {
+    return call.TakeReply().Error("bad arguments");
+  }
+  std::optional<ardia::Login> login = ardia::LoginAt(call.String("origin"), call.String("username"));
+  if (!login || !expected->present() || expected->value().empty()) {
+    return call.TakeReply().Error("origin and password required");
+  }
+  scoped_refptr<password_manager::PasswordStoreInterface> profile_store =
+      ProfilePasswordStoreFactory::GetForProfile(call.profile(), ServiceAccessType::EXPLICIT_ACCESS);
+  if (!profile_store) {
+    return call.TakeReply().Error("no password store");
+  }
+  scoped_refptr<password_manager::PasswordStoreInterface> account_store =
+      AccountPasswordStoreFactory::GetForProfile(call.profile(), ServiceAccessType::EXPLICIT_ACCESS);
+  std::optional<std::u16string> expected16 = base::UTF8ToUTF16(expected->value());
+  ardia::StateFor<ardia::ReplacesState>(call.profile())
+      .Start(call.TakeReply(), std::move(profile_store), std::move(account_store), std::move(*login), std::nullopt,
+             expected16);
+  ardia::Cleanse(*expected16);
 }

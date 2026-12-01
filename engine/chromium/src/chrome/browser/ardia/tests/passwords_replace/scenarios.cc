@@ -19,6 +19,7 @@
 
 void ac_passwords_replace(ardia::Call& call);
 extern const ardia::Sensitive ac_passwords_replace_sensitive;
+void ac_passwords_remove_synced(ardia::Call& call);
 
 namespace {
 
@@ -542,23 +543,24 @@ void AccountEditDuringTheWriteStopsBeforeTheProfileStore() {
   assert(world.profile_store->updates == 0);
 }
 
-void ProfileRefusalUndoesTheAccountWrite() {
+void ProfileRefusalLeavesTheLocalEditNewest() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
   world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
-  const base::Time before = base::Time::Now();
-  world.account_store->rows.front().date_password_modified = before;
   world.profile_store->before_write = [](FakeStore& store) {
     store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
+    store.rows.front().date_password_modified = base::Time::Now();
   };
   Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"old");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"new");
   const StoredCredential* account = Find(*world.account_store, "https://a.test/", u"me");
-  assert(account->date_password_modified == before && !account->password_issues.empty());
+  const StoredCredential* profile = Find(*world.profile_store, "https://a.test/", u"me");
+  assert(account->date_password_modified < profile->date_password_modified);
+  assert(world.account_store->removes == 0 && world.account_store->updates == 1);
 }
 
-void UndoLeavesAnEditMadeAfterTheWriteAlone() {
+void EditsMadeDuringTheWriteStay() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
   world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
@@ -572,30 +574,72 @@ void UndoLeavesAnEditMadeAfterTheWriteAlone() {
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
 }
 
-void AnEditedFormDoesNotBlockTheUndoOfTheOthers() {
-  World world;
-  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-  world.account_store->Seed({{"https://a.test/", u"me", u"old"},
-                             {"https://a.test/", u"me", u"old", false, false, u"email", "https://a.test/in"}});
-  FakeStore* account = world.account_store.get();
-  world.profile_store->before_write = [account](FakeStore& store) {
-    store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
-    account->rows.front().password_value = PasswordString(std::u16string(u"also edited"));
-  };
-  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"also edited");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me", u"email") == u"old");
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
-}
-
-void LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd() {
+void LoginAddedToTheAccountStoreDuringTheAddIsReported() {
   World world;
   FakeStore* account = world.account_store.get();
   world.profile_store->before_write = [account](FakeStore&) { account->Seed({{"https://a.test/", u"me", u"local"}}); };
   Failed(Replace(world, "https://a.test", "me", "synced"), "The login changed while it was being saved");
-  assert(!Find(*world.profile_store, "https://a.test/", u"me"));
-  assert(world.profile_store->removes == 1);
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"local");
+  assert(world.profile_store->removes == 0);
+}
+
+ardia::Outcome RemoveSynced(World& world, const std::string& origin, const std::string& username,
+                            std::optional<std::string> expected) {
+  ardia::Outcome outcome;
+  ardia::Call call(&world.profile, {{"origin", origin}, {"username", username}}, std::nullopt, &outcome,
+                   std::move(expected));
+  ac_passwords_remove_synced(call);
+  Runner().RunAll();
+  return outcome;
+}
+
+void SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"synced"}, {"https://a.test/", u"you", u"other"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"synced"},
+                             {"https://a.test/", u"me", u"synced", false, false, u"email", "https://a.test/in"}});
+  Ok(RemoveSynced(world, "https://a.test", "me", "synced"));
+  assert(!Find(*world.profile_store, "https://a.test/", u"me"));
+  assert(world.account_store->rows.empty());
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"you") == u"other");
+}
+
+void SyncedDeletionLeavesALocalEdit() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"synced"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"edited"}});
+  Failed(RemoveSynced(world, "https://a.test", "me", "synced"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"synced");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"edited");
+  assert(world.profile_store->removes == 0 && world.account_store->removes == 0);
+}
+
+void SyncedDeletionRacedByAnEditKeepsTheEdit() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"synced"}});
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
+  };
+  Failed(RemoveSynced(world, "https://a.test", "me", "synced"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
+}
+
+void SyncedDeletionOfAMissingLoginIsDone() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"", u"", true}});
+  Ok(RemoveSynced(world, "https://a.test", "me", "synced"));
+  assert(world.profile_store->rows.size() == 1 && world.profile_store->removes == 0);
+  Failed(RemoveSynced(world, "https://a.test", "me", std::nullopt), "origin and password required");
+}
+
+void MissingProfileBackendFailsBeforeAnyWrite() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.profile_store->has_backend = false;
+  Failed(Replace(world, "https://a.test", "me", "new", "old"), "no password store");
+  assert(world.account_store->updates == 0 && world.profile_store->updates == 0);
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"old");
 }
 
 void StoreWithoutItsBackendFails() {
@@ -713,10 +757,14 @@ int main(int argc, char** argv) {
       {"NeverSaveEntryAddedDuringTheAddIsKept", &NeverSaveEntryAddedDuringTheAddIsKept},
       {"MetadataEditedDuringTheWriteIsKept", &MetadataEditedDuringTheWriteIsKept},
       {"AccountEditDuringTheWriteStopsBeforeTheProfileStore", &AccountEditDuringTheWriteStopsBeforeTheProfileStore},
-      {"ProfileRefusalUndoesTheAccountWrite", &ProfileRefusalUndoesTheAccountWrite},
-      {"UndoLeavesAnEditMadeAfterTheWriteAlone", &UndoLeavesAnEditMadeAfterTheWriteAlone},
-      {"AnEditedFormDoesNotBlockTheUndoOfTheOthers", &AnEditedFormDoesNotBlockTheUndoOfTheOthers},
-      {"LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd", &LoginAddedToTheAccountStoreDuringTheAddUndoesTheAdd},
+      {"ProfileRefusalLeavesTheLocalEditNewest", &ProfileRefusalLeavesTheLocalEditNewest},
+      {"EditsMadeDuringTheWriteStay", &EditsMadeDuringTheWriteStay},
+      {"LoginAddedToTheAccountStoreDuringTheAddIsReported", &LoginAddedToTheAccountStoreDuringTheAddIsReported},
+      {"SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword", &SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword},
+      {"SyncedDeletionLeavesALocalEdit", &SyncedDeletionLeavesALocalEdit},
+      {"SyncedDeletionRacedByAnEditKeepsTheEdit", &SyncedDeletionRacedByAnEditKeepsTheEdit},
+      {"SyncedDeletionOfAMissingLoginIsDone", &SyncedDeletionOfAMissingLoginIsDone},
+      {"MissingProfileBackendFailsBeforeAnyWrite", &MissingProfileBackendFailsBeforeAnyWrite},
       {"StoreWithoutItsBackendFails", &StoreWithoutItsBackendFails},
       {"ConcurrentChangeIsKept", &ConcurrentChangeIsKept},
       {"StoreThatNeverTakesTheChangeFails", &StoreThatNeverTakesTheChangeFails},

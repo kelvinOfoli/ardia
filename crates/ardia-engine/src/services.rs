@@ -21,6 +21,7 @@ pub const SECRET_SERVICES: &[&str] = &[
     "ac_passwords_page_fill",
     "ac_passwords_page_submitted",
     "ac_passwords_page_update",
+    "ac_passwords_remove_synced",
     "ac_passwords_replace",
     "ac_passwords_reveal",
     "ac_passwords_update",
