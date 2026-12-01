@@ -268,7 +268,7 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 |---|---|---|
 | Tab | `key`: a string the app mints (`t1`, `t2`, … never reused in a run) | `tab`: `EngineTabId` number |
 | Window | `hostCall`'s `windowHandle`; inside JSON, `windowHandle` as a decimal string | `window`: `EngineWindowId` number |
-| Profile | `profile`: the directory name (`""` is the default; private sessions as `profiles.cc` names them) | `profile`: `EngineProfileId` number |
+| Profile | `profile`: the store's profile name (`""` is the default; private sessions as `profiles.cc` names them, `@<original>`). `DesktopEngine::load_profile` takes the Mac folder names the coordinator uses and sends `Default` as `""` and `Profile <name>` as `<name>` | `profile`: `EngineProfileId` number |
 | Tab offered by the engine | `adopt`: the engine's offer id | `tab` of an engine-created tab |
 | Chromium tab id | `tab`: int32 in replies (`tab.create`, `tabs.list`) | `tabId` in `TabInfo` |
 
@@ -360,7 +360,7 @@ the methods v1 engines have and uses `tab.op` for everything else once `version 
 | `beginTracing` / `endTracing` | `engine.op` | `keep` | `{started}` / `{path}` | `begin_tracing`, `end_tracing` |
 | `holdTabsForCli` | `engine.op` | `holds` | `CliHoldsKept` | `hold_tabs_for_cli` |
 | every `ProfileCommand` (`release`, `setFlag`, `unloadComponentExtension`, `warmSpareRenderer`, `holdNavigationsUntilRulesetsOf`, `releaseNavigationHold`, `releaseNavigationHoldReady`, `watchCastRoutes`) | `profile.op` | the command's fields | `{ok}` | `profile_command` |
-| `offTheRecord` | `profile.op` | none | `{profile}` (the private profile's name) | `off_the_record_profile` |
+| `offTheRecord` | `profile.op` | none | `{profile}`: the private profile's name, `@<original>` as `profiles.cc` names it; any other name is a bad reply | `off_the_record_profile` |
 | `delete` | `profile.op` | none | `{deleted}` | `delete_profile` |
 | `info` | `profile.op` | none | `ProfileInfo` | `profile_info` |
 | `loadComponentExtension` | `profile.op` | `path` | `{id}` or null | `load_component_extension` |
@@ -380,11 +380,11 @@ the methods v1 engines have and uses `tab.op` for everything else once `version 
 | `passwordPrompt` / `autofillPrompt` | `tab.op` | none | the prompt or null | `password_prompt`, `autofill_prompt` |
 | `sleepIfUnused` / `wakeIfSleeping` | `tab.op` | `seconds` / none | `{keptBy}` / bool | `sleep_if_unused`, `wake_if_sleeping` |
 | `executeExtensionAction` | `tab.op` | `extensionId` | outcome string | `execute_extension_action` |
-| `actionStates` | `tab.op` | `ids` | `ExtensionActionState[]` | `extension_action_states` |
+| `actionStates` | `tab.op` | `ids` | a map from extension id to `ExtensionActionState`, as the Mac bridge answers | `extension_action_states` |
 | `sidePanelUrl` | `tab.op` | `extensionId` | URL or null | `side_panel_url` |
 | `askBeforeLeaving` | `tab.op` | none | `{leave}` | `ask_before_leaving` |
 | `enterPip` | `tab.op` | `clickTime` | `PipEntry` | `enter_pip` |
-| `coverPage` / `uncoverPage` | `tab.op` | `keepShape` / `cover, fade` | `{covered, cover}` / `{ok}` | `cover_page`, `uncover_page` |
+| `coverPage` / `uncoverPage` | `tab.op` | `keepShape` / `cover, fade` (`cover` a decimal string) | `{covered, cover}` with `cover` a decimal string / `{ok}` | `cover_page`, `uncover_page` |
 | `devToolsCall` | `tab.op` | `method, params, timeoutSeconds` | `{result}` | `devtools_call` |
 | `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout` | `devtools_layout` |
 | `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or null | `native_view_handle`, `devtools_view_handle` |

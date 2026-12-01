@@ -41,11 +41,25 @@ fn kept_by(op: &str, answer: &Value) -> EngineResult<Vec<i32>> {
         .get("keptBy")
         .and_then(Value::as_array)
         .ok_or_else(|| EngineError::BadReply(format!("{op} sent no keptBy")))?;
-    Ok(kept
-        .iter()
-        .filter_map(Value::as_i64)
-        .map(|code| code.clamp(i32::MIN.into(), i32::MAX.into()) as i32)
-        .collect())
+    kept.iter()
+        .map(|code| {
+            code.as_i64()
+                .and_then(|code| i32::try_from(code).ok())
+                .ok_or_else(|| EngineError::BadReply(format!("{op} kept by {code}")))
+        })
+        .collect()
+}
+
+fn is_private_of(name: &str, original: &str) -> bool {
+    name.split_once('@').is_some_and(|(_, of)| of == original)
+}
+
+fn opened_tab(answer: &Value) -> Result<bool, String> {
+    match answer.get("tab") {
+        None | Some(Value::Null) if answer.is_null() || answer.is_object() => Ok(false),
+        Some(tab) if tab.as_i64().is_some_and(|tab| i32::try_from(tab).is_ok()) => Ok(true),
+        _ => Err(format!("opening a tab answered {answer}")),
+    }
 }
 
 fn unsupported_as<R>(answer: EngineResult<R>, fallback: impl FnOnce() -> R) -> EngineResult<R> {
@@ -241,15 +255,19 @@ impl<T: DesktopTransport> DesktopEngine<T> {
 
     pub(super) fn off_the_record_op(&self, profile: EngineProfileId) -> Reply<EngineProfileId> {
         let shared = Arc::downgrade(&self.shared);
+        let original = match self.shared.state.lock().profile(profile) {
+            Ok(name) => name.to_owned(),
+            Err(error) => return Reply::err(error),
+        };
         self.later(
             "profile.op",
             self.profile_target(profile, op("offTheRecord")),
             move |answer| {
                 let name: String = field("offTheRecord", &answer, "profile")?;
-                if name.is_empty() {
-                    return Err(EngineError::BadReply(
-                        "offTheRecord named no profile".into(),
-                    ));
+                if !is_private_of(&name, &original) {
+                    return Err(EngineError::BadReply(format!(
+                        "offTheRecord for {original:?} named {name:?}, not one of its private profiles"
+                    )));
                 }
                 let shared = shared.upgrade().ok_or(EngineError::NotStarted)?;
                 let id = shared.state.lock().profile_named(&name);
@@ -271,7 +289,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         let local = || {
             let state = self.shared.state.lock();
             state.profile(profile).map(|name| ProfileInfo {
-                path: name.to_owned(),
+                path: profile_folder(name),
                 name: name.to_owned(),
                 ..ProfileInfo::default()
             })
@@ -420,11 +438,27 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             (tab, payload, native)
         };
         let answer = self.sync("window.op", payload, native);
-        let opened = matches!(&answer, Ok(answer) if answer.get("tab").is_some_and(Value::is_i64));
-        if !opened {
-            let mut state = self.shared.state.lock();
-            if let Some(entry) = state.tabs.remove(&tab) {
-                state.keys.remove(&entry.key);
+        let opened = match &answer {
+            Ok(answer) => opened_tab(answer),
+            Err(_) => Ok(false),
+        };
+        if !matches!(opened, Ok(true)) {
+            let key = {
+                let mut state = self.shared.state.lock();
+                let key = state.tabs.remove(&tab).map(|entry| entry.key);
+                if let Some(key) = &key {
+                    state.keys.remove(key);
+                }
+                key
+            };
+            if let (Err(problem), Some(key)) = (&opened, key) {
+                self.transport.host_call(
+                    "tab.close",
+                    &json!({ "key": key }),
+                    native,
+                    Box::new(quietly("tab.close")),
+                );
+                return Err(EngineError::BadReply(problem.clone()));
             }
             return answer.map(|_| None);
         }
@@ -490,10 +524,10 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         let payload =
             json!({ "op": "executeChromeCommand", "command": command, "profile": profile });
         let answer = self.now("window.op", self.window_target(window, payload))?;
-        Ok(answer
+        answer
             .as_bool()
             .or_else(|| answer.get("ok").and_then(Value::as_bool))
-            .unwrap_or(false))
+            .ok_or_else(|| EngineError::BadReply(format!("executeChromeCommand answered {answer}")))
     }
 
     pub(super) fn native_view_op(
@@ -537,9 +571,8 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 
     pub(super) fn tab_op_command(&self, tab: EngineTabId, command: TabCommand) -> EngineResult<()> {
-        self.require_ops()?;
-        let (payload, native) = self.tab_target(tab, payload_of(&command)?)?;
-        self.fire("tab.op", payload, native)
+        self.now("tab.op", self.tab_target(tab, payload_of(&command)?))
+            .map(|_| ())
     }
 
     pub(super) fn tab_action_op(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool> {
@@ -574,12 +607,11 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         payload["keepShape"] = json!(keep_shape);
         self.later("tab.op", self.tab_target(tab, payload), |answer| {
             let covered: bool = field("coverPage", &answer, "covered")?;
-            let cover = match answer.get("cover") {
-                Some(Value::String(text)) => text.parse::<u64>().ok(),
-                Some(Value::Number(number)) => number.as_u64(),
-                _ => None,
-            }
-            .ok_or_else(|| EngineError::BadReply(format!("coverPage sent cover {answer}")))?;
+            let cover = answer
+                .get("cover")
+                .and_then(Value::as_str)
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or_else(|| EngineError::BadReply(format!("coverPage sent cover {answer}")))?;
             Ok((covered && cover > 0).then_some(cover))
         })
     }
@@ -646,7 +678,10 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
         let payload = json!({ "op": "devToolsCall", "method": method, "params": params, "timeoutSeconds": timeout.as_secs_f64() });
         self.later("tab.op", self.tab_target(tab, payload), |answer| {
-            Ok(answer.get("result").cloned().unwrap_or(Value::Null))
+            answer
+                .get("result")
+                .cloned()
+                .ok_or_else(|| EngineError::BadReply(format!("devToolsCall answered {answer}")))
         })
     }
 
@@ -699,9 +734,29 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 .unwrap_or_default();
             (entry.key.clone(), profile)
         };
+        #[derive(Serialize)]
+        struct Edited<'a> {
+            key: &'a str,
+            action: PasswordPromptAction,
+            username: Option<&'a str>,
+            password: &'a str,
+        }
+        let mut written = zeroize::Zeroizing::new(Vec::with_capacity(
+            256 + key.len() + username.map_or(0, str::len) * 6 + password.len() * 6,
+        ));
+        serde_json::to_writer(
+            &mut *written,
+            &Edited {
+                key: &key,
+                action,
+                username,
+                password,
+            },
+        )
+        .map_err(|e| EngineError::bad_argument(e.to_string()))?;
         let args = zeroize::Zeroizing::new(
-            json!({ "key": key, "action": action, "username": username, "password": password })
-                .to_string(),
+            String::from_utf8(std::mem::take(&mut *written))
+                .map_err(|e| EngineError::bad_argument(e.to_string()))?,
         );
         let name = ServiceName::new("ac_tab_resolve_password")?;
         let mut reply =
@@ -775,6 +830,9 @@ mod tests {
         answers: Mutex<HashMap<String, Value>>,
         attached: Mutex<Vec<u64>>,
         detached: Mutex<Vec<u64>>,
+        sink: Mutex<Option<Sink>>,
+        close_also: Mutex<Option<String>>,
+        stopped: std::sync::atomic::AtomicBool,
     }
 
     struct Fake(Arc<Host>);
@@ -789,10 +847,24 @@ mod tests {
         }
 
         fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done) {
+            if self.0.stopped.load(Ordering::Acquire) {
+                return done(Err(EngineError::NotStarted));
+            }
             self.0
                 .calls
                 .lock()
                 .push((verb.to_owned(), args.clone(), window));
+            if verb == "tab.close"
+                && let Some(other) = self.0.close_also.lock().take()
+            {
+                let sink = self.0.sink.lock().clone();
+                if let Some(sink) = sink {
+                    sink(
+                        "tab",
+                        &json!({ "key": other, "name": "windowClose" }).to_string(),
+                    );
+                }
+            }
             let op = args.get("op").and_then(Value::as_str).unwrap_or_default();
             let answer = self
                 .0
@@ -830,7 +902,8 @@ mod tests {
             Reply::ok(SecretValue::new(json!({ "ok": true })))
         }
 
-        fn install_sink(&self, _: Sink) -> EngineResult<()> {
+        fn install_sink(&self, sink: Sink) -> EngineResult<()> {
+            *self.0.sink.lock() = Some(sink);
             Ok(())
         }
 
@@ -847,6 +920,10 @@ mod tests {
 
         fn speaks_v2(&self) -> bool {
             self.0.v2
+        }
+
+        fn stop(&self) {
+            self.0.stopped.store(true, Ordering::Release);
         }
     }
 
@@ -1075,13 +1152,24 @@ mod tests {
         answer(
             &s.host,
             "profile.op offTheRecord",
-            json!({ "profile": "Work (private)" }),
+            json!({ "profile": "@Work" }),
         );
         let private = s.engine.off_the_record_profile(s.profile).block().unwrap();
         assert_eq!(
             s.engine.shared.state.lock().profile(private).unwrap(),
-            "Work (private)"
+            "@Work"
         );
+        for wrong in ["Work", "@Other", "Work (private)"] {
+            answer(
+                &s.host,
+                "profile.op offTheRecord",
+                json!({ "profile": wrong }),
+            );
+            assert!(
+                s.engine.off_the_record_profile(s.profile).block().is_err(),
+                "{wrong} isn't a private profile of Work"
+            );
+        }
         answer(
             &s.host,
             "profile.op fetchIcon",
@@ -1163,6 +1251,109 @@ mod tests {
         s.engine.close_window(s.window).unwrap();
         s.engine.detach_app_window(s.window);
         assert_eq!(*s.host.detached.lock(), vec![WINDOW]);
+    }
+
+    #[test]
+    fn a_tab_that_closes_during_a_window_close_still_lets_the_window_detach() {
+        let s = setup(true);
+        let second = s
+            .engine
+            .open_tab(
+                s.window,
+                OpenTab {
+                    url: "https://b.test/".into(),
+                    profile: s.profile,
+                    foreground: false,
+                },
+            )
+            .unwrap();
+        let second_key = s
+            .engine
+            .shared
+            .state
+            .lock()
+            .tab(second)
+            .unwrap()
+            .key
+            .clone();
+        *s.host.close_also.lock() = Some(second_key);
+        s.engine.close_window(s.window).unwrap();
+        assert_eq!(*s.host.detached.lock(), vec![WINDOW]);
+        assert!(s.engine.shared.state.lock().windows.is_empty());
+    }
+
+    #[test]
+    fn a_malformed_open_reply_closes_what_the_engine_may_have_opened() {
+        let s = setup(true);
+        for reply in [
+            json!({ "tab": "42" }),
+            json!({ "tab": 2_147_483_648_i64 }),
+            json!(true),
+        ] {
+            answer(&s.host, "window.op restoreTab", reply.clone());
+            assert!(
+                matches!(
+                    s.engine.restore_tab(s.window, None, s.profile, true),
+                    Err(EngineError::BadReply(_))
+                ),
+                "{reply} was taken as a tab"
+            );
+            let (verb, args, _) = last(&s.host);
+            assert_eq!(verb, "tab.close");
+            assert!(
+                !s.engine
+                    .shared
+                    .state
+                    .lock()
+                    .keys
+                    .contains_key(args["key"].as_str().unwrap())
+            );
+        }
+        answer(&s.host, "window.op restoreTab", json!({ "tab": null }));
+        assert_eq!(
+            s.engine
+                .restore_tab(s.window, None, s.profile, true)
+                .unwrap(),
+            None
+        );
+        assert_eq!(last(&s.host).0, "window.op");
+    }
+
+    #[test]
+    fn a_rejected_tab_command_reaches_its_caller() {
+        let s = setup(true);
+        answer(&s.host, "tab.op setZoom", json!({ "error": "unsupported" }));
+        assert!(matches!(
+            s.engine
+                .tab_command(s.tab, TabCommand::SetZoom { factor: 1.5 }),
+            Err(EngineError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn profile_folders_map_to_desktop_names() {
+        let s = setup(true);
+        let default = s.engine.default_profile().unwrap();
+        assert_eq!(s.engine.load_profile("Default").block().unwrap(), default);
+        let named = s.engine.load_profile("Profile p-1").block().unwrap();
+        assert_eq!(s.engine.shared.state.lock().profile(named).unwrap(), "p-1");
+        answer(
+            &s.host,
+            "profile.op info",
+            json!({ "error": "unsupported" }),
+        );
+        assert_eq!(s.engine.profile_info(default).unwrap().path, "Default");
+        assert_eq!(s.engine.profile_info(named).unwrap().path, "Profile p-1");
+    }
+
+    #[test]
+    fn a_stopped_engine_never_reaches_the_host() {
+        let s = setup(true);
+        s.engine.stop();
+        s.host.calls.lock().clear();
+        let _ = s.engine.quit();
+        assert!(s.engine.query(EngineQuery::PictureInPictureCloses).is_err());
+        assert!(s.host.calls.lock().is_empty());
     }
 
     #[test]

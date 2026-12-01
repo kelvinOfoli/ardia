@@ -11,7 +11,7 @@ use crate::coordinator::AppCoordinator;
 use crate::shell::{self, ShellMode};
 
 struct Hosted {
-    _instance: crate::instance::InstanceLock,
+    instance: crate::instance::InstanceLock,
     coordinator: Arc<AppCoordinator>,
     app: Option<gpui::ApplicationHandle>,
     kept: Vec<Box<dyn std::any::Any>>,
@@ -76,7 +76,7 @@ pub fn start(
         .run_embedded(move |cx| shell::install(cx, installing, wakes, ShellMode::Hosted));
     HOSTED.with_borrow_mut(|slot| {
         *slot = Some(Hosted {
-            _instance: instance,
+            instance,
             coordinator,
             app: Some(app),
             kept,
@@ -143,7 +143,9 @@ pub fn stop() -> bool {
     };
     let drained = drain_profile_writers_within(&hosted.coordinator, QUIT_DRAIN);
     if !drained {
-        log::warn!("the profile writers weren't drained before the engine stopped");
+        log::warn!(
+            "the profile writers weren't drained before the engine stopped; the data folder stays locked until the process ends"
+        );
     }
     hosted.coordinator.begin_shutdown();
     hosted.coordinator.detach_app_windows();
@@ -157,6 +159,10 @@ pub fn stop() -> bool {
     }
     hosted.kept.clear();
     crate::profiling::stop();
+    let Hosted { instance, .. } = hosted;
+    if !drained {
+        std::mem::forget(instance);
+    }
     log::info!("the engine is stopping: the app has let go of its windows and writers");
     drained
 }

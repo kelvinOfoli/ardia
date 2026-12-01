@@ -25,6 +25,7 @@ pub const SECRET_SERVICES: &[&str] = &[
     "ac_passwords_reveal",
     "ac_passwords_update",
 ];
+pub const DESKTOP_SECRET_SERVICES: &[&str] = &["ac_tab_resolve_password"];
 pub const SECRET_REPLY_ERRORS: &[&str] = &[
     "Chrome didn't save the change",
     "Could not change the password",
@@ -83,6 +84,7 @@ impl ServiceName {
 
     pub fn is_secret(&self) -> bool {
         SECRET_SERVICES.contains(&self.0.as_str())
+            || DESKTOP_SECRET_SERVICES.contains(&self.0.as_str())
     }
 
     pub fn is_registered(&self) -> bool {

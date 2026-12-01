@@ -61,6 +61,7 @@ pub trait DesktopTransport: Send + Sync + 'static {
     fn speaks_v2(&self) -> bool {
         false
     }
+    fn stop(&self) {}
 }
 
 pub fn surface_status(status: i32) -> EngineResult<()> {
@@ -82,6 +83,24 @@ static ATTACHMENT: Mutex<Option<(u64, Sink)>> = Mutex::new(None);
 static NEXT_ATTACHMENT: AtomicU64 = AtomicU64::new(1);
 static NEXT_TAB_KEY: AtomicU64 = AtomicU64::new(1);
 static NEXT_TRANSPORT: AtomicU64 = AtomicU64::new(1);
+
+pub fn wire_profile_name(folder: &str) -> &str {
+    if folder == "Default" {
+        ""
+    } else {
+        folder.strip_prefix("Profile ").unwrap_or(folder)
+    }
+}
+
+pub fn profile_folder(name: &str) -> String {
+    if name.is_empty() {
+        "Default".to_owned()
+    } else if name.contains('@') {
+        name.to_owned()
+    } else {
+        format!("Profile {name}")
+    }
+}
 
 fn fresh_tab_key() -> String {
     format!("t{}", NEXT_TAB_KEY.fetch_add(1, Ordering::Relaxed))
@@ -167,6 +186,7 @@ pub struct ApiTransport {
     backend: EngineBackend,
     link: NativeLink,
     instance: u64,
+    stopped: std::sync::atomic::AtomicBool,
 }
 
 fn close_late_open(host_call: HostCallFn, owner: ThreadId, args: &Value, window: u64) -> Done {
@@ -225,11 +245,21 @@ impl ApiTransport {
             backend,
             link: NativeLink::here(set_sink),
             instance: NEXT_TRANSPORT.fetch_add(1, Ordering::Relaxed),
+            stopped: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
+    fn usable(&self) -> EngineResult<()> {
+        self.link.check()?;
+        if self.stopped.load(Ordering::Acquire) {
+            Err(EngineError::NotStarted)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn test_gate_refusal(&self) -> Option<String> {
-        self.link.check().ok()?;
+        self.usable().ok()?;
         let gate = self.api.test_gate_refusal?;
         text_of(unsafe { gate() }).filter(|text| !text.is_empty())
     }
@@ -252,7 +282,7 @@ impl DesktopTransport for ApiTransport {
     }
 
     fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done) {
-        if let Err(error) = self.link.check() {
+        if let Err(error) = self.usable() {
             return done(Err(error));
         }
         let host_call = self
@@ -280,7 +310,7 @@ impl DesktopTransport for ApiTransport {
     }
 
     fn engine_call(&self, name: &ServiceName, profile: &str, args: ServiceArgs) -> Reply<Value> {
-        if let Err(error) = self.link.check() {
+        if let Err(error) = self.usable() {
             return Reply::err(error);
         }
         abi::call_service(
@@ -301,7 +331,7 @@ impl DesktopTransport for ApiTransport {
         profile: &str,
         args: ServiceArgs,
     ) -> Reply<SecretValue> {
-        if let Err(error) = self.link.check() {
+        if let Err(error) = self.usable() {
             return Reply::err(error);
         }
         abi::call_service_secret(
@@ -332,9 +362,13 @@ impl DesktopTransport for ApiTransport {
         self.api.speaks_v2()
     }
 
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+
     fn attach_surface(&self, window_handle: u64) -> EngineResult<()> {
-        self.link.check()?;
-        let Some(attach) = self.api.attach_window else {
+        self.usable()?;
+        let (Some(attach), Some(_)) = (self.api.attach_window, self.api.detach_window) else {
             return Ok(());
         };
         let kind = match self.backend {
@@ -348,7 +382,7 @@ impl DesktopTransport for ApiTransport {
     }
 
     fn detach_surface(&self, window_handle: u64) {
-        if self.link.check().is_err() {
+        if self.usable().is_err() || self.api.attach_window.is_none() {
             return;
         }
         if let Some(detach) = self.api.detach_window {
@@ -1187,6 +1221,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.shared.deliver(topic, json);
     }
 
+    pub fn host_user_data_dir(&self) -> Option<String> {
+        let info = self.sync("host.info", json!({}), 0).ok()?;
+        info.get("userDataDir")
+            .and_then(Value::as_str)
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_owned)
+    }
+
     pub fn stop(&self) {
         if self.on_owner().is_err() {
             return;
@@ -1202,6 +1244,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             }
         }
         self.transport.abandon_host_calls();
+        self.transport.stop();
         self.shared.bus.close();
     }
 
@@ -1573,7 +1616,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         if !state.started {
             return Reply::err(EngineError::NotStarted);
         }
-        Reply::ok(state.profile_named(directory_name))
+        Reply::ok(state.profile_named(wire_profile_name(directory_name)))
     }
 
     fn off_the_record_profile(&self, profile: EngineProfileId) -> Reply<EngineProfileId> {
@@ -1730,15 +1773,21 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                         .map(|(id, _)| *id)
                         .collect()
                 };
+                let mut failed = None;
                 for tab in tabs.into_iter().chain(opening) {
-                    self.tab_command(tab, TabCommand::Close)?;
+                    match self.tab_command(tab, TabCommand::Close) {
+                        Ok(()) | Err(EngineError::UnknownTab(_)) => {}
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
                 }
                 self.detach_app_window(window);
                 self.shared.state.lock().windows.remove(&window);
                 self.shared
                     .bus
                     .publish(EngineEvent::WindowClosed { window });
-                Ok(())
+                failed.map_or(Ok(()), Err)
             }
             WindowCommand::PrepareProfile { profile } => {
                 self.shared.state.lock().profile(profile).map(|_| ())

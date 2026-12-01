@@ -158,6 +158,16 @@ unsafe fn start(api: *const ArdiaEngineApi) -> anyhow::Result<()> {
             host,
         })
     });
+    if let Some(engine_dir) = engine.host_user_data_dir() {
+        anyhow::ensure!(
+            ardia_app::cli::same_folder(
+                std::path::Path::new(&engine_dir),
+                &config.chromium_data_dir()
+            ),
+            "the engine keeps its profile in {engine_dir} but the app's data folder is {}; start both on the same folder",
+            config.data_dir.display()
+        );
+    }
     ardia_app::hosted_desktop::start(engine, app, config)
 }
 
@@ -170,11 +180,13 @@ unsafe fn start(api: *const ArdiaEngineApi) -> anyhow::Result<()> {
 }
 
 fn tear_down() {
-    ardia_app::hosted_desktop::stop();
-    let Some(running) = RUNNING.with_borrow_mut(Option::take) else {
-        return;
-    };
-    release(running);
+    if catch_unwind(ardia_app::hosted_desktop::stop).is_err() {
+        log::error!("the app panicked while letting go of its windows and writers");
+    }
+    let running = RUNNING.with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()));
+    if let Some(running) = running {
+        release(running);
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
