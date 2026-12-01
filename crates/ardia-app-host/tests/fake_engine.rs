@@ -395,6 +395,100 @@ mod fake {
         unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }.map(Into::into)
     }
 
+    #[cfg(target_os = "windows")]
+    fn unresolved_imports(path: &std::path::Path) -> String {
+        let Ok(image) = std::fs::read(path) else {
+            return String::new();
+        };
+        let u16_at = |at: usize| {
+            image
+                .get(at..at + 2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        };
+        let u32_at = |at: usize| {
+            image
+                .get(at..at + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let u64_at = |at: usize| {
+            image
+                .get(at..at + 8)
+                .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        };
+        let text_at = |at: usize| {
+            image.get(at..).map(|rest| {
+                let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+                String::from_utf8_lossy(&rest[..end]).into_owned()
+            })
+        };
+        let Some(nt) = u32_at(0x3c).map(|v| v as usize) else {
+            return String::new();
+        };
+        let (Some(sections), Some(optional_size)) = (u16_at(nt + 6), u16_at(nt + 20)) else {
+            return String::new();
+        };
+        let optional = nt + 24;
+        let Some(import_rva) = u32_at(optional + 112 + 8) else {
+            return String::new();
+        };
+        let table = optional + optional_size as usize;
+        let offset_of = |rva: u32| {
+            (0..sections as usize).find_map(|index| {
+                let header = table + index * 40;
+                let virtual_size = u32_at(header + 8)?;
+                let virtual_address = u32_at(header + 12)?;
+                let raw = u32_at(header + 20)?;
+                (rva >= virtual_address && rva < virtual_address + virtual_size.max(1))
+                    .then(|| (rva - virtual_address + raw) as usize)
+            })
+        };
+        let mut missing = Vec::new();
+        let Some(mut descriptor) = offset_of(import_rva) else {
+            return String::new();
+        };
+        while let (Some(lookup), Some(name_rva)) = (u32_at(descriptor), u32_at(descriptor + 12)) {
+            if name_rva == 0 {
+                break;
+            }
+            let dll = offset_of(name_rva).and_then(text_at).unwrap_or_default();
+            let library = unsafe { libloading::Library::new(&dll) };
+            let mut thunk = offset_of(if lookup != 0 {
+                lookup
+            } else {
+                u32_at(descriptor + 16).unwrap_or(0)
+            });
+            while let Some(at) = thunk {
+                let Some(entry) = u64_at(at).filter(|entry| *entry != 0) else {
+                    break;
+                };
+                if entry & (1 << 63) == 0
+                    && let Some(name) = offset_of(entry as u32).and_then(|at| text_at(at + 2))
+                {
+                    let found = library.as_ref().is_ok_and(|library| {
+                        let mut symbol = name.clone().into_bytes();
+                        symbol.push(0);
+                        unsafe { library.get::<*const ()>(&symbol) }.is_ok()
+                    });
+                    if !found {
+                        missing.push(format!("{dll}!{name}"));
+                    }
+                }
+                thunk = Some(at + 8);
+            }
+            descriptor += 20;
+        }
+        if missing.is_empty() {
+            String::new()
+        } else {
+            format!("; imports this system lacks: {}", missing.join(", "))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unresolved_imports(_: &std::path::Path) -> String {
+        String::new()
+    }
+
     #[cfg(target_os = "linux")]
     unsafe fn load_like_the_engine(
         path: &std::path::Path,
@@ -456,8 +550,13 @@ mod fake {
         }
         *UI_THREAD.lock().unwrap() = Some(std::thread::current().id());
         let path = library_path();
-        let library = unsafe { load_like_the_engine(&path) }
-            .unwrap_or_else(|e| panic!("{} didn't load: {e:?}", path.display()));
+        let library = unsafe { load_like_the_engine(&path) }.unwrap_or_else(|e| {
+            panic!(
+                "{} didn't load: {e:?}{}",
+                path.display(),
+                unresolved_imports(&path)
+            )
+        });
         let abi: ArdiaAppAbiVersionFn = *unsafe { library.get(b"ArdiaAppAbiVersion\0") }.unwrap();
         let start: ArdiaAppStartFn = *unsafe { library.get(b"ArdiaAppStart\0") }.unwrap();
         let stop: ArdiaAppStopFn = *unsafe { library.get(b"ArdiaAppStop\0") }.unwrap();
