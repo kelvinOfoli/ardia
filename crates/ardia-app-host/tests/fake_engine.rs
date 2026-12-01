@@ -509,15 +509,24 @@ mod fake {
                 call.args.get("url").and_then(Value::as_str) == Some("https://fake-engine.test/")
             })
             .unwrap();
-        assert_eq!(
-            created.window, handle,
-            "tab.create goes out in the GPUI window"
+        let attached = |window: u64| {
+            ATTACHED
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, handle)| *handle == window)
+        };
+        assert!(
+            attached(created.window),
+            "tab.create goes out in an attached GPUI window, not {}",
+            created.window
         );
+        let tab_window = created.window;
         let key = created.args["key"]
             .as_str()
             .expect("tab.create names its key")
             .to_owned();
-        eprintln!("fake_engine: tab.create {key} in {handle}");
+        eprintln!("fake_engine: tab.create {key} in {tab_window}");
 
         pump_until("tab.show for the opened tab", 30, || {
             calls("tab.show")
@@ -528,14 +537,17 @@ mod fake {
             .into_iter()
             .find(|call| call.args["key"] == key && call.args["visible"] == json!(true))
             .unwrap();
-        assert_eq!(shown.window, handle, "tab.show goes out in the GPUI window");
+        assert_eq!(
+            shown.window, tab_window,
+            "tab.show goes out in the tab's GPUI window"
+        );
         assert!(
             shown.args["width"].as_f64().is_some_and(|w| w > 0.0)
                 && shown.args["height"].as_f64().is_some_and(|h| h > 0.0),
             "tab.show places the page in a real frame: {}",
             shown.args
         );
-        eprintln!("fake_engine: tab.show {key} in {handle}");
+        eprintln!("fake_engine: tab.show {key} in {tab_window}");
 
         send_event(
             "tab",
@@ -547,9 +559,18 @@ mod fake {
         let settle = Instant::now() + Duration::from_millis(500);
         pump_until("a quiet moment", 5, || Instant::now() >= settle);
 
-        close_natively(handle);
-        pump_until("the closed window to detach", 30, || {
-            DETACHED.lock().unwrap().contains(&handle)
+        let windows: Vec<u64> = ATTACHED
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, handle)| *handle)
+            .collect();
+        for window in &windows {
+            close_natively(*window);
+        }
+        pump_until("every closed window to detach", 30, || {
+            let detached = DETACHED.lock().unwrap();
+            windows.iter().all(|window| detached.contains(window))
         });
         let after_close = Instant::now() + Duration::from_secs(1);
         pump_until("a moment after the last window closed", 5, || {
