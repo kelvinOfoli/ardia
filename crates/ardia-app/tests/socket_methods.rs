@@ -1156,6 +1156,10 @@ fn window_closed(r: &Running, window: ardia_engine::EngineWindowId) -> bool {
     })
 }
 
+fn window_gone(r: &Running, window: ardia_engine::EngineWindowId) -> bool {
+    r.engine.window_info(window).is_err()
+}
+
 fn page_open(r: &Running, page: ardia_engine::EngineTabId) -> bool {
     r.engine.tab_info(page).is_ok_and(|info| !info.closed)
 }
@@ -1182,8 +1186,8 @@ fn a_tab_that_cannot_be_adopted_leaves_no_empty_hidden_window() {
     );
     let made = offscreen_window_of(&r).expect("an off-screen window was made");
     assert!(
-        window_closed(&r, made),
-        "the hidden window made for a tab it couldn't take is closed again"
+        window_gone(&r, made),
+        "the hidden window made for a tab it couldn't take is gone again"
     );
     assert!(page_open(&r, page), "the tab itself stays where it was");
 }
@@ -1197,11 +1201,20 @@ fn a_refused_request_never_closes_the_hidden_window_another_request_is_moving_in
     let refused = open_background(&r, &window, "https://refused.example");
     let waiting_page = r.app.engine_tab(&waiting).expect("a page");
     let refused_page = r.app.engine_tab(&refused).expect("a page");
+    let waiting_chrome = r.engine.tab_info(waiting_page).expect("info").tab_id;
     owns_from_shown_slots(&r);
     r.engine
-        .force_adoption(waiting_page, Some(ardia_engine::Adoption::Busy));
-    r.engine
         .force_adoption(refused_page, Some(ardia_engine::Adoption::Refused));
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = asked.clone();
+    r.engine.gate().hold(move |kind| {
+        let ardia_engine::mock_gate::HeldKind::Service { name, args, .. } = kind else {
+            return false;
+        };
+        name == "ac_cli_owns_tab"
+            && args["tab"].as_i64() == Some(i64::from(waiting_chrome))
+            && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+    });
     let path = r.path.clone();
     let engine = r.engine.clone();
     let (waiting_id, refused_id) = (waiting.to_string(), refused.to_string());
@@ -1209,15 +1222,10 @@ fn a_refused_request_never_closes_the_hidden_window_another_request_is_moving_in
         let line = json!({ "id": 900, "method": "offscreen", "params": { "tab": waiting_id } });
         writeln!(c.writer, "{line}").unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !engine.calls().iter().any(|call| {
-            matches!(
-                call,
-                MockCall::Window(_, ardia_engine::WindowCommand::SetInternal { on: true })
-            )
-        }) {
+        while engine.gate().held().is_empty() {
             assert!(
                 Instant::now() < deadline,
-                "the first request never made its window"
+                "the first request never reached its second ownership check"
             );
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1232,7 +1240,8 @@ fn a_refused_request_never_closes_the_hidden_window_another_request_is_moving_in
             events: Vec::new(),
         };
         let turned_down = other.call("offscreen", json!({ "tab": refused_id }));
-        engine.force_adoption(waiting_page, None);
+        engine.gate().stop_holding();
+        engine.gate().release_all();
         let mut reply = String::new();
         c.reader.read_line(&mut reply).unwrap();
         (serde_json::from_str::<Value>(&reply).unwrap(), turned_down)
@@ -1248,9 +1257,10 @@ fn a_refused_request_never_closes_the_hidden_window_another_request_is_moving_in
     assert_eq!(moved["result"]["ok"], true, "{moved}");
     let offscreen = offscreen_window_of(&r).expect("the hidden window");
     assert!(
-        !window_closed(&r, offscreen),
-        "the window the first request moved its tab into stays open"
+        !window_gone(&r, offscreen),
+        "the window the first request was moving its tab into stays open"
     );
+    assert!(page_open(&r, waiting_page));
 }
 
 #[test]
@@ -1279,22 +1289,76 @@ fn an_off_screen_tab_whose_close_is_held_back_is_closed_by_a_later_sweep() {
         ),
         "the cleanup asks the tab to close"
     );
-    wait_pumping(&r, || false, Duration::from_secs(1));
+    assert!(
+        wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) >= 2,
+            CLOSE_AFTER + Duration::from_secs(4)
+        ),
+        "a close the engine held back is asked for again by a later sweep"
+    );
     assert!(page_open(&r, page), "the engine held the close back");
     assert!(
-        !window_closed(&r, offscreen),
+        !window_gone(&r, offscreen),
         "the window stays while a tab is still in it"
     );
     r.engine.hold_closes(page, false);
     assert!(
         wait_pumping(
             &r,
-            || window_closed(&r, offscreen),
-            CLOSE_AFTER + Duration::from_secs(3)
+            || window_gone(&r, offscreen),
+            CLOSE_AFTER + Duration::from_secs(4)
         ),
         "a later sweep closes the tab and then the empty window"
     );
     assert!(!page_open(&r, page));
+}
+
+#[test]
+fn a_hidden_window_whose_close_is_held_back_is_closed_by_a_later_sweep() {
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r.app.engine_tab(&hidden).expect("a page");
+    owns_from_shown_slots(&r);
+    r.engine.set_service_handler("ac_cli_control", |_, _| {
+        Ok(json!({ "state": "on", "connections": 0 }))
+    });
+    let hidden_id = hidden.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
+    assert_eq!(reply["result"]["ok"], true, "{reply}");
+    let offscreen = offscreen_window_of(&r).expect("an off-screen window");
+    r.engine.hold_window_closes(offscreen, true);
+    control_status(&r, 1);
+    control_status(&r, 0);
+    assert!(
+        wait_pumping(
+            &r,
+            || !page_open(&r, page) && window_closed(&r, offscreen),
+            CLOSE_AFTER + Duration::from_secs(4)
+        ),
+        "the cleanup closes the tab and asks the empty window to close"
+    );
+    assert!(
+        !window_gone(&r, offscreen),
+        "the engine held the window back"
+    );
+    let asked_once = r
+        .engine
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, MockCall::Window(w, ardia_engine::WindowCommand::Close) if *w == offscreen))
+        .count();
+    r.engine.hold_window_closes(offscreen, false);
+    assert!(
+        wait_pumping(
+            &r,
+            || window_gone(&r, offscreen),
+            CLOSE_AFTER + Duration::from_secs(4)
+        ),
+        "a window whose close didn't happen is asked again on a later sweep ({asked_once} asks while held)"
+    );
 }
 
 #[test]

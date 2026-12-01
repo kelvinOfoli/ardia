@@ -96,6 +96,7 @@ struct MockState {
     auto_pip: bool,
     forced_adoptions: HashMap<EngineTabId, Adoption>,
     held_closes: HashSet<EngineTabId>,
+    held_window_closes: HashSet<EngineWindowId>,
     video_upscaling: bool,
     pages_pick_display_media: bool,
     tracing: bool,
@@ -572,6 +573,15 @@ impl MockBrowserEngine {
             state.held_closes.insert(tab);
         } else {
             state.held_closes.remove(&tab);
+        }
+    }
+
+    pub fn hold_window_closes(&self, window: EngineWindowId, held: bool) {
+        let mut state = self.state.lock();
+        if held {
+            state.held_window_closes.insert(window);
+        } else {
+            state.held_window_closes.remove(&window);
         }
     }
 
@@ -1305,6 +1315,7 @@ impl BrowserEngine for MockBrowserEngine {
                 }
                 WindowCommand::SetInternal { on } => state.window(window)?.info.internal = *on,
                 WindowCommand::SetAutomation { on } => state.window(window)?.info.automation = *on,
+                WindowCommand::Close if state.held_window_closes.contains(&window) => {}
                 WindowCommand::Close => {
                     let tabs = state.window(window)?.tabs.clone();
                     let asking = tabs.iter().copied().find(|tab| {
@@ -1513,6 +1524,15 @@ impl BrowserEngine for MockBrowserEngine {
         profile: EngineProfileId,
     ) -> EngineResult<Vec<EngineTabId>> {
         let mut state = self.state.lock();
+        if state
+            .profiles
+            .get(&profile)
+            .is_some_and(|entry| entry.released)
+        {
+            return Err(EngineError::bad_argument(
+                "a released profile has no tabs to list",
+            ));
+        }
         let tabs = state.window(window)?.tabs.clone();
         Ok(tabs
             .into_iter()
