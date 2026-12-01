@@ -15,7 +15,8 @@
 # Mac, such as FSEvents under load). GPUI_CHECKS_HERE=1 runs it in this shell without a slot.
 #
 # check compiles every crate in the workspace, third_party/gpui included, with all its targets.
-# Linux and Windows run check, clippy and test; fmt, schema and bundle run on macOS.
+# Linux and Windows run check, clippy and test; fmt, schema and bundle run on macOS. On Windows the test groups
+# run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
 # attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
 # dialogs opens the app's start-up dialogs on an attached platform and answers them with real input (Linux, Windows).
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
@@ -214,9 +215,11 @@ PY
           local start=$SECONDS
           local status=0
           local selection
+          local bounded=("$repo/scripts/agent/deadline" --timeout 2400 --)
+          case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) bounded=() ;; esac
           for selection in "$@"; do
             read -ra selection <<<"$selection"
-            "$repo/scripts/agent/deadline" --timeout 2400 -- cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
+            ${bounded[@]+"${bounded[@]}"} cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
           done
           echo "$status $((SECONDS - start))" >"$logs/$name.status"
         }

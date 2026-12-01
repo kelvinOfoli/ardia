@@ -720,7 +720,7 @@ fn data_left_by_a_removal_is_deleted_on_the_next_rescan() {
 
 #[test]
 fn a_fetch_that_times_out_after_sharing_restarts_is_not_counted_in_the_new_period() {
-    let started = crate::telemetry::test_client::start(true);
+    let started = crate::telemetry::test_client::start_shared(true);
     let dir = tempfile::tempdir().unwrap();
     write_plugin(
         dir.path(),
@@ -2216,7 +2216,7 @@ mod official_installs {
 
     #[test]
     fn a_download_that_doesnt_match_counts_its_cause() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_shared(true);
         let dir = tempfile::tempdir().unwrap();
         let archive = good_archive("kit");
         let (service, _env) = official_service(dir.path(), &archive);
@@ -2416,7 +2416,7 @@ mod official_updates_flow {
 
     #[test]
     fn an_update_download_that_cant_be_unpacked_counts_its_cause() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_shared(true);
         let dir = tempfile::tempdir().unwrap();
         let next = b"not a gzip file at all".to_vec();
         let (service, _) = installed_then_pinned(dir.path(), &next);
@@ -2532,7 +2532,7 @@ mod official_updates_flow {
 
     #[test]
     fn an_approval_of_the_bundled_copy_keeps_an_update_that_asks_for_more() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_shared(true);
         let dir = tempfile::tempdir().unwrap();
         let next = archive("1.1.0", r#","permissions":{"storage":true}"#);
         let (service, next_sha) = installed_then_pinned(dir.path(), &next);
@@ -2688,7 +2688,7 @@ mod program_links {
 
     #[test]
     fn a_conflict_can_be_cleared_and_relinked() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_shared(true);
         let dir = tempfile::tempdir().unwrap();
         let (service, data) = linked_service(dir.path(), true);
         std::fs::create_dir_all(data.join("bin")).unwrap();

@@ -247,6 +247,7 @@
       });
 
     const hidingRule = /^[a-z0-9.-]+##[^+^\s][^\n{}]*$/;
+    const savedHidingRule = /^[a-z0-9.-]+##(?![+^\s])(?!.*\/\*)[^\0-\x1f\x7f\x85\u2028\u2029{}]+$/;
     const lines = (content) => content.split("\n").map((l) => l.trim());
     const core = () => {
       const background = chrome.extension.getBackgroundPage && chrome.extension.getBackgroundPage();
@@ -269,7 +270,7 @@
         .then(() => {
           if (!strings(filters)) throw new Error("not a hiding rule");
           for (const f of filters) {
-            if (f.length > 1024 || !hidingRule.test(f)) throw new Error("not a hiding rule");
+            if (f.length > 1024 || !savedHidingRule.test(f)) throw new Error("not a hiding rule");
             document.createDocumentFragment().querySelector(f.slice(f.indexOf("##") + 2));
           }
           return userFilters();

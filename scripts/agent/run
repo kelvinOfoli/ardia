@@ -224,13 +224,21 @@ if [[ -x "$here/ci-status" ]]; then
   esac
   rm -f "$waited"
 fi
+limit_pause() {
+  local reset now_s
+  reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql] | map(select(.remaining == 0) | .reset) | max // 0' 2>/dev/null)
+  now_s=$(date +%s)
+  if [[ "$reset" =~ ^[0-9]+$ ]] && ((reset > now_s)); then echo $((reset - now_s + 5)); else echo 60; fi
+}
 if [[ -z "$conclusion" ]]; then
   state=""
   pause=${AC_RUN_FIRST_POLL:-60}
   while :; do
     sleep "$pause"
     pause=${AC_RUN_POLL:-30}
-    state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=60; }
+    state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=$(limit_pause); }
+    left=$((deadline - $(date +%s)))
+    ((pause > left)) && pause=$((left > 1 ? left : 1))
     [[ "$state" == completed* ]] && break
     if (($(date +%s) >= deadline)); then
       say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"

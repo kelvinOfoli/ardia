@@ -22,7 +22,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCoverFocus } from "./coverFocus";
 import { reducedMotionMs, tabsCurve, tabsMotion, trayMotion } from "./motion";
 import { useTheme } from "./theme";
-import { floatingSheetLayout, menuLayout, sheetInk } from "./tokens";
+import { concentricRadius, floatingSheetLayout, menuLayout, sheetInk, tabsLayout } from "./tokens";
+import { screenCornerRadius } from "../../state/app/displayCorner";
 import { useReduceMotion, useScreenReader } from "./contrast";
 import { MenuFrostProvider } from "./Menu";
 import { useDesign } from "./design";
@@ -36,6 +37,7 @@ const SHEET_REDUCED_MS = reducedMotionMs(trayMotion.reduced);
 const HIDE_FALLBACK_MS = 900;
 const DIM_TRAVEL_RADII = 8;
 const AT_TOP_SLOP = 0.5;
+const FLOATING_BOTTOM_RADIUS = concentricRadius(screenCornerRadius(tabsLayout.displayCornerRadius), floatingSheetLayout.inset);
 
 export const sheetMaxHeight = (height: number, safeTop: number) => Math.max(height - safeTop - menuLayout.sheetTopGap, 0);
 
@@ -388,7 +390,7 @@ function FloatingCard({ gesture, panel, motion: { shown, rest, drag, halfRest, s
   const bottom = useAnimatedStyle(() => ({ transform: [{ translateY: -Math.min(rest.value + drag.value, halfRest.value) }] }));
   const bottomCorners = useAnimatedStyle(() => {
     const window = Math.min(rest.value + drag.value, halfRest.value);
-    const radius = (halfRest.value > 0 ? clampedProgress(window, halfRest.value) : 0) * (floatingSheetLayout.bottomRadius / scale);
+    const radius = (halfRest.value > 0 ? clampedProgress(window, halfRest.value) : 0) * (FLOATING_BOTTOM_RADIUS / scale);
     return { borderBottomLeftRadius: radius, borderBottomRightRadius: radius };
   });
   const handle = floatingSheetLayout.grabber;

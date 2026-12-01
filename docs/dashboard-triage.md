@@ -132,7 +132,7 @@ a place to see each name with its raw offset. The summary line says how many pla
 frames of the crashes it shows the same way, and each crash row says how many native frames were named. A browser crash that failed an engine check also lists, under **Task posted from:**, the frames of the code that queued the task it was running (`PostedTask` in `$exception_list`, up to 17), below the crash's own 40. Hermes frames
 stay raw.
 
-Android's Material You switch is retired (#4985): every Android phone runs the iPhone's design. From that version `material_you_turned_on` stops arriving and `material_you_turned_off` counts the phones moved back from Material You once at launch; it should fall to zero within a few versions. `app_launched.material_colors` reads `not_material` on every launch. The Material counts below came only from phones with it on, except `find_closed_bar`.
+Android's Material You switch was removed for one day (#4985, 2026-11-30) and is back (2026-12-01). Builds from that day send no `material_you_turned_on`, count each phone moved back at launch on `material_you_turned_off`, and read `app_launched.material_colors` as `not_material`; discount that spike. From the next version both counts mean the switch in Settings › Appearance again. The Material counts below come only from phones with it on, except `find_closed_bar`.
 
 Android search reports full-screen sheet expansions as the consent-gated daily `usage_counts.search_sheet_expanded` count on `ardia-phone`. Incognito expansions do not count. Compare it with `searches` to track use of the expanded result list; neither count includes queries or page content.
 

@@ -25,6 +25,7 @@ on:
       - "packages/*/tsconfig.json"
       - "packages/ardiacore/scripts/**"
       - "packages/ardiacore/ios/ArdiaLittleFitMath.h"
+      - "packages/ardiacore/ios/ArdiaContentBlocker.mm"
       - "packages/ardiacore/ios/ArdiaWindowController.mm"
       - "packages/ardiacore/ios/page_script.js"
       - "packages/shell/ios/BangListFetch.swift"

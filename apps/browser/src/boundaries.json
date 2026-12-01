@@ -1636,11 +1636,12 @@
   {
    "id": "content-blocker-write:hideElements",
    "source": "page",
-   "guard": "hidingFilter (one line, picker grammar, 1,024 characters) in the app; savedHidingRule and querySelector in the Mac extension page; HidingRule and querySelector on Linux (the bridge's own pattern is older, #3570)",
+   "guard": "hidingFilter (one line, picker grammar, 1,024 characters) in the app; savedHidingRule and querySelector in the Mac extension page; HidingRule in the Linux layer and the Mac's savedHidingRule and querySelector in the Linux bridge",
    "checks": [
     "apps/browser/src/state/site/hiddenElements.ts#hidingFilter",
     "packages/ardiacore/ios/ArdiaContentBlocker.mm#savedHidingRule",
-    "engine/ardiacore-linux/content-blocker/ardia-linux-bridge.js#hideElements"
+    "engine/ardiacore-linux/content-blocker/ardia-linux-bridge.js#hideElements",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_site_controls.cc#HidingRule"
    ],
    "findings": [
     "A1",

@@ -181,7 +181,7 @@ impl Lab {
         let quiet_telemetry = (!options.telemetry).then(crate::telemetry::test_client::serial);
         let telemetry = options
             .telemetry
-            .then(|| crate::telemetry::test_client::start(true));
+            .then(|| crate::telemetry::test_client::start_shared(true));
         let data = options
             .data_dir
             .then(|| tempfile::tempdir().expect("data dir"));

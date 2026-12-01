@@ -2698,20 +2698,23 @@ open through the pulled card in the redesign; and the host pill stays mounted wi
 which the bar's fold needs. No new telemetry: `deck_pulls_hitched` keeps watching the swipe into the deck, and
 `card_opens_waited` the card opens.
 
-### One design on both phones (the owner, 2026-11-30, #4985)
+### Android's default design is the iPhone's (the owner, 2026-11-30, #4985)
 
 "I want the UI of Android to be fully similar to iPhone ... use Material icons and all but other things should be
-same." Android now runs the iPhone's design everywhere; only the icons (Material Symbols in place of SF Symbols) and
+same." With Material You off, Android runs the iPhone's design everywhere; only the icons (Material Symbols in place of SF Symbols) and
 Android's own system behaviour (Back, edge-to-edge insets, the share sheet, a row tap flipping a switch, the start bar
 staying under the rising tray) differ.
 
-- The Material You switch and Dynamic Colors are gone from Settings › Appearance, and Tabs no longer locks Grid
-  behind it. A phone that had it on is moved back once at launch (`retireMaterialYou`, counted on
-  `material_you_turned_off`). Dynamic Colors only fed the Material scheme, so it went with the switch. The Material
-  layout code below is no longer reachable from the app.
+- The Material You switch stays (the owner, 2026-12-01: "bring back the material toggle on android"). For one day
+  (#4985, acbff3723a) the switch and Dynamic Colors were removed and a phone with it on was moved back at launch:
+  that read "fully similar to iPhone" as "one design", which the owner never asked for. "Fully similar" is about the
+  default design, with the switch off. Material You is an opt-in design in Settings › Appearance, and nothing turns
+  it off except the person using the phone. A phone moved back during that day has to turn it on again.
 - Drawn menus on Android take the iPhone's native context-menu look (`iPhoneMenuLook`: 250 wide, 30.5 radius, 17 pt
   labels, leading checks, glass, 9 pt divider bands with a rule inset 24), where they were Material's 16 radius solid
-  menu. Confirmations are the iPhone's centred card, not a Material AlertDialog.
+  menu. Confirmations are the iPhone's centred card, not a Material AlertDialog. With Material You on, menus are
+  `MaterialMenu` and confirmations the Material dialog (`MaterialDialogCard` in `ActionSheet.tsx`), on the phone's
+  scheme.
 - Sheets have the iPhone's 36 × 5 grabber and 10 pt top gap; full sheets (Settings) start at the safe area with the
   display's bottom corners; the floating bar casts the iPhone's shadow; dark chrome is `#2C2C2E`; the hero button is
   63⅓ pt.
@@ -2721,6 +2724,25 @@ staying under the rising tray) differ.
   the iPhone's values on both.
 - Still different, by surface: Settings is SwiftUI on iPhone and hand-built on Android, whose bar buttons are plain
   text and a chevron where iPhone has glass capsules; the page menu is SwiftUI on iPhone; text is Roboto on Android.
+
+### Nested corners (the owner, 2026-11-30)
+
+A rounded shape inside another takes the outer corner less the distance between them (inner radius + padding = outer
+radius), on iPhone and Android alike. Derive it, never type it: `concentricRadius(outer, inset)` in `ui/tokens.ts`,
+`Radius.concentric(outer, inset)` in Swift (`ArdiaDesign/Tokens.swift`) and Kotlin (`com.ardia.design.Radius`), and
+`ContainerRelativeShape` inside a home-screen widget, whose corner the system picks. When the two insets differ, pass
+the larger one. A full pill or circle that does not reach the corner keeps its own shape. Where it held a literal:
+
+- the page menu's top card in the iPhone sheet and Android's floating sheet (38 less 12, 26); the floating sheet's
+  bottom (the screen's corner less its 8 pt inset, `FLOATING_BOTTOM_RADIUS` in `Sheet.tsx`, was a fixed 50);
+- the drawn menu's press pill (30.5 less 10 on Android, 16 less 6 on iPhone) and the menus' and confirmation card's
+  frost inside their 0.5 and 0.33 pt rims; the confirmation card takes its own 31 corner, and its buttons 31 less
+  17.6 (the larger of their 16.3 side and 17.6 bottom insets, so the gap never dips under either); the toast's tile (16 less 12); the search panel's last row and its scrub highlight when the panel rounds all
+  four corners, on iPad and in the command bar (its radius less the 8 pt rows inset);
+- the deck's From Your Mac badge (each card's corner less 10: 3 in the grid, 6 on the pile and Material cards, 10 on
+  the arc); the Spaces banner wraps its Fix button (12 + 12, 24); the sync sketch's phone screen (22 less 4);
+- the Search widget's field and mic (`ContainerRelativeShape` on iPhone; 26 less 16, 10 dp, on Android); the share
+  sheet's action tiles (20 less 16, 4).
 
 ### Material You, a switch in Android Settings (the owner, 2026-11-20)
 
