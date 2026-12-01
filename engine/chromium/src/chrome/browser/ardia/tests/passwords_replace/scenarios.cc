@@ -772,9 +772,15 @@ int main(int argc, char** argv) {
       {"ProfileTeardownAnswersOnce", &ProfileTeardownAnswersOnce},
       {"BadRequestsAreRefused", &BadRequestsAreRefused},
   };
+  int ran = 0;
   for (const auto& [name, scenario] : scenarios) {
     if (argc > 1 && std::strcmp(argv[1], name) != 0) continue;
     scenario();
+    ++ran;
+  }
+  if (ran == 0) {
+    std::fprintf(stderr, "no scenario named %s\n", argv[1]);
+    return 1;
   }
   std::puts("passwords replace scenarios passed");
 }
