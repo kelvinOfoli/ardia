@@ -1,5 +1,5 @@
 import { asSecret, isSecret, reveal, type Secret } from "@ardia/core";
-import { keychainDelete, keychainGetSecret, keychainSetSecret } from "../../platform/keychain";
+import { keychainDelete, keychainGetSecret, keychainReadSecret, keychainSetSecret } from "../../platform/keychain";
 import { devTestValue } from "../../platform/launchConfig";
 import { namesRateLimit } from "./githubLimits";
 import { LiveError, type LiveSourceId } from "./types";
@@ -75,6 +75,7 @@ const TOKEN_KIND = { github: "oauthToken", bitbucket: "apiToken", notion: "apiTo
 
 const account = (source: LiveSourceId) => (mock ? `mock:${source}` : source);
 export const getSecret = (source: LiveSourceId): Promise<LiveToken | null> => keychainGetSecret(account(source), TOKEN_KIND[source]);
+export const readSecret = (source: LiveSourceId) => keychainReadSecret(account(source), TOKEN_KIND[source]);
 export const setSecret = (source: LiveSourceId, secret: LiveToken) => keychainSetSecret(account(source), secret);
 export const deleteSecret = (source: LiveSourceId) => keychainDelete(account(source));
 
@@ -98,6 +99,28 @@ export function googleTokensOf(stored: LiveToken): GoogleTokens {
     client_secret: asSecret("oauthClientSecret", raw.client_secret),
   };
 }
+
+export type GithubTokens = { access_token: Secret<"oauthToken">; refresh_token: Secret<"oauthToken"> | null; expires_at: number | null; client_id: string | null };
+
+export function githubTokensOf(stored: LiveToken): GithubTokens {
+  const text = reveal(stored);
+  let raw: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    raw = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {}
+  if (!raw) return { access_token: asSecret("oauthToken", text), refresh_token: null, expires_at: null, client_id: null };
+  if (!isText(raw.access_token)) throw new LiveError("signedOut", "The saved GitHub sign-in can't be read");
+  return {
+    access_token: asSecret("oauthToken", raw.access_token),
+    refresh_token: isText(raw.refresh_token) ? asSecret("oauthToken", raw.refresh_token) : null,
+    expires_at: typeof raw.expires_at === "number" ? raw.expires_at : null,
+    client_id: isText(raw.client_id) ? raw.client_id : null,
+  };
+}
+
+export const storedGithubTokens = (tokens: GithubTokens): LiveToken =>
+  asSecret("oauthToken", JSON.stringify({ access_token: reveal(tokens.access_token), refresh_token: tokens.refresh_token ? reveal(tokens.refresh_token) : null, expires_at: tokens.expires_at, client_id: tokens.client_id }));
 
 export const storedGoogleTokens = (tokens: GoogleTokens): LiveToken =>
   asSecret("oauthToken", JSON.stringify({ access_token: reveal(tokens.access_token), refresh_token: reveal(tokens.refresh_token), expires_at: tokens.expires_at, client_secret: reveal(tokens.client_secret) }));

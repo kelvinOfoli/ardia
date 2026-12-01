@@ -1,10 +1,11 @@
 import { CONFLUENCE_CQL, DRIVE_QUERY, mapBitbucket, mapConfluence, mapDrive, mapNotion, NOTION_SEARCH_BODY, type BitbucketPR, type BitbucketStatuses, type ConfluenceSearch, type DriveFiles, type NotionSearch, type NotionUsers } from "./documents";
 import { createGithubClient } from "./githubClient";
 import { asSecret, sameSecret } from "@ardia/core";
-import { basic, bearer, deleteSecret, endpoints, form, getSecret, googleTokensOf, request, setSecret as keychainSaveToken, storedGoogleTokens, type GoogleTokens, type LiveToken } from "./net";
+import { basic, bearer, deleteSecret, endpoints, form, getSecret, githubTokensOf, googleTokensOf, readSecret, request, setSecret as keychainSaveToken, storedGithubTokens, storedGoogleTokens, type GithubTokens, type GoogleTokens, type LiveToken } from "./net";
 import { live, setAccount, updateConfig } from "./store";
 import { LiveError, type CompletionState, type LiveAccount, type LiveFolder, type LiveItem, type LiveSourceId } from "./types";
 import { symbolIcon } from "../../lib/customIcon";
+import { noteLiveGithubKeychainUnreadable, noteLiveGithubRefresh } from "../telemetry/liveGithub";
 
 export type LiveSource = {
   id: LiveSourceId;
@@ -25,7 +26,7 @@ async function secret(source: LiveSourceId): Promise<LiveToken> {
   return value;
 }
 
-type GithubAccount = { scope: string; token: LiveToken; busy: number };
+type GithubAccount = { scope: string; token: LiveToken; generation: number | null; busy: number };
 
 const githubAccounts = new Map<string, GithubAccount>();
 let githubAccountCount = 0;
@@ -42,19 +43,87 @@ function forgetGithubAccounts() {
   releaseGithubAccounts();
 }
 
+const RENEW_BEFORE_EXPIRY_MS = 60_000;
+
+async function storedGithubSignIn(): Promise<GithubTokens> {
+  const read = await readSecret("github");
+  if (read.status === "error") {
+    noteLiveGithubKeychainUnreadable();
+    throw new LiveError("other", "The Keychain couldn't be read");
+  }
+  if (read.status === "missing") throw new LiveError(live().accounts.github ? "signedOut" : "notConfigured", "Not signed in");
+  return githubTokensOf(read.value);
+}
+
+const expiresSoon = (tokens: GithubTokens) => tokens.expires_at !== null && tokens.expires_at <= Date.now() + RENEW_BEFORE_EXPIRY_MS;
+
+const textOf = (value: unknown) => (typeof value === "string" && value ? value : null);
+const expiryOf = (seconds: unknown) => (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : null);
+
+function adoptGithubToken(renewed: LiveToken, ...replaced: LiveToken[]) {
+  for (const account of githubAccounts.values()) if (replaced.some((old) => sameSecret(account.token, old))) account.token = renewed;
+}
+
+let renewing: Promise<GithubTokens | null> | null = null;
+
+function renewGithub(failed: LiveToken): Promise<GithubTokens | null> {
+  renewing ??= renewStoredGithub(failed, githubGeneration).finally(() => {
+    renewing = null;
+  });
+  return renewing;
+}
+
+async function renewStoredGithub(failed: LiveToken, generation: number): Promise<GithubTokens | null> {
+  const stored = await storedGithubSignIn();
+  if (generation !== githubGeneration) throw new LiveError("signedOut", "Not signed in");
+  if (!sameSecret(stored.access_token, failed) && !expiresSoon(stored)) {
+    adoptGithubToken(stored.access_token, failed);
+    return stored;
+  }
+  const clientId = stored.client_id ?? live().config.githubClientId;
+  if (!stored.refresh_token || !clientId) return null;
+  const json = await request<{ access_token?: string; refresh_token?: string; expires_in?: number; error?: string }>(`${endpoints.githubWeb}/login/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form({ client_id: clientId, grant_type: "refresh_token", refresh_token: stored.refresh_token }),
+  });
+  const access = textOf(json.access_token);
+  if (!access) {
+    noteLiveGithubRefresh("refused");
+    throw new LiveError("signedOut", "GitHub didn't renew the sign-in");
+  }
+  if (generation !== githubGeneration) throw new LiveError("signedOut", "Not signed in");
+  const rotated = textOf(json.refresh_token);
+  const renewed: GithubTokens = {
+    access_token: asSecret("oauthToken", access),
+    refresh_token: rotated ? asSecret("oauthToken", rotated) : stored.refresh_token,
+    expires_at: expiryOf(json.expires_in),
+    client_id: clientId,
+  };
+  await setSecret("github", storedGithubTokens(renewed));
+  adoptGithubToken(renewed.access_token, stored.access_token, failed);
+  noteLiveGithubRefresh("renewed");
+  return renewed;
+}
+
 async function withStoredGithubAccount<T>(run: (scope: string) => Promise<T>): Promise<T> {
   const generation = githubGeneration;
-  const token = await secret("github");
+  let tokens = await storedGithubSignIn();
   if (generation !== githubGeneration) throw new LiveError("signedOut", "Not signed in");
-  return withGithubAccount(token, generation, run);
+  if (expiresSoon(tokens)) {
+    tokens = (await renewGithub(tokens.access_token)) ?? tokens;
+    if (generation !== githubGeneration) throw new LiveError("signedOut", "Not signed in");
+  }
+  return withGithubAccount(tokens.access_token, generation, run);
 }
 
 async function withGithubAccount<T>(token: LiveToken, storedGeneration: number | null, run: (scope: string) => Promise<T>): Promise<T> {
   let account = [...githubAccounts.values()].find((a) => sameSecret(a.token, token));
   if (!account) {
-    account = { scope: `github-account-${++githubAccountCount}`, token, busy: 0 };
+    account = { scope: `github-account-${++githubAccountCount}`, token, generation: storedGeneration, busy: 0 };
     githubAccounts.set(account.scope, account);
   }
+  if (storedGeneration !== null) account.generation = storedGeneration;
   if (storedGeneration === githubGeneration) keptGithub = { scope: account.scope, generation: storedGeneration };
   account.busy++;
   try {
@@ -77,9 +146,21 @@ function githubToken(scope: string): LiveToken {
 
 export const githubAccountsHeld = () => githubAccounts.size;
 
-const githubClient = createGithubClient((scope, payload, onHeaders) =>
-  request(endpoints.githubGraphql, { method: "POST", headers: { Authorization: bearer(githubToken(scope)), "Content-Type": "application/json" }, body: JSON.stringify(payload) }, onHeaders),
-);
+const githubClient = createGithubClient(async (scope, payload, onHeaders) => {
+  const attempt = (token: LiveToken) =>
+    request<unknown>(endpoints.githubGraphql, { method: "POST", headers: { Authorization: bearer(token), "Content-Type": "application/json" }, body: JSON.stringify(payload) }, onHeaders);
+  const sent = githubToken(scope);
+  try {
+    return await attempt(sent);
+  } catch (error) {
+    const account = githubAccounts.get(scope);
+    if (!(error instanceof LiveError) || error.kind !== "signedOut" || !account || account.generation !== githubGeneration) throw error;
+    if (sameSecret(account.token, sent) && !(await renewGithub(sent))) throw error;
+    const renewed = githubToken(scope);
+    if (sameSecret(renewed, sent)) throw error;
+    return attempt(renewed);
+  }
+});
 
 const github: LiveSource = {
   id: "github",
@@ -203,14 +284,15 @@ export const SOURCES: Record<LiveSourceId, LiveSource> = { github, bitbucket, no
 
 const account = (login: string, name: string | null, avatar: string | null): LiveAccount => ({ login, name, avatar, connectedAt: Date.now() });
 
-export async function connectGithub(typed: string) {
-  const token = asSecret("oauthToken", typed.trim());
-  const viewer = await withGithubAccount(token, null, (scope) => githubClient.viewer(scope));
+async function connectGithubTokens(tokens: GithubTokens) {
+  const viewer = await withGithubAccount(tokens.access_token, null, (scope) => githubClient.viewer(scope));
   if (!viewer) throw new LiveError("signedOut", "GitHub didn't accept the token");
-  await setSecret("github", token);
+  await setSecret("github", tokens.refresh_token ? storedGithubTokens(tokens) : tokens.access_token);
   forgetGithubAccounts();
   setAccount("github", account(viewer.login, viewer.name, viewer.avatarUrl));
 }
+
+export const connectGithub = (typed: string) => connectGithubTokens({ access_token: asSecret("oauthToken", typed.trim()), refresh_token: null, expires_at: null, client_id: null });
 
 export type DeviceFlow = { userCode: string; verificationUri: string; expiresAt: number; done: Promise<void>; cancel(): void };
 
@@ -227,12 +309,16 @@ export async function startGithubDeviceFlow(clientId: string): Promise<DeviceFlo
     while (!cancelled && Date.now() < expiresAt) {
       await new Promise((r) => setTimeout(r, interval));
       if (cancelled) break;
-      const json = await request<{ access_token?: string; error?: string; interval?: number }>(`${endpoints.githubWeb}/login/oauth/access_token`, {
+      const json = await request<{ access_token?: string; refresh_token?: string; expires_in?: number; error?: string; interval?: number }>(`${endpoints.githubWeb}/login/oauth/access_token`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: form({ client_id: clientId, device_code: deviceCode, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }),
       });
-      if (json.access_token) return connectGithub(json.access_token);
+      const access = textOf(json.access_token);
+      if (access) {
+        const refresh = textOf(json.refresh_token);
+        return connectGithubTokens({ access_token: asSecret("oauthToken", access), refresh_token: refresh ? asSecret("oauthToken", refresh) : null, expires_at: expiryOf(json.expires_in), client_id: clientId });
+      }
       if (json.error === "slow_down") interval = (json.interval ?? interval / 1000 + 5) * 1000;
       else if (json.error && json.error !== "authorization_pending") throw new LiveError("signedOut", json.error === "access_denied" ? "Access was denied" : "GitHub didn't finish signing in");
     }
