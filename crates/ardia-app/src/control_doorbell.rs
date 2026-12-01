@@ -1370,8 +1370,8 @@ pub fn present(
     let count = buttons.len();
     let carried = question.asked_under;
     cx.spawn(async move |_| {
-        let _counting = carried.enter();
         let choice = answer.await.ok().filter(|index| *index < count);
+        let _counting = carried.enter();
         settle_open_prompt(ask, PromptResult::Chose(choice));
     })
     .detach();
