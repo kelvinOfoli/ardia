@@ -1264,9 +1264,27 @@ pub const RUNNING_DETAIL: &str =
 pub const BACKUP_TITLE: &str = "Ardia couldn't start";
 pub const BACKUP_DETAIL: &str = "Before its first start, the new Ardia keeps a copy of your tabs and settings, and that copy couldn't be saved. Nothing was changed. Check that your disk has free space, then open Ardia again.";
 
+static START_FAILURE: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
+
+pub fn start_failure_line(title: &str, detail: &str) -> String {
+    format!("{title}\n\n{detail}")
+}
+
+pub fn note_start_failure(title: &str, detail: &str) {
+    let text = start_failure_line(title, detail).replace('\0', " ");
+    if let Ok(text) = std::ffi::CString::new(text) {
+        let _ = START_FAILURE.set(text);
+    }
+}
+
+pub fn start_failure_text() -> Option<&'static std::ffi::CStr> {
+    START_FAILURE.get().map(std::ffi::CString::as_c_str)
+}
+
 pub fn refuse_beside(pid: u32, background: bool) -> i32 {
     log::error!("another app (pid {pid}) holds this data folder's engine; not starting beside it");
     record_startup_failure(BESIDE_REFUSALS);
+    note_start_failure(RUNNING_TITLE, RUNNING_DETAIL);
     if !background {
         alert(RUNNING_TITLE, RUNNING_DETAIL);
     }
@@ -1280,6 +1298,7 @@ pub const ENGINE_REFUSALS: &str = "gpui_refused_without_engine";
 pub fn refuse_without_engine(problem: &str, background: bool) -> i32 {
     log::error!("not starting on this data folder without its engine: {problem}");
     record_startup_failure(ENGINE_REFUSALS);
+    note_start_failure(ENGINE_TITLE, ENGINE_DETAIL);
     if !background {
         alert(ENGINE_TITLE, ENGINE_DETAIL);
     }
@@ -1288,14 +1307,14 @@ pub fn refuse_without_engine(problem: &str, background: bool) -> i32 {
 
 pub const FOREIGN_REFUSALS: &str = "gpui_refused_foreign_profile";
 
+pub const FOREIGN_DETAIL: &str = "Ardia's engine opened a different profile folder than Ardia's own, so Ardia stopped before using it. Nothing was changed. Quit any other copy of Ardia, then open Ardia again.";
+
 pub fn refuse_foreign_profile(problem: &str, background: bool) -> i32 {
     log::error!("the engine took a profile this app didn't ask for, so not starting: {problem}");
     record_startup_failure(FOREIGN_REFUSALS);
+    note_start_failure(BACKUP_TITLE, FOREIGN_DETAIL);
     if !background {
-        alert(
-            BACKUP_TITLE,
-            "Ardia's engine opened a different profile folder than Ardia's own, so Ardia stopped before using it. Nothing was changed. Quit any other copy of Ardia, then open Ardia again.",
-        );
+        alert(BACKUP_TITLE, FOREIGN_DETAIL);
     }
     6
 }
@@ -1365,11 +1384,7 @@ pub fn refusal_details(refusal: &Refusal) -> String {
     .join("\n")
 }
 
-pub fn answer_refusal(
-    refusal: &Refusal,
-    host: Option<&mut dyn RefusalHost>,
-    pending: Option<&PendingCounts>,
-) -> Answer {
+fn note_refusal(refusal: &Refusal, pending: Option<&PendingCounts>) {
     log::error!("couldn't keep a copy of the React Native documents: {refusal}");
     if let Some(pending) = pending {
         pending.note(ADOPTION_FAILURES);
@@ -1377,28 +1392,207 @@ pub fn answer_refusal(
             pending.note(INCOMPLETE_READS);
         }
     }
+}
+
+fn settle_choice(
+    refusal: &Refusal,
+    choice: Choice,
+    pending: Option<&PendingCounts>,
+) -> Option<Answer> {
+    match choice {
+        Choice::Quit => Some(Answer::Quit),
+        Choice::CopyDetails => None,
+        Choice::ContinueWithoutBackup => {
+            log::warn!(
+                "starting without a backup of {} this time, at the person's choice ({})",
+                refusal.data_dir.display(),
+                refusal.reason.kind()
+            );
+            if let Some(pending) = pending {
+                pending.note(SKIPPED_BACKUPS);
+            }
+            Some(Answer::ContinueWithoutBackup)
+        }
+    }
+}
+
+pub fn answer_refusal(
+    refusal: &Refusal,
+    host: Option<&mut dyn RefusalHost>,
+    pending: Option<&PendingCounts>,
+) -> Answer {
+    note_refusal(refusal, pending);
     let Some(host) = host else {
         return Answer::Quit;
     };
     let dialog = refusal_dialog(refusal);
     for _ in 0..MAX_ASKS {
-        match host.ask(&dialog) {
-            Choice::Quit => return Answer::Quit,
-            Choice::CopyDetails => host.copy(&refusal_details(refusal)),
-            Choice::ContinueWithoutBackup => {
-                log::warn!(
-                    "starting without a backup of {} this time, at the person's choice ({})",
-                    refusal.data_dir.display(),
-                    refusal.reason.kind()
-                );
-                if let Some(pending) = pending {
-                    pending.note(SKIPPED_BACKUPS);
-                }
-                return Answer::ContinueWithoutBackup;
-            }
+        let choice = host.ask(&dialog);
+        if let Some(answer) = settle_choice(refusal, choice, pending) {
+            return answer;
         }
+        host.copy(&refusal_details(refusal));
     }
     Answer::Quit
+}
+
+pub fn refusal_alert(dialog: &Dialog) -> ardia_ui::alert::AlertSpec {
+    use ardia_ui::alert::{AlertButton, AlertSpec};
+    use ardia_ui::primitives::controls::ButtonKind;
+    let index_of = |wanted: Choice| {
+        dialog
+            .buttons
+            .iter()
+            .position(|(_, choice)| *choice == wanted)
+            .unwrap_or(0)
+    };
+    AlertSpec {
+        title: dialog.title.clone().into(),
+        detail: dialog.detail.clone().into(),
+        buttons: dialog
+            .buttons
+            .iter()
+            .map(|(label, choice)| AlertButton {
+                label: (*label).into(),
+                kind: match choice {
+                    Choice::Quit => ButtonKind::Primary,
+                    Choice::ContinueWithoutBackup => ButtonKind::Destructive,
+                    Choice::CopyDetails => ButtonKind::Plain,
+                },
+            })
+            .collect(),
+        default: index_of(Choice::Quit),
+        cancel: index_of(Choice::Quit),
+    }
+}
+
+pub type RefusalAnswered = Box<dyn FnOnce(Answer, Refusal, &mut gpui::App)>;
+
+pub fn ask_in_window(
+    cx: &mut gpui::App,
+    refusal: Refusal,
+    pending: Option<PendingCounts>,
+    answered: impl FnOnce(Answer, Refusal, &mut gpui::App) + 'static,
+) {
+    let quit_mode = cx.quit_mode();
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
+    note_refusal(&refusal, pending.as_ref());
+    let dialog = refusal_dialog(&refusal);
+    let spec = refusal_alert(&dialog);
+    let details = refusal_details(&refusal);
+    let shared = std::rc::Rc::new(std::cell::RefCell::new(Some((
+        refusal,
+        Box::new(answered) as RefusalAnswered,
+    ))));
+    let finish = {
+        let shared = shared.clone();
+        let carried = crate::counted::carried();
+        move |answer: Answer, cx: &mut gpui::App| {
+            let taken = shared.borrow_mut().take();
+            if let Some((refusal, answered)) = taken {
+                let carried = carried.clone();
+                cx.defer(move |cx| {
+                    let _counting = carried.enter();
+                    answered(answer, refusal, cx)
+                });
+            }
+        }
+    };
+    let mut asks = 0usize;
+    let choices = dialog.buttons.clone();
+    let on_choice = {
+        let shared = shared.clone();
+        let finish = finish.clone();
+        move |index: usize, cx: &mut gpui::App| {
+            let Some((_, choice)) = choices.get(index).copied() else {
+                return ardia_ui::alert::AfterChoice::StayOpen;
+            };
+            asks += 1;
+            let settled = match shared.borrow().as_ref() {
+                Some((refusal, _)) => settle_choice(refusal, choice, pending.as_ref()),
+                None => return ardia_ui::alert::AfterChoice::Close,
+            };
+            match settled {
+                Some(answer) => {
+                    finish(answer, cx);
+                    ardia_ui::alert::AfterChoice::Close
+                }
+                None => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(details.clone()));
+                    if asks >= MAX_ASKS {
+                        finish(Answer::Quit, cx);
+                        ardia_ui::alert::AfterChoice::Close
+                    } else {
+                        ardia_ui::alert::AfterChoice::StayOpen
+                    }
+                }
+            }
+        }
+    };
+    match ardia_ui::alert::open_alert(cx, spec, on_choice) {
+        Ok(handle) => restore_quit_mode_once_closed(cx, handle.window_id(), quit_mode),
+        Err(problem) => {
+            log::error!("couldn't show the backup refusal dialog, so not starting: {problem:#}");
+            cx.set_quit_mode(quit_mode);
+            finish(Answer::Quit, cx);
+        }
+    }
+}
+
+fn restore_quit_mode_once_closed(
+    cx: &mut gpui::App,
+    dialog: gpui::WindowId,
+    quit_mode: gpui::QuitMode,
+) {
+    let restored = std::rc::Rc::new(std::cell::Cell::new(false));
+    cx.on_window_closed(move |cx, closed| {
+        if closed != dialog || restored.replace(true) {
+            return;
+        }
+        cx.defer(move |cx| cx.set_quit_mode(quit_mode));
+    })
+    .detach();
+}
+
+pub fn take_for_start_in(
+    cx: &mut gpui::App,
+    adoption: Adoption,
+    config: &crate::cli::LaunchConfig,
+    done: impl FnOnce(Result<Option<Adopted>, Refusal>, &mut gpui::App) + 'static,
+) {
+    let pending = PendingCounts::for_start(&config.data_dir);
+    let test_hooks = crate::cli::test_hooks_allowed(config.scratch);
+    let answering = test_refusal_answer(test_hooks, &|name| std::env::var(name).ok());
+    if answering.is_some() || config.background {
+        let mut answering = answering.map(Answering);
+        let host = answering
+            .as_mut()
+            .map(|answering| answering as &mut dyn RefusalHost);
+        let taken = take_or_ask(
+            adoption,
+            &crate::sync_engine::store::durable::RealFs,
+            &config.data_dir,
+            host,
+            pending.as_ref(),
+        );
+        done(taken, cx);
+        return;
+    }
+    match adoption.take(
+        &crate::sync_engine::store::durable::RealFs,
+        &config.data_dir,
+    ) {
+        Ok(adopted) => done(Ok(Some(adopted)), cx),
+        Err(refusal) => ask_in_window(cx, refusal, pending, move |answer, refusal, cx| {
+            done(
+                match answer {
+                    Answer::ContinueWithoutBackup => Ok(None),
+                    Answer::Quit => Err(refusal),
+                },
+                cx,
+            )
+        }),
+    }
 }
 
 pub const TEST_BUILD: bool = cfg!(any(test, feature = "test-build"));
@@ -1478,6 +1672,10 @@ pub fn refuse_without_backup(refusal: &Refusal) -> i32 {
     log::error!(
         "not starting without a backup of {}: {refusal}",
         refusal.data_dir.display()
+    );
+    note_start_failure(
+        SKIP_TITLE,
+        &format!("{}\n\n{SKIP_DETAIL}", refusal.reason.plain()),
     );
     if let Some(queue) = crate::instance::launch_queue(&refusal.data_dir) {
         crate::instance::discard_queued(&queue);
@@ -3074,6 +3272,128 @@ mod tests {
         }
         found.sort();
         found
+    }
+
+    type Heard = std::rc::Rc<std::cell::RefCell<Vec<(Answer, bool)>>>;
+
+    fn ask_drawn(cx: &mut gpui::TestAppContext) -> (Heard, gpui::VisualTestContext) {
+        let (_dir, refusal) = refused_folder();
+        let heard: Heard = Default::default();
+        let recorded = heard.clone();
+        cx.update(|cx| {
+            ask_in_window(cx, refusal, None, move |answer, _, cx| {
+                let dialog_readable = cx
+                    .windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<ardia_ui::alert::AlertView>())
+                    .all(|window| window.read_with(cx, |view, _| view.answered()).is_ok());
+                recorded.borrow_mut().push((answer, dialog_readable));
+            })
+        });
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.windows().into_iter().next())
+            .expect("the dialog opened");
+        let visual = gpui::VisualTestContext::from_window(window, cx);
+        (heard, visual)
+    }
+
+    #[gpui::test]
+    fn the_drawn_dialog_quits_after_as_many_copies_as_the_mac_asks(cx: &mut gpui::TestAppContext) {
+        let (heard, mut visual) = ask_drawn(cx);
+        visual.simulate_keystrokes("tab tab");
+        for _ in 0..MAX_ASKS - 1 {
+            visual.simulate_keystrokes("space");
+        }
+        visual.run_until_parked();
+        assert!(heard.borrow().is_empty(), "Copy Details keeps asking");
+        visual.simulate_keystrokes("space");
+        visual.run_until_parked();
+        assert_eq!(*heard.borrow(), vec![(Answer::Quit, true)]);
+    }
+
+    #[gpui::test]
+    fn the_drawn_dialog_continues_and_closes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::LastWindowClosed));
+        let (heard, mut visual) = ask_drawn(cx);
+        assert_eq!(
+            cx.update(|cx| cx.quit_mode()),
+            gpui::QuitMode::Explicit,
+            "closing the dialog can't end the app"
+        );
+        visual.simulate_keystrokes("tab space");
+        visual.run_until_parked();
+        assert_eq!(*heard.borrow(), vec![(Answer::ContinueWithoutBackup, true)]);
+        assert!(cx.update(|cx| cx.windows().is_empty()), "the dialog closed");
+        assert_eq!(
+            cx.update(|cx| cx.quit_mode()),
+            gpui::QuitMode::LastWindowClosed,
+            "the app's own quit policy is back once answered"
+        );
+    }
+
+    #[gpui::test]
+    fn the_quit_mode_holds_until_a_closed_dialog_is_gone(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::LastWindowClosed));
+        let (heard, mut visual) = ask_drawn(cx);
+        assert!(
+            visual.simulate_close(),
+            "the close button closes the dialog"
+        );
+        visual.run_until_parked();
+        assert_eq!(*heard.borrow(), vec![(Answer::Quit, true)]);
+        assert_eq!(
+            cx.update(|cx| cx.quit_mode()),
+            gpui::QuitMode::Explicit,
+            "answered from the close button, the dialog is still there"
+        );
+        visual.update(|window, _| window.remove_window());
+        visual.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.quit_mode()),
+            gpui::QuitMode::LastWindowClosed
+        );
+    }
+
+    #[gpui::test]
+    fn a_dialog_removed_without_an_answer_quits(cx: &mut gpui::TestAppContext) {
+        let (heard, mut visual) = ask_drawn(cx);
+        visual.update(|window, _| window.remove_window());
+        visual.run_until_parked();
+        assert_eq!(*heard.borrow(), vec![(Answer::Quit, true)]);
+    }
+
+    #[test]
+    fn the_drawn_dialog_keeps_the_mac_choices_copy_and_keys() {
+        use ardia_ui::primitives::controls::ButtonKind;
+        let (_dir, refusal) = refused_folder();
+        let dialog = refusal_dialog(&refusal);
+        let spec = refusal_alert(&dialog);
+        assert_eq!(spec.title.as_ref(), SKIP_TITLE);
+        assert_eq!(spec.detail.as_ref(), dialog.detail);
+        let paragraphs = spec.paragraphs();
+        assert_eq!(paragraphs.len(), 3);
+        assert_eq!(paragraphs[0].as_ref(), refusal.reason.plain());
+        assert_eq!(paragraphs[1].as_ref(), SKIP_DETAIL);
+        assert_eq!(paragraphs[2].as_ref(), SKIP_WARNING);
+        let buttons: Vec<(&str, ButtonKind)> = spec
+            .buttons
+            .iter()
+            .map(|button| (button.label.as_ref(), button.kind))
+            .collect();
+        assert_eq!(
+            buttons,
+            [
+                (QUIT_BUTTON, ButtonKind::Primary),
+                (CONTINUE_BUTTON, ButtonKind::Destructive),
+                (COPY_BUTTON, ButtonKind::Plain),
+            ]
+        );
+        assert_eq!((spec.default, spec.cancel), (0, 0), "Enter and Escape quit");
+        assert_eq!(
+            start_failure_line(SKIP_TITLE, SKIP_DETAIL),
+            format!("{SKIP_TITLE}\n\n{SKIP_DETAIL}")
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The GPUI crates checks, exactly as .github/workflows/gpui.yml runs them. Run it before pushing port changes.
 #
-#   scripts/gpui-checks.sh [options] [fmt|lint|check|clippy|test|schema|bundle|attached]...   the steps (default: fmt lint clippy test schema bundle)
+#   scripts/gpui-checks.sh [options] [fmt|lint|check|clippy|test|schema|bundle|attached|dialogs]...   the steps (default: fmt lint clippy test schema bundle)
 #
 #   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed),
 #                    or since the stacked base `git config branch.<branch>.ardiaBase <base>` names, once its run is recorded
@@ -279,7 +279,14 @@ PY
         *) echo "gpui-checks: no attached harness for $(uname -s)" >&2; exit 64 ;;
       esac
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, lint, check, clippy, test, schema, bundle, attached)" >&2; exit 64 ;;
+    dialogs)
+      case "$(uname -s)" in
+        Linux) GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked -p ardia-app --features attached-harness --test refusal_dialog_attached ;;
+        MINGW* | MSYS* | CYGWIN*) cargo test --locked -p ardia-app --features attached-harness --test refusal_dialog_attached ;;
+        *) echo "gpui-checks: the dialogs harness runs on Linux and Windows" >&2; exit 64 ;;
+      esac
+      ;;
+    *) echo "gpui-checks: no step '$step' (fmt, lint, check, clippy, test, schema, bundle, attached, dialogs)" >&2; exit 64 ;;
   esac
 done
 

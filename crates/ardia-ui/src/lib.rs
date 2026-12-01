@@ -1,3 +1,4 @@
+pub mod alert;
 pub mod bookmarks_bar;
 pub mod content;
 pub mod host;

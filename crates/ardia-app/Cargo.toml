@@ -76,6 +76,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std"
 
 [features]
 test-build = []
+attached-harness = ["gpui_platform/x11"]
 
 [dev-dependencies]
 tempfile = "3"
@@ -84,7 +85,12 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Ioctl"] }
+windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Ioctl", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+raw-window-handle = "0.6"
+x11rb = { version = "0.13.1", features = ["allow-unsafe-code", "xtest"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_macos = { workspace = true, features = ["font-kit"] }
@@ -122,6 +128,11 @@ harness = false
 [[test]]
 name = "native_windows"
 path = "tests/native_windows.rs"
+harness = false
+
+[[test]]
+name = "refusal_dialog_attached"
+path = "tests/refusal_dialog_attached.rs"
 harness = false
 
 [lints]

@@ -2284,6 +2284,11 @@ impl App {
         self.quit_mode = mode;
     }
 
+    /// Returns when the application automatically quits.
+    pub fn quit_mode(&self) -> QuitMode {
+        self.quit_mode
+    }
+
     /// Sets whether the application participates in the system's foreground UI.
     ///
     /// Only has an effect on macOS, where [`Self::request_windowing`] normally sets it. Use this
