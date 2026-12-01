@@ -430,7 +430,11 @@ impl AppCoordinator {
                 .iter()
                 .filter(|(tab, _)| {
                     state.tab(tab.as_str()).is_none()
-                        || changed_profile(&current, tab, bridge.tab_profiles.get(*tab))
+                        || changed_profile(
+                            &current,
+                            tab,
+                            bridge.tab_profiles.get(*tab).map(String::as_str),
+                        )
                 })
                 .map(|(tab, engine_tab)| (tab.clone(), *engine_tab))
                 .collect()
@@ -1031,11 +1035,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn bind_tab(&self, tab: &TabId, engine_tab: EngineTabId, window: &WindowId) {
-        let profile = self
-            .store()
-            .snapshot()
+        let snapshot = self.store().snapshot();
+        let profile = snapshot
             .tab(tab.as_str())
-            .map(|listed| listed.profile_id.clone());
+            .map(|listed| snapshot.engine_profile(&listed.profile_id));
         {
             let mut bridge = self.bridge.lock();
             bridge.tabs.insert(tab.clone(), engine_tab);
@@ -1224,11 +1227,11 @@ impl crate::coordinator::Bridge {
     }
 }
 
-fn changed_profile(state: &BrowserState, tab: &TabId, bound: Option<&ProfileId>) -> bool {
+fn changed_profile(state: &BrowserState, tab: &TabId, bound: Option<&str>) -> bool {
     bound.is_some_and(|bound| {
         state
             .tab(tab.as_str())
-            .is_some_and(|listed| &listed.profile_id != bound)
+            .is_some_and(|listed| state.engine_profile(&listed.profile_id) != bound)
     })
 }
 

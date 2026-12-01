@@ -180,7 +180,7 @@ pub struct Bridge {
     pub windows: BiMap<WindowId, EngineWindowId>,
     pub tabs: BiMap<TabId, EngineTabId>,
     pub tab_homes: HashMap<TabId, WindowId>,
-    pub tab_profiles: HashMap<TabId, ProfileId>,
+    pub tab_profiles: HashMap<TabId, String>,
     pub profiles: ProfileMap,
     pub profile_paths: HashMap<ProfileId, String>,
     pub profile_waits: HashSet<ProfileId>,

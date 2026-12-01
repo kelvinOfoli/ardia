@@ -3199,3 +3199,139 @@ fn a_quit_that_can_still_be_cancelled_leaves_the_update_retries_running() {
         "only the engine's committed shutdown stops the channel switch's retries"
     );
 }
+
+#[test]
+fn a_shared_top_app_keeps_its_engine_page_across_space_switches_while_separate_profiles_reload() {
+    let h = Harness::new();
+    let window = h.window();
+    let default = h
+        .state()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    let separate = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Separate".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: default.clone(),
+        })
+        .unwrap();
+    for profile in [&default, &work] {
+        h.app
+            .dispatch_action(Action::UpdateProfile {
+                profile: profile.clone(),
+                patch: ardia_state::actions::ProfilePatch {
+                    share_top_apps: Some(true),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+    }
+    let video = h.open(&window, "https://video.example/watch?v=1");
+    h.app
+        .dispatch_action(Action::PinTabs {
+            tabs: vec![video.clone()],
+            pin: Some(ardia_state::model::TabPin::TILE),
+        })
+        .unwrap();
+    h.pump();
+    let engine_tab = h.app.engine_tab(&video).expect("the top app has a page");
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work.clone(),
+        })
+        .unwrap();
+    let work_mirror = h
+        .state()
+        .tabs
+        .values()
+        .find(|t| t.profile_id == work && t.pin.as_ref().is_some_and(|p| p.is_tile()))
+        .map(|t| t.id.clone())
+        .expect("the work space mirrors the shared top app");
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: work_mirror })
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.state().tab(video.as_str()).map(|t| &t.profile_id),
+        Some(&work),
+        "swap_pin_page moved the live top app tab into the work space"
+    );
+    assert_eq!(
+        h.app.engine_tab(&video),
+        Some(engine_tab),
+        "switching to a space that shares data keeps the same engine tab without reloading"
+    );
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: default,
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.app.engine_tab(&video),
+        Some(engine_tab),
+        "switching back to the original space still keeps the same engine tab"
+    );
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work,
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.app.engine_tab(&video),
+        Some(engine_tab),
+        "switching back again with the top app remembered active keeps the same engine tab"
+    );
+    let moving = h.open(&window, "https://move.example/");
+    let before_move = h.app.engine_tab(&moving).expect("moving tab has a page");
+    h.app
+        .dispatch_action(Action::MoveTabsToProfile {
+            tabs: vec![moving.clone()],
+            profile: separate.clone(),
+            before: None,
+            background: false,
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window,
+            profile: separate,
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ActivateTab {
+            tab: moving.clone(),
+        })
+        .unwrap();
+    h.pump();
+    let after_move = h.app.engine_tab(&moving).expect("moved tab reopened");
+    assert_ne!(
+        after_move, before_move,
+        "moving a tab to a separate-data profile still retires its old engine tab"
+    );
+}
