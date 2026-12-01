@@ -39,7 +39,7 @@ class PageMediaFramesTest {
         assertEquals(30, order(frames, "skip", 30.0)!!.second.getInt("seconds"))
         for (seconds in listOf(null, 0.0, 14.9, 45.0, Double.NaN, Double.POSITIVE_INFINITY)) assertNull("$seconds", order(frames, "skip", seconds))
         for (command in listOf("pictureInPicture", "leavePictureInPicture", "depart", "leave", "keepPlaying", "returned", "sync", "")) assertNull(command, order(frames, command))
-        assertEquals(setOf("token", "name"), order(frames, "play")!!.second.keySet())
+        assertEquals(setOf("token", "name"), order(frames, "play")!!.second.keys().asSequence().toSet())
     }
 
     @Test
