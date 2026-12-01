@@ -22322,17 +22322,19 @@ index 5b63821232a73dcdcac5bb7c402b7b31645982e1..19994bd44963b18e3b8c5d0e86c0eaff
  
  /// Builder API for synthetic children. See the docs for
 diff --git a/third_party/gpui/gpui/src/window/a11y/debug.rs b/third_party/gpui/gpui/src/window/a11y/debug.rs
-index ae98aa52837b11b7183601dcbf70d6503a14f598..2cd2668573ba47a64a2d328ede1aa2f4867dd59e 100644
+index ae98aa52837b11b7183601dcbf70d6503a14f598..7ce800ca01db1f46965e6564c69ab641b498444f 100644
 --- a/third_party/gpui/gpui/src/window/a11y/debug.rs
 +++ b/third_party/gpui/gpui/src/window/a11y/debug.rs
-@@ -91,6 +91,17 @@ impl A11yDebug {
+@@ -91,6 +91,19 @@ impl A11yDebug {
          });
      }
  
 +    pub(crate) fn parent_of(&self, child: NodeId) -> Option<NodeId> {
-+        self.last_tree_update.as_ref()?.nodes.iter().find_map(|(id, node)| {
-+            node.children().contains(&child).then_some(*id)
-+        })
++        self.last_tree_update
++            .as_ref()?
++            .nodes
++            .iter()
++            .find_map(|(id, node)| node.children().contains(&child).then_some(*id))
 +    }
 +
 +    #[cfg(any(test, feature = "test-support"))]
