@@ -45,6 +45,7 @@ pub struct Alert {
     pub cancel: Option<usize>,
     pub suppression: Option<String>,
     pub field: Option<PromptField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
 }
 
