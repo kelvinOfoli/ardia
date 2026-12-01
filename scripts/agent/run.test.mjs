@@ -139,3 +139,56 @@ test("with every slot busy and no gh sign-in it waits for a slot here instead", 
   await exited;
   void gate;
 });
+
+function runWithPushWrapper(failCount, errorText) {
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const wrapBin = mkdtempSync(join(scratch, "git-wrap-"));
+  const pushLog = join(wrapBin, "pushes.log");
+  writeFileSync(
+    join(wrapBin, "git"),
+    `#!/bin/bash
+if [ "$1" = "push" ] && [[ " $* " != *" --delete "* ]]; then
+  echo "$*" >> "${pushLog}"
+  n=$(wc -l < "${pushLog}" | tr -d ' ')
+  if [ "$n" -le "${failCount}" ]; then
+    echo "${errorText}" >&2
+    exit 1
+  fi
+fi
+exec "${realGit}" "$@"
+`,
+  );
+  chmodSync(join(wrapBin, "git"), 0o755);
+  const ghBefore = existsSync(ghLog) ? readFileSync(ghLog, "utf8").length : 0;
+  const result = spawnSync(runScript, ["--ci", "--", "true"], {
+    cwd: repo,
+    env: env({
+      PATH: `${wrapBin}:${bin}:${process.env.PATH}`,
+      FAKE_GH_SIGNED_IN: "1",
+      FAKE_GH_CONCLUSION: "success",
+    }),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  const pushes = existsSync(pushLog) ? readFileSync(pushLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
+  const dispatched = (existsSync(ghLog) ? readFileSync(ghLog, "utf8").slice(ghBefore) : "").includes("dispatches");
+  return { result, pushes, dispatched };
+}
+
+test("agent-check push succeeds on the first try, retries once on a failure, and reports git's error after two failures", { skip: !canLock && "needs lockf or flock" }, () => {
+  const firstTry = runWithPushWrapper(0, "fatal: unused");
+  assert.equal(firstTry.result.status, 0, firstTry.result.stderr);
+  assert.equal(firstTry.pushes, 1);
+  assert.equal(firstTry.dispatched, true);
+
+  const retrySuccess = runWithPushWrapper(1, "fatal: transient network hiccup");
+  assert.equal(retrySuccess.result.status, 0, retrySuccess.result.stderr);
+  assert.equal(retrySuccess.pushes, 2);
+  assert.equal(retrySuccess.dispatched, true);
+
+  const twoFailures = runWithPushWrapper(2, "fatal: remote hung up unexpectedly");
+  assert.equal(twoFailures.result.status, 75, twoFailures.result.stderr);
+  assert.equal(twoFailures.pushes, 2);
+  assert.equal(twoFailures.dispatched, false);
+  assert.match(twoFailures.result.stderr, /after two tries.*fatal: remote hung up unexpectedly/);
+});

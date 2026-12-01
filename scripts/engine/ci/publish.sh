@@ -119,7 +119,7 @@ case "$platform" in
     published_row "$key" "$tag" "$asset" "${companions[@]}" || true
     before=$(wc -l <"$table")
     "$repo/scripts/publish-engine.sh" --keep-assets --out "$dest/publish" "$CHROMIUM_SRC/out/Release_GN_arm64/Chromium Framework.framework" >&2
-    row=$(tail -n +"$((before + 1))" "$table" | head -1)
+    row=$(tail -n +"$((before + 1))" "$table" | awk 'NR == 1')
     git -C "$repo" checkout -- "$table"
     ;;
   linux-x64)

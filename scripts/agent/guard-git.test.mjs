@@ -647,6 +647,8 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   assert.equal(pushWithGh(fixture), "blocked", "a workflow taken from a branch, not main");
   ciRun(fixture, pushed, { steps: "fmt test" });
   assert.equal(pushWithGh(fixture), "blocked", "a run without clippy");
+  ciRun(fixture, pushed, { steps: "lint" });
+  assert.equal(pushWithGh(fixture), "blocked", "a lint-only run");
   const passing = ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
   assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
@@ -1309,6 +1311,100 @@ test("the conventions baseline is judged by the checker of the same revision", (
   assert.equal(conventionsVerdict().verdict, "allowed");
 });
 
+
+test("a lock take chained with anything but && is blocked, for every lock", () => {
+  for (const command of [
+    "scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app",
+    "scripts/agent/locked pointer --take bb3 --wait 60 || true; cua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3\ncua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3 | tee take.log; cua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3 & cua-driver click 10 10",
+    "AC_LOCK_ROOT=/tmp/x locked chromium --take bb3; autoninja -C out/Default",
+    "cd /tmp && scripts/agent/locked xcodebuild --take bb3 --ttl 30; xcodebuild build",
+    "if true; then scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app; fi",
+    'echo "$(scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app)"',
+    "result=$(scripts/agent/locked pointer --take bb3; drive)",
+    "! scripts/agent/locked pointer --take bb3; drive",
+    "env AC_LOCKED_AS=bb3 scripts/agent/locked pointer --take bb3; drive",
+    "bash -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "env bash -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "nice -n 5 bash -o pipefail -lc 'scripts/agent/locked pointer --take bb3; drive'",
+    "if scripts/agent/locked pointer --take bb3; then drive; fi",
+    "if\n  scripts/agent/locked pointer --take bb3\nthen\n  drive\nfi",
+    "until scripts/agent/locked pointer --take bb3 --wait 30; do echo waiting; done",
+    "result=$(scripts/agent/locked pointer --take bb3); drive",
+    "bash --noprofile -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "printf '%s\\n' locked pointer --take bb3; echo done",
+    "echo 'locked pointer --take bb3; drive'",
+    "bash /dev/null -c 'scripts/agent/locked pointer --take bb3; drive'",
+    'scripts/agent/locked "pointer" --take bb3; drive',
+    "scripts/agent/locked 'pointer' --take bb3; drive",
+    "scripts/agent/locked pointer \\\n  --take bb3; drive",
+    'echo "$(scripts/agent/locked pointer --take bb3)" && drive',
+    "$(scripts/agent/locked pointer --take bb3) drive",
+    'echo "$(scripts/agent/locked pointer --take bb3)" "$(drive)"',
+    "(scripts/agent/locked pointer --take bb3); drive",
+    "scripts/agent/locked pointer 2>/dev/null --take bb3; drive",
+    'scripts/agent/locked pointer --take bb3 >"take && log"; drive',
+    "! (scripts/agent/locked pointer --take bb3) && drive",
+    "! scripts/agent/locked pointer --take bb3 && drive",
+    ': >"$(scripts/agent/locked pointer --take bb3; drive)"',
+    "cat <(scripts/agent/locked pointer --take bb3) && drive",
+    "export result=$(scripts/agent/locked pointer --take bb3) && drive",
+    "local result=$(scripts/agent/locked pointer --take bb3) && drive",
+    'lock=pointer; scripts/agent/locked "$lock" --take bb3; drive',
+    "scripts/agent/locked ${LOCK} --take bb3; drive",
+    "! true | scripts/agent/locked pointer --take bb3 && drive",
+    "{ scripts/agent/locked pointer --take bb3; drive; }",
+    "scripts/agent/locked pointer --take bb3; # note\ndrive",
+    "tee >(scripts/agent/locked pointer --take bb3) < log && drive",
+    "cat < `scripts/agent/locked pointer --take bb3; drive`",
+    "scripts/agent/locked pointer --take bb3\\ #note; drive",
+    "scripts/agent/locked pointer --take bb3\\\t#note; drive",
+    "scripts/agent/locked pointer --take bb3\\\n#note; drive",
+  ]) {
+    assert.equal(verdict(command), "blocked", command);
+  }
+});
+
+test("a gated take, a take on its own and the single-command form all run", () => {
+  for (const command of [
+    "scripts/agent/locked pointer --take bb3 && { open -g -n /tmp/Ardia.app; cua-driver click 10 10; }",
+    "scripts/agent/locked pointer --take bb3 --wait 60 && cua-driver click 10 10; scripts/agent/locked pointer --release bb3",
+    "scripts/agent/locked pointer --take bb3",
+    "scripts/agent/locked pointer --take bb3;",
+    "scripts/agent/locked pointer -- cua-driver click 10 10; echo done",
+    "scripts/agent/locked pointer --release bb3; echo released",
+    "scripts/agent/locked pointer -- printf '%s\\n' --take; echo done",
+    'echo "$(scripts/agent/locked pointer --take bb3 && drive)"',
+    "result=$(scripts/agent/locked pointer --take bb3)",
+    "result=$(scripts/agent/locked pointer --take bb3) && drive",
+    'result="$(scripts/agent/locked pointer --take bb3)" && drive',
+    "A=1 result=$(scripts/agent/locked pointer --take bb3) && drive",
+    'scripts/agent/locked pointer --take "bb3" && drive',
+    "scripts/agent/locked pointer --take bb3 > take.log",
+    "scripts/agent/locked pointer --take bb3 > take.log 2>&1 && drive",
+    'echo "$(scripts/agent/locked pointer --take bb3)"',
+    "(scripts/agent/locked pointer --take bb3) && drive",
+    "(scripts/agent/locked pointer --take bb3 --wait 60)",
+    "scripts/agent/locked pointer --take bb3 # note",
+    "scripts/agent/locked pointer --take bb3\\\\ # note; drive",
+    "scripts/agent/locked pointer --take bb3\\ #note && drive",
+    "{ scripts/agent/locked pointer --take bb3; }",
+    "{ scripts/agent/locked pointer --take bb3; } && drive",
+    'lock=pointer; scripts/agent/locked "$lock" --take bb3 && drive',
+    "scripts/agent/locked pointer 2>/dev/null --take bb3 && drive",
+    'scripts/agent/locked pointer --take bb3 >"take log" && drive',
+    "grep -n -- --take scripts/agent/locked; echo done",
+  ]) {
+    assert.equal(verdict(command), "allowed", command);
+  }
+  const message = spawnSync("python3", [guardOf(shared)], {
+    input: JSON.stringify({ tool_input: { command: "scripts/agent/locked pointer --take bb3; drive" }, cwd: shared }),
+    encoding: "utf8",
+  }).stderr;
+  assert.match(message, /`locked pointer --take` is followed by `;`.*scripts\/agent\/locked pointer \[--as WHO\] -- <command>/);
+});
 
 function fixtureWithNewerChecksOnMain() {
   const fixture = rustFixture();

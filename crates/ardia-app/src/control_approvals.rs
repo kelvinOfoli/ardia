@@ -58,7 +58,7 @@ pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
                 problem: None,
             };
         }
-        crate::opened_file::Opened::Failed(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+        crate::opened_file::Opened::Failed(error) if crate::opened_file::is_link_error(&error) => {
             return Loaded {
                 entries: Vec::new(),
                 problem: Some(format!(

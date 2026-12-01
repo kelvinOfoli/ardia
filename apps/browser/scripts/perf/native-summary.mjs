@@ -4,6 +4,18 @@ import { median } from "./median.mjs";
 
 export const LOADING_FIXTURE = "/hang?id=load";
 
+export const ENERGY_ROW_NAMES = {
+  idlePower: "energy: idle power, visible window, 4 tabs (all processes)",
+  videoPower: "energy: video playing, power (all processes)",
+};
+
+export const QUICK_ROW_NAMES = {
+  tabSwitch: "quick: tab switch → shown (median per run)",
+  idleWakeups: "quick: idle wakeups/s, 1 tab (browser process)",
+  swipeTurnP99: "quick: profile swipe → main-thread turn p99",
+  newWindow: "quick: new window → on screen (median per run)",
+};
+
 const onFixture = (s) => !!(s?.loading && s.id && s.url?.includes(LOADING_FIXTURE));
 
 export const loadingThroughout = (r) => onFixture(r.loadingBefore) && onFixture(r.loadingAfter) && r.loadingBefore.id === r.loadingAfter.id;
@@ -81,6 +93,27 @@ export function summary(res) {
   add("new window → on screen with its content (median per run)", W.map((r) => median(r.newWindow.map((w) => w.withContent))), "ms");
   add("new window → first paint (median per run)", W.map((r) => median(r.newWindow.map((w) => w.firstPaint))), "ms");
   add("new window → its page's first frame (median per run)", W.map((r) => median(r.newWindow.map((w) => w.firstFrame))), "ms");
+  const Q = res.quick ?? [];
+  if (Q.length) {
+    add(QUICK_ROW_NAMES.tabSwitch, Q.map((r) => median(r.tabSwitch)), "ms");
+    add(QUICK_ROW_NAMES.idleWakeups, Q.map((r) => r.idle.tabs1?.kinds?.browser?.wakeups), "/s", 1);
+    add(QUICK_ROW_NAMES.swipeTurnP99, Q.map((r) => r.swipe?.p99), "ms", 1);
+    add("quick: profile swipe → slowest main-thread turn", Q.map((r) => r.swipe?.max), "ms", 1);
+    add("quick: profile swipes that switched the profile", Q.map((r) => r.swipe?.switched), "");
+    add(QUICK_ROW_NAMES.newWindow, Q.map((r) => median(r.newWindow.map((w) => w.window))), "ms");
+  }
+  const E = (res.energy ?? []).filter((r) => r.display && !r.display.asleep && !r.display.locked);
+  if (res.energy?.length) add("energy: runs left out because the screen was asleep or locked", [res.energy.length - E.length], "");
+  if (E.length) {
+    add(ENERGY_ROW_NAMES.idlePower, E.map((r) => r.idle?.total?.milliwatts), "mW", 0);
+    add("energy: idle CPU, visible window (all processes)", E.map((r) => r.idle?.total?.cpu), "%", 2);
+    add("energy: idle CPU, visible window (browser process)", E.map((r) => r.idle?.kinds?.browser?.cpu), "%", 2);
+    add("energy: idle wakeups/s, visible window (all processes)", E.map((r) => r.idle?.total?.wakeups), "/s", 1);
+    add("energy: idle frames presented/s, visible window (GPUI)", E.map((r) => r.idle?.framesPerSec), "/s", 1);
+    add(ENERGY_ROW_NAMES.videoPower, E.map((r) => (r.videoPlaying ? r.video?.total?.milliwatts : NaN)), "mW", 0);
+    add("energy: video CPU (all processes)", E.map((r) => (r.videoPlaying ? r.video?.total?.cpu : NaN)), "%", 1);
+    add("energy: video frames presented/s (GPUI)", E.map((r) => (r.videoPlaying ? r.video?.framesPerSec : NaN)), "/s", 1);
+  }
   const J = res.journeys ?? [];
   const pooled = (name, get) => {
     const v = J.flatMap((r) => get(r)).filter(Number.isFinite).sort((a, b) => a - b);

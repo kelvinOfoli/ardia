@@ -91,7 +91,7 @@ identity() {
   [ -n "${SMOKE_CERTIFICATE_PASSWORD:-}" ] || die "SMOKE_CERTIFICATE_P12 is set but SMOKE_CERTIFICATE_PASSWORD isn't: set both or neither (a certificate is never exported without a password)"
   MACOS_CERTIFICATE_P12="$SMOKE_CERTIFICATE_P12" MACOS_CERTIFICATE_PASSWORD="$SMOKE_CERTIFICATE_PASSWORD" EXPECTED_IDENTITY="Apple Development" import_identity
   local hash
-  if security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application'; then
+  if security find-identity -v -p codesigning "$keychain" | grep 'Developer ID Application' >/dev/null; then
     die "SMOKE_CERTIFICATE_P12 holds a Developer ID identity: the smoke must never hold the release identity"
   fi
   hash="$(team_identity "$keychain" "Apple Development" U5L5T3NGVV)" || die "SMOKE_CERTIFICATE_P12 holds no Apple Development identity of team U5L5T3NGVV"

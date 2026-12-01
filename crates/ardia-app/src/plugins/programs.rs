@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
 use std::fs::{File, OpenOptions};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -196,19 +199,23 @@ pub fn version_folder_name(version: Option<&str>, approved: &str) -> String {
     format!("{base}-{}", &approved[..approved.len().min(12)])
 }
 
+#[cfg(unix)]
 fn random_tag() -> String {
     format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple())
 }
 
+#[cfg(unix)]
 fn is_real_folder(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+#[cfg(unix)]
 fn private_folder(path: &Path) -> bool {
     std::fs::symlink_metadata(path)
         .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0)
 }
 
+#[cfg(unix)]
 fn real_folder(path: &Path) -> Option<PathBuf> {
     if !is_real_folder(path) {
         std::fs::DirBuilder::new()
@@ -220,8 +227,10 @@ fn real_folder(path: &Path) -> Option<PathBuf> {
     private_folder(path).then(|| path.to_path_buf())
 }
 
+#[cfg(unix)]
 struct Held(File);
 
+#[cfg(unix)]
 impl Drop for Held {
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;
@@ -231,6 +240,7 @@ impl Drop for Held {
     }
 }
 
+#[cfg(unix)]
 fn lock_file(places: &Places, name: &str) -> Option<Held> {
     use std::os::fd::AsRawFd;
     real_folder(&places.store)?;
@@ -246,6 +256,7 @@ fn lock_file(places: &Places, name: &str) -> Option<Held> {
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(Held(file))
 }
 
+#[cfg(unix)]
 fn plugin_lock(places: &Places, plugin: &str) -> Option<Held> {
     if !is_name(plugin) {
         return None;
@@ -253,6 +264,7 @@ fn plugin_lock(places: &Places, plugin: &str) -> Option<Held> {
     lock_file(places, &format!(".{plugin}.lock"))
 }
 
+#[cfg(unix)]
 pub(crate) fn with_plugin_lock<T>(
     places: &Places,
     plugin: &str,
@@ -262,6 +274,7 @@ pub(crate) fn with_plugin_lock<T>(
     Some(run())
 }
 
+#[cfg(unix)]
 pub(crate) fn while_current<T>(
     plugin: &str,
     version: &str,
@@ -274,6 +287,7 @@ pub(crate) fn while_current<T>(
         .then(|| run(&store.join(version)))
 }
 
+#[cfg(unix)]
 pub(crate) fn pinned_copy_of(
     folder: &Path,
     folder_id: &str,
@@ -281,18 +295,22 @@ pub(crate) fn pinned_copy_of(
     official_pinned(folder, folder_id)
 }
 
+#[cfg(unix)]
 pub(crate) fn runnable(version_folder: &Path, relative: &str) -> bool {
     local_program(version_folder, relative)
 }
 
+#[cfg(unix)]
 pub(crate) fn still_pinned(version_folder: &Path, pinned: &Pinned) -> bool {
     is_real_folder(version_folder) && matches_pinned(version_folder, pinned)
 }
 
+#[cfg(unix)]
 fn bin_lock(places: &Places) -> Option<Held> {
     lock_file(places, ".bin.lock")
 }
 
+#[cfg(unix)]
 pub fn link_target(path: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_symlink() {
@@ -303,6 +321,7 @@ pub fn link_target(path: &Path) -> Option<String> {
         .and_then(|t| t.to_str().map(str::to_owned))
 }
 
+#[cfg(unix)]
 fn swap_link(folder: &Path, name: &str, target: &str) -> bool {
     let path = folder.join(name);
     if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) {
@@ -319,6 +338,7 @@ fn swap_link(folder: &Path, name: &str, target: &str) -> bool {
     true
 }
 
+#[cfg(unix)]
 pub fn launcher_owner(target: &[u8], store: &Path) -> Option<String> {
     let mut base = store.as_os_str().as_bytes().to_vec();
     if base.last() != Some(&b'/') {
@@ -340,14 +360,17 @@ pub fn launcher_owner(target: &[u8], store: &Path) -> Option<String> {
     is_name(owner).then(|| owner.to_owned())
 }
 
+#[cfg(unix)]
 fn is_launcher_path(target: &[u8], store: &Path, plugin: Option<&str>) -> bool {
     launcher_owner(target, store).is_some_and(|owner| plugin.is_none_or(|p| p == owner))
 }
 
+#[cfg(unix)]
 pub struct Bin {
     path: PathBuf,
 }
 
+#[cfg(unix)]
 fn trusted_ancestor(meta: &std::fs::Metadata) -> bool {
     let uid = unsafe { libc::geteuid() };
     meta.is_dir()
@@ -355,6 +378,7 @@ fn trusted_ancestor(meta: &std::fs::Metadata) -> bool {
         && (meta.mode() & 0o022 == 0 || meta.mode() & 0o1000 != 0)
 }
 
+#[cfg(unix)]
 impl Bin {
     pub fn open(places: &Places, creating: bool) -> Result<Bin, Refusal> {
         let given = places.bin_dir.as_path();
@@ -485,6 +509,7 @@ impl Bin {
     }
 }
 
+#[cfg(unix)]
 pub fn link_target_path(program: &Program, plugin: &str, places: &Places) -> PathBuf {
     places
         .plugin_store(plugin)
@@ -492,10 +517,12 @@ pub fn link_target_path(program: &Program, plugin: &str, places: &Places) -> Pat
         .join(&program.path)
 }
 
+#[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
 }
 
+#[cfg(unix)]
 pub fn link_problem(
     program: &Program,
     plugin: &str,
@@ -505,6 +532,7 @@ pub fn link_problem(
     link_problem_adopting(program, plugin, places, bin, None)
 }
 
+#[cfg(unix)]
 fn link_problem_adopting(
     program: &Program,
     plugin: &str,
@@ -586,6 +614,7 @@ fn link_problem_adopting(
     Some(taken)
 }
 
+#[cfg(unix)]
 fn link_one(
     program: &Program,
     plugin: &str,
@@ -619,6 +648,7 @@ fn link_one(
     }
 }
 
+#[cfg(unix)]
 fn unlink_others(plugin: &str, keeping: &BTreeSet<String>, places: &Places, bin: &Bin) {
     for (name, target) in bin.links_into_store(places) {
         if !keeping.contains(&name) && is_launcher_path(&target, &places.store, Some(plugin)) {
@@ -627,6 +657,7 @@ fn unlink_others(plugin: &str, keeping: &BTreeSet<String>, places: &Places, bin:
     }
 }
 
+#[cfg(unix)]
 fn read_manifest(folder: &Path) -> Option<String> {
     let path = folder.join(MANIFEST_FILE);
     let bytes =
@@ -634,6 +665,7 @@ fn read_manifest(folder: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+#[cfg(unix)]
 fn local_program(folder: &Path, relative: &str) -> bool {
     let path = Path::new(relative);
     if path.is_absolute()
@@ -653,6 +685,7 @@ fn local_program(folder: &Path, relative: &str) -> bool {
     std::fs::symlink_metadata(&current).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
 }
 
+#[cfg(unix)]
 fn copy_tree(
     source: &Path,
     destination: &Path,
@@ -757,6 +790,7 @@ fn copy_tree(
     Ok(())
 }
 
+#[cfg(unix)]
 fn check_tree(folder: &Path, root: bool) -> bool {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return false;
@@ -777,6 +811,7 @@ fn check_tree(folder: &Path, root: bool) -> bool {
     })
 }
 
+#[cfg(unix)]
 fn pinned_file_matches(path: &Path, pinned: &super::official::PinnedFile) -> bool {
     use sha2::Digest;
     let Ok(mut input) = OpenOptions::new()
@@ -804,6 +839,7 @@ fn pinned_file_matches(path: &Path, pinned: &super::official::PinnedFile) -> boo
         == pinned.digest
 }
 
+#[cfg(unix)]
 fn matches_pinned(folder: &Path, pinned: &super::official::Pinned) -> bool {
     fn walk(
         dir: &Path,
@@ -855,6 +891,7 @@ fn matches_pinned(folder: &Path, pinned: &super::official::Pinned) -> bool {
     walk(folder, "", pinned, &mut seen) && seen == expected
 }
 
+#[cfg(unix)]
 fn holds_approved(folder: &Path, folder_id: &str, approved: &str, programs: &[Program]) -> bool {
     is_real_folder(folder)
         && read_manifest(folder).is_some_and(|text| approval_hash(&text, folder_id) == approved)
@@ -862,6 +899,7 @@ fn holds_approved(folder: &Path, folder_id: &str, approved: &str, programs: &[Pr
         && programs.iter().all(|p| local_program(folder, &p.path))
 }
 
+#[cfg(unix)]
 fn seal_keeping_root(root: &Path) -> bool {
     fn walk(path: &Path, is_root: bool) -> bool {
         let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -893,6 +931,7 @@ fn seal_keeping_root(root: &Path) -> bool {
     walk(root, true)
 }
 
+#[cfg(unix)]
 fn official_pinned(
     folder: &Path,
     folder_id: &str,
@@ -915,6 +954,7 @@ fn official_pinned(
         .ok_or_else(untrusted)
 }
 
+#[cfg(unix)]
 fn stage(
     folder: &Path,
     plugin_store: &Path,
@@ -960,6 +1000,7 @@ fn stage(
     Ok(staged)
 }
 
+#[cfg(unix)]
 fn is_leased(version_folder: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(version_folder.join(LEASES)) else {
         return false;
@@ -983,6 +1024,7 @@ fn is_leased(version_folder: &Path) -> bool {
     live
 }
 
+#[cfg(unix)]
 fn older_than(path: &Path, seconds: i64) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| {
         let now = std::time::SystemTime::now()
@@ -993,6 +1035,7 @@ fn older_than(path: &Path, seconds: i64) -> bool {
     })
 }
 
+#[cfg(unix)]
 fn sweep_locked(plugin: &str, places: &Places, keep_current: bool) {
     let plugin_store = places.plugin_store(plugin);
     let Ok(entries) = std::fs::read_dir(&plugin_store) else {
@@ -1026,6 +1069,7 @@ fn sweep_locked(plugin: &str, places: &Places, keep_current: bool) {
     }
 }
 
+#[cfg(unix)]
 pub fn install(
     plugin: &str,
     folder: &Path,
@@ -1040,6 +1084,7 @@ pub fn install(
     )
 }
 
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub fn install_adopting(
     plugin: &str,
@@ -1274,6 +1319,7 @@ pub fn install_adopting(
     })
 }
 
+#[cfg(unix)]
 fn unlink_plugin(plugin: &str, places: &Places) {
     if let Some(_bin_held) = bin_lock(places)
         && let Ok(bin) = Bin::open(places, false)
@@ -1282,6 +1328,7 @@ fn unlink_plugin(plugin: &str, places: &Places) {
     }
 }
 
+#[cfg(unix)]
 fn withdraw_locked(plugin: &str, places: &Places) {
     unlink_plugin(plugin, places);
     let plugin_store = places.plugin_store(plugin);
@@ -1297,6 +1344,7 @@ fn withdraw_locked(plugin: &str, places: &Places) {
     sweep_locked(plugin, places, false);
 }
 
+#[cfg(unix)]
 pub fn withdraw(plugin: &str, places: &Places, keep_copy: bool) {
     let Some(_held) = plugin_lock(places, plugin) else {
         return;
@@ -1308,6 +1356,7 @@ pub fn withdraw(plugin: &str, places: &Places, keep_copy: bool) {
     withdraw_locked(plugin, places);
 }
 
+#[cfg(unix)]
 pub fn remove(plugin: &str, places: &Places) -> bool {
     let Some(_held) = plugin_lock(places, plugin) else {
         return false;
@@ -1328,6 +1377,7 @@ pub fn remove(plugin: &str, places: &Places) -> bool {
     true
 }
 
+#[cfg(unix)]
 pub fn withdraw_all_but(
     active: &BTreeSet<String>,
     places: &Places,
@@ -1357,5 +1407,82 @@ pub fn withdraw_all_but(
     }
 }
 
-#[cfg(test)]
+#[cfg(not(unix))]
+pub fn link_target(path: &Path) -> Option<String> {
+    let _ = path;
+    None
+}
+
+#[cfg(not(unix))]
+pub fn install(
+    plugin: &str,
+    folder: &Path,
+    folder_id: &str,
+    approved: &str,
+    version: Option<&str>,
+    programs: &[Program],
+    places: &Places,
+) -> Result<Linked, String> {
+    let _ = (
+        plugin, folder, folder_id, approved, version, programs, places,
+    );
+    Err("putting plugin programs on PATH needs Ardia on macOS or Linux for now".to_owned())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn pinned_copy_of(
+    folder: &Path,
+    folder_id: &str,
+) -> Result<Option<std::sync::Arc<Pinned>>, String> {
+    let _ = (folder, folder_id);
+    Err("plugin programs need Ardia on macOS or Linux for now".to_owned())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn still_pinned(version_folder: &Path, pinned: &Pinned) -> bool {
+    let _ = (version_folder, pinned);
+    false
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
+pub fn install_adopting(
+    plugin: &str,
+    folder: &Path,
+    folder_id: &str,
+    approved: &str,
+    version: Option<&str>,
+    programs: &[Program],
+    places: &Places,
+    adoption: Option<&LegacyInstall>,
+) -> Result<Linked, String> {
+    let _ = adoption;
+    install(
+        plugin, folder, folder_id, approved, version, programs, places,
+    )
+}
+
+#[cfg(not(unix))]
+pub fn withdraw(plugin: &str, places: &Places, keep_copy: bool) {
+    let _ = (plugin, places, keep_copy);
+}
+
+#[cfg(not(unix))]
+pub fn remove(plugin: &str, places: &Places) -> bool {
+    matches!(
+        std::fs::symlink_metadata(places.plugin_store(plugin)),
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+#[cfg(not(unix))]
+pub fn withdraw_all_but(
+    active: &BTreeSet<String>,
+    places: &Places,
+    keeping_copies: &BTreeSet<String>,
+) {
+    let _ = (active, places, keeping_copies);
+}
+
+#[cfg(all(test, unix))]
 pub mod tests;

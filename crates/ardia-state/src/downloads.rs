@@ -132,7 +132,13 @@ pub struct FileIdentity {
     modified_ns: Option<u64>,
 }
 
+#[cfg(windows)]
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
 impl FileIdentity {
+    #[cfg(unix)]
     pub fn of(path: &str) -> Option<FileIdentity> {
         if path.is_empty() {
             return None;
@@ -142,6 +148,7 @@ impl FileIdentity {
             .map(|found| Self::from_metadata(&found))
     }
 
+    #[cfg(unix)]
     pub fn without_following(path: &str) -> Option<FileIdentity> {
         if path.is_empty() {
             return None;
@@ -151,14 +158,55 @@ impl FileIdentity {
             .map(|found| Self::from_metadata(&found))
     }
 
+    #[cfg(unix)]
+    pub fn of_file(file: &std::fs::File) -> Option<FileIdentity> {
+        file.metadata()
+            .ok()
+            .map(|found| Self::from_metadata(&found))
+    }
+
+    #[cfg(unix)]
     pub fn from_metadata(found: &std::fs::Metadata) -> FileIdentity {
-        #[cfg(unix)]
-        let (device, inode) = {
-            use std::os::unix::fs::MetadataExt as _;
-            (found.dev(), found.ino())
-        };
-        #[cfg(not(unix))]
-        let (device, inode) = (0, 0);
+        use std::os::unix::fs::MetadataExt as _;
+        Self::with_id(found.dev(), found.ino(), found)
+    }
+
+    #[cfg(windows)]
+    pub fn of(path: &str) -> Option<FileIdentity> {
+        Self::opened(path, 0)
+    }
+
+    #[cfg(windows)]
+    pub fn without_following(path: &str) -> Option<FileIdentity> {
+        Self::opened(path, FILE_FLAG_OPEN_REPARSE_POINT)
+    }
+
+    #[cfg(windows)]
+    fn opened(path: &str, flags: u32) -> Option<FileIdentity> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        if path.is_empty() {
+            return None;
+        }
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
+            .open(path)
+            .ok()?;
+        Self::of_file(&file)
+    }
+
+    #[cfg(windows)]
+    pub fn of_file(file: &std::fs::File) -> Option<FileIdentity> {
+        let found = file.metadata().ok()?;
+        let info = winapi_util::file::information(winapi_util::HandleRef::from_file(file)).ok()?;
+        Some(Self::with_id(
+            info.volume_serial_number(),
+            info.file_index(),
+            &found,
+        ))
+    }
+
+    fn with_id(device: u64, inode: u64, found: &std::fs::Metadata) -> FileIdentity {
         FileIdentity {
             device,
             inode,
@@ -476,7 +524,7 @@ mod tests {
             !request.may_move(Some(&moved), downloaded, downloaded),
             "a new path"
         );
-        std::fs::remove_file(&file).expect("gone");
+        std::fs::rename(&file, dir.join("aside.mp4")).expect("gone");
         assert!(
             !request.may_move(Some(&chosen), downloaded, FileIdentity::of(&chosen.path)),
             "the file is gone"

@@ -14,11 +14,11 @@ pub mod summary;
 pub mod ui_bridge;
 pub mod vault;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod crash_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod rebase_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod settings_commit_tests;
 #[cfg(test)]
 mod tests;
@@ -147,6 +147,8 @@ struct TestHooks {
     snapshot_taken: Option<TestHook>,
     vault_taken: Option<TestHook>,
 }
+
+const SYNC_FOLDERS_UNSUPPORTED: &str = "Sync folders need Ardia on macOS or Linux for now.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOnError {
@@ -1762,6 +1764,9 @@ impl SyncEngine {
     }
 
     pub fn turn_on(&self, folder: &str) -> Result<(), TurnOnError> {
+        if cfg!(windows) {
+            return Err(TurnOnError::Folder(SYNC_FOLDERS_UNSUPPORTED.to_owned()));
+        }
         let device = ardia_state::sync_engine::sync_core::new_file_id()
             .map_err(|_| TurnOnError::Unavailable)?;
         let entropy = ardia_state::sync_engine::sync_core::phrase::generate_entropy()
@@ -1795,6 +1800,9 @@ impl SyncEngine {
     }
 
     pub fn enter_phrase(&self, folder: &str, text: &str) -> Result<(), PhraseProblem> {
+        if cfg!(windows) {
+            return Err(PhraseProblem::Unavailable);
+        }
         let locked = {
             let inner = self.inner.lock();
             let doc = inner.doc.lock();
@@ -2603,10 +2611,7 @@ mod stalled_migration_tests {
         }
         assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
         let state = data.path().join(migrate::LEGACY_STATE);
-        std::fs::File::create(&state)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
         let before = identity(&state);
         let stalled = engine(data.path());
         assert_eq!(stalled.published().status.state, SyncState::Stalled);
@@ -2659,10 +2664,7 @@ mod stalled_migration_tests {
         std::fs::write(&doc, serde_json::to_vec(&legacy).unwrap()).unwrap();
         assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
         let state = data.path().join(migrate::LEGACY_STATE);
-        std::fs::File::create(&state)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
         let stalled = engine(data.path());
         assert_eq!(stalled.published().status.state, SyncState::Stalled);
         assert_eq!(stalled.stop_checked(true), Ok(()));

@@ -4,10 +4,18 @@ rule:
   any:
     - inside:
         stopBy: end
-        kind: mod_item
+        any:
+          - kind: mod_item
+          - kind: function_item
+          - kind: impl_item
         follows:
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
           kind: attribute_item
-          regex: cfg\(.*test
+          regex: ^#\[cfg\(\s*(test\b|all\(\s*([^()]*,\s*)?test\b)
     - inside:
         stopBy: end
         kind: function_item

@@ -8,7 +8,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$harness_root"
 if [ "${3:-}" = --rc ]; then dist="$root/dist/$version-rc"; else dist="$root/dist/$version"; fi
 app="${SMOKE_APP:-$dist/export/Ardia.app}"
-old="$(ls -d "$root/dist/$previous/export"/*.app 2>/dev/null | head -1)"
+old="$(ls -d "$root/dist/$previous/export"/*.app 2>/dev/null | awk 'NR == 1')"
 old="${old:-$root/dist/$previous/export/Ardia.app}"
 [ -d "$app" ] || { echo "error: no $app (run scripts/release.sh $version first)" >&2; exit 1; }
 [ "$(cd "$app" && pwd -P)" != /Applications/Ardia.app ] || { echo "error: never the installed app (/Applications/Ardia.app)" >&2; exit 1; }
@@ -83,7 +83,7 @@ if [ -z "${SMOKE_APP:-}" ]; then
     [ -n "$signature" ] && "$work/ed25519" verify "$zip" "$signature" "$(info "$app" SUPublicEDKey)" && [ "$length" = "$(stat -f %z "$zip")" ] && ok=1
     check "the appcast's EdDSA signature of the zip verifies with the app's SUPublicEDKey" $ok "length ${length:-none}"
     mkdir -p "$work/zip" && ditto -x -k "$zip" "$work/zip"
-    zapp="$(ls -d "$work/zip"/*.app 2>/dev/null | head -1)"
+    zapp="$(ls -d "$work/zip"/*.app 2>/dev/null | awk 'NR == 1')"
     [ -n "$zapp" ] && [ -n "$(cdhash "$app")" ] && [ "$(cdhash "$zapp")" = "$(cdhash "$app")" ] \
       && codesign --verify --deep --strict "$zapp" 2>/dev/null && xcrun stapler validate "$zapp" >/dev/null 2>&1 && ok=1 || ok=0
     check "the zip holds this app, sealed and stapled" $ok
@@ -91,7 +91,7 @@ if [ -z "${SMOKE_APP:-}" ]; then
   fi
 fi
 spctl -a -vv -t exec "$app" > "$work/spctl.log" 2>&1 && grep -q "source=Notarized Developer ID" "$work/spctl.log" && ok=1 || ok=0
-check "Gatekeeper: the app is notarized Developer ID" $ok "$(tr '\n' ' ' < "$work/spctl.log" | head -c 160)"
+check "Gatekeeper: the app is notarized Developer ID" $ok "$(tr '\n' ' ' < "$work/spctl.log" | cut -c1-160)"
 xcrun stapler validate "$app" >/dev/null 2>&1 && ok=1 || ok=0
 check "the app has its notarization ticket stapled" $ok
 if [ -z "${SMOKE_APP:-}" ] && [ -f "$dmg" ]; then
@@ -114,7 +114,7 @@ swiftc -O "$here/keys.swift" -o "$work/keys" 2>/dev/null
 swiftc -O "$here/gurl.swift" -o "$work/gurl" 2>/dev/null
 swiftc -O "$here/ax.swift" -o "$work/ax" 2>/dev/null
 passkeys=0
-codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q "com.apple.developer.web-browser.public-key-credential" && passkeys=1
+codesign -d --entitlements - --xml "$app" 2>/dev/null | grep "com.apple.developer.web-browser.public-key-credential" >/dev/null && passkeys=1
 serve_dir "$here/pages"
 
 mkdir -p "$work/data"
@@ -173,9 +173,9 @@ else
   exited="" report=""
   for _ in $(seq 1 10); do
     sleep 1
-    exited="$(grep -o ">:$pid\] termination reported by launchd ([0-9, ]*)" "$work/exit.log" | head -1 | sed 's/.*launchd //' || true)"
+    exited="$(grep -o ">:$pid\] termination reported by launchd ([0-9, ]*)" "$work/exit.log" | awk 'NR == 1' | sed 's/.*launchd //' || true)"
     report="$(find ~/Library/Logs/DiagnosticReports ~/Library/Logs/DiagnosticReports/Retired -maxdepth 1 \
-      -name 'Ardia-*.ips' -newer "$work/quit-marker" -exec grep -l "\"pid\" : $pid," {} + 2>/dev/null | head -1 || true)"
+      -name 'Ardia-*.ips' -newer "$work/quit-marker" -exec grep -l "\"pid\" : $pid," {} + 2>/dev/null | awk 'NR == 1' || true)"
     [ -n "$report" ] && break
     [ "$exited" = "(0, 0, 0)" ] && break
   done

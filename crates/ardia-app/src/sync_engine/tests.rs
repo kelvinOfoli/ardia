@@ -110,6 +110,7 @@ fn add_tab(mac: &Mac, url: &str) -> ardia_state::TabId {
 }
 
 #[test]
+#[cfg(unix)]
 fn two_macs_pair_through_a_temporary_folder_and_send_a_tab() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().to_string_lossy().into_owned();
@@ -267,6 +268,7 @@ fn two_macs_pair_through_a_temporary_folder_and_send_a_tab() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_restart_keeps_the_synced_state_and_a_missing_key_locks() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().to_string_lossy().into_owned();
@@ -319,6 +321,7 @@ fn chain_of(mac: &Mac, folder: &Path) -> PathBuf {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_missing_chain_keeps_the_setup_and_carries_on_once_it_is_back() {
     let started = crate::telemetry::test_client::start(true);
     counted("sync_chain_missing_cycles");
@@ -373,6 +376,7 @@ fn a_missing_chain_keeps_the_setup_and_carries_on_once_it_is_back() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_write_into_a_missing_chain_fails_and_never_makes_it_again() {
     let folder = tempfile::tempdir().unwrap();
     let keys = Arc::new(SyncKeys::new(&[7u8; 32]));
@@ -393,6 +397,22 @@ fn a_write_into_a_missing_chain_fails_and_never_makes_it_again() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn making_a_new_sync_folder_on_windows_says_it_needs_macos_or_linux() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Ardia Sync");
+    let keys = Arc::new(SyncKeys::new(&[7u8; 32][..]));
+    let vault = super::vault::Vault::new(&folder, keys, Arc::new(super::vault::PlainFolders));
+    match vault.create_chain_in_new_folder() {
+        Err(super::vault::NewFolderError::Failed(reason)) => {
+            assert!(reason.contains("macOS or Linux"), "{reason}")
+        }
+        other => panic!("making a sync folder on Windows was {other:?}"),
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn a_vanished_folder_is_unavailable_and_recreate_uploads_this_macs_data() {
     use ardia_ui::sync_api::FolderRecreateResult;
@@ -447,6 +467,7 @@ fn a_vanished_folder_is_unavailable_and_recreate_uploads_this_macs_data() {
 }
 
 #[test]
+#[cfg(unix)]
 fn recreate_never_writes_into_a_folder_that_came_back() {
     use ardia_ui::sync_api::FolderRecreateResult;
     let root = tempfile::tempdir().unwrap();
@@ -480,6 +501,7 @@ fn recreate_never_writes_into_a_folder_that_came_back() {
 }
 
 #[test]
+#[cfg(unix)]
 fn creating_in_a_new_folder_refuses_what_is_there_and_leaves_nothing_behind() {
     use super::vault::{IN_PLACE_STEP, NewFolderError, RENAME_UNSUPPORTED};
     let root = tempfile::tempdir().unwrap();
@@ -545,6 +567,7 @@ fn creating_in_a_new_folder_refuses_what_is_there_and_leaves_nothing_behind() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_folder_swapped_while_creating_never_gets_the_chain() {
     use super::vault::{IN_PLACE_STEP, RENAME_UNSUPPORTED};
     let root = tempfile::tempdir().unwrap();
@@ -575,6 +598,7 @@ fn a_folder_swapped_while_creating_never_gets_the_chain() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_write_never_makes_a_vanished_folder_again() {
     use super::vault::BEFORE_PLACE;
     use ardia_state::sync_engine::{Transport, TransportError};
@@ -598,9 +622,10 @@ fn a_write_never_makes_a_vanished_folder_again() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_cycle_counts_under_the_consent_it_started_with() {
     use std::time::Duration;
-    let started = crate::telemetry::test_client::start(false);
+    let started = crate::telemetry::test_client::start_shared(false);
     let folder = tempfile::tempdir().unwrap();
     let a = mac("Late consent");
     a.engine.turn_on(&folder.path().to_string_lossy()).unwrap();
@@ -635,6 +660,7 @@ fn a_cycle_counts_under_the_consent_it_started_with() {
 }
 
 #[test]
+#[cfg(unix)]
 fn quitting_during_stop_still_retires_this_mac() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -700,6 +726,7 @@ impl super::vault::Ubiquity for HeldFiles {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_joining_mac_waits_for_files_still_downloading() {
     let started = crate::telemetry::test_client::start(true);
     counted("sync_join_waits");
@@ -765,6 +792,7 @@ fn a_joining_mac_waits_for_files_still_downloading() {
 }
 
 #[test]
+#[cfg(unix)]
 fn turning_on_in_an_unusable_folder_fails_and_forgets_the_key() {
     let a = mac("A");
     let file = tempfile::NamedTempFile::new().unwrap();
@@ -783,6 +811,7 @@ fn turning_on_in_an_unusable_folder_fails_and_forgets_the_key() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_app_vault_reads_the_shared_vector_folder_exactly() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let vectors = repo.join("packages/sync/tests/fixtures/sync-vectors");
@@ -923,6 +952,7 @@ fn a_pin_edit_never_waits_on_the_doc_while_it_holds_the_edit_clock() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_scheduled_cycle_during_retirement_never_republishes_the_device() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().to_string_lossy().into_owned();
@@ -995,6 +1025,7 @@ fn a_sync_setting_never_waits_for_a_running_cycle() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_cycle_waits_for_a_sync_setting_queued_before_it() {
     use std::time::Duration;
     let folder = tempfile::tempdir().unwrap();
@@ -1063,6 +1094,7 @@ fn a_publication_built_before_a_saved_setting_never_replaces_it() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_sync_folder_file_that_is_a_fifo_or_oversized_is_damaged_and_the_rest_still_read() {
     let folder = tempfile::tempdir().unwrap();
     let keys = Arc::new(SyncKeys::new(&[7u8; 32][..]));
@@ -1113,6 +1145,7 @@ fn a_sync_folder_file_that_is_a_fifo_or_oversized_is_damaged_and_the_rest_still_
 }
 
 #[test]
+#[cfg(unix)]
 fn a_symlinked_scope_or_sealed_file_is_never_read_through() {
     let folder = tempfile::tempdir().unwrap();
     let keys = Arc::new(SyncKeys::new(&[9u8; 32][..]));
@@ -1172,6 +1205,7 @@ fn paired(folder: &Path) -> (Mac, Mac) {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
@@ -1298,6 +1332,7 @@ fn close_tab_with(mac: &Mac, url: &str) {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_recent_device_tab_click_after_the_list_changed_never_opens_another_tab() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
@@ -1388,6 +1423,7 @@ fn a_recent_device_tab_click_after_the_list_changed_never_opens_another_tab() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_recent_device_tab_never_opens_in_another_profiles_window() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
@@ -1488,6 +1524,7 @@ fn tab_urls(mac: &Mac) -> Vec<(String, ProfileId)> {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_recent_device_tab_opens_nothing_once_its_window_shows_another_profile() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
@@ -1547,6 +1584,7 @@ fn a_recent_device_tab_opens_nothing_once_its_window_shows_another_profile() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_recent_device_tab_opens_nothing_when_its_window_switches_profile_before_it_opens() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 

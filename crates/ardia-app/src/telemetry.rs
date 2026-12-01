@@ -683,13 +683,17 @@ pub(crate) mod test_client {
     }
 
     pub(crate) fn start_isolated(sharing: bool) -> Started {
+        start(sharing)
+    }
+
+    pub(crate) fn start(sharing: bool) -> Started {
         let scope = ardia_telemetry::scope::isolated();
-        let mut started = start(sharing);
+        let mut started = start_shared(sharing);
         started._scope = Some(scope);
         started
     }
 
-    pub(crate) fn start(sharing: bool) -> Started {
+    pub(crate) fn start_shared(sharing: bool) -> Started {
         let serial = serial();
         COUNTING_HERE.with(|here| here.set(true));
         ardia_telemetry::counts::drop_counts();

@@ -34,10 +34,7 @@ fn trash_the_downloaded_file(
         return trash_by_path(request, current, move_to_trash);
     };
     let opened = open_without_following(request.path());
-    let on_disk = opened
-        .as_ref()
-        .and_then(|file| file.metadata().ok())
-        .map(|found| FileIdentity::from_metadata(&found));
+    let on_disk = opened.as_ref().and_then(FileIdentity::of_file);
     let still_there = || {
         FileIdentity::without_following(request.path())
             .is_some_and(|entry| entry.same_file(&downloaded))

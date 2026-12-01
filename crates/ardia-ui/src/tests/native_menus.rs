@@ -23,6 +23,7 @@ fn find<'a>(items: &'a [NativeMenuItem], title: &str) -> &'a NativeMenuItem {
         .unwrap_or_else(|| panic!("no {title} in {items:?}"))
 }
 
+#[cfg(target_os = "macos")]
 fn lines(items: &[NativeMenuItem]) -> Vec<String> {
     items
         .iter()
@@ -111,6 +112,7 @@ fn only_items_that_do_something_can_be_picked() {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_tab_menu_carries_the_old_symbols_and_shortcuts(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tab = browser.active();
@@ -150,6 +152,7 @@ fn the_tab_menu_carries_the_old_symbols_and_shortcuts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_overflow_menu_matches_the_old_one(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let state = browser.state();
@@ -284,6 +287,7 @@ fn render(items: &[NativeMenuItem], depth: usize, out: &mut Vec<String>) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_shown_tabs_native_menu_matches_the_old_reference_dump(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.new_tab(cx, "https://b.com/");

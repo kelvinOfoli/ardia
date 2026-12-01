@@ -14,6 +14,17 @@ pub enum Opened {
     File(File, Metadata),
 }
 
+pub fn is_link_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(libc::ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        error.kind() == std::io::ErrorKind::Other && error.raw_os_error().is_none()
+    }
+}
+
 pub fn open(path: &Path, links: Links) -> Opened {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);

@@ -11,13 +11,12 @@ pub static FRAUD_WARNINGS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_fraud_warnings(on: bool) -> bool {
-    let before = FRAUD_WARNINGS.swap(on, std::sync::atomic::Ordering::Relaxed);
-    if before == on {
-        return false;
-    }
+    let changed = FRAUD_WARNINGS.swap(on, std::sync::atomic::Ordering::Relaxed) != on;
     #[cfg(target_os = "macos")]
-    mac::apply_fraud_warnings(on);
-    true
+    if changed {
+        mac::apply_fraud_warnings(on);
+    }
+    changed
 }
 
 #[derive(Clone)]
@@ -2663,6 +2662,14 @@ mod stub {
     pub fn closed_before_adoption(held: &str) -> bool {
         let _ = held;
         false
+    }
+
+    pub fn live_tab_for(
+        profile: &str,
+        origin: Option<&str>,
+    ) -> Option<(TabId, crate::webkit::WebKitSink)> {
+        let _ = (profile, origin);
+        None
     }
 }
 

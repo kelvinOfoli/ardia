@@ -617,6 +617,7 @@ fn b_pins_new() -> Saved {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_crash_anywhere_in_a_cycle_that_applies_pins_publishes_no_deletion_after_relaunch() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let saved = b_pins_new();
@@ -626,6 +627,7 @@ fn a_crash_anywhere_in_a_cycle_that_applies_pins_publishes_no_deletion_after_rel
 }
 
 #[test]
+#[cfg(unix)]
 fn a_failed_write_anywhere_in_a_cycle_keeps_every_key_owed_until_it_lands() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let saved = b_pins_new();
@@ -701,6 +703,7 @@ fn readd_kept_no_old_base(at: &str, saved: &Saved, _live: &Live, again: &Relaunc
 }
 
 #[test]
+#[cfg(unix)]
 fn a_crash_anywhere_in_adding_a_profile_back_never_pairs_it_with_its_old_scope() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let saved = dormant_work();
@@ -714,6 +717,7 @@ fn a_crash_anywhere_in_adding_a_profile_back_never_pairs_it_with_its_old_scope()
 }
 
 #[test]
+#[cfg(unix)]
 fn a_failed_write_anywhere_in_adding_a_profile_back_creates_no_profile_on_the_old_scope() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let saved = dormant_work();
@@ -747,6 +751,7 @@ fn stop_kept_key_with_setup(at: &str, saved: &Saved, _live: &Live, again: &Relau
 }
 
 #[test]
+#[cfg(unix)]
 fn a_crash_anywhere_in_stop_keeps_the_key_exactly_while_sync_is_on() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let (built, _) = building(false);
@@ -757,6 +762,7 @@ fn a_crash_anywhere_in_stop_keeps_the_key_exactly_while_sync_is_on() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_failed_write_anywhere_in_stop_keeps_the_key_exactly_while_sync_is_on() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let (built, _) = building(false);
@@ -803,6 +809,7 @@ fn shared_work() -> (Building, ProfileId, String) {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_deleted_after_the_cycle_took_its_snapshot_publishes_no_pin_deletions() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let (built, work_on_b, _) = shared_work();
@@ -834,6 +841,7 @@ fn a_profile_deleted_after_the_cycle_took_its_snapshot_publishes_no_pin_deletion
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_deleted_while_its_pins_apply_publishes_no_pin_deletions() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let (built, work_on_b, _) = shared_work();
@@ -929,6 +937,7 @@ fn a_deletion_is_acknowledged_only_once_a_saved_step_drops_its_link() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_session_mark_moves_only_after_the_step_that_holds_it_is_saved() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let saved = b_pins_new();
@@ -1119,6 +1128,7 @@ fn a_stop_chosen_before_sync_starts_keeps_the_key_until_the_stop_is_saved() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_crash_anywhere_after_a_deletion_forgets_it_only_once_the_saved_doc_dropped_its_link() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let (built, work) = building(true);
@@ -1596,6 +1606,7 @@ fn a_cycle_that_outlived_its_setup_writes_nothing_into_the_new_one() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_rejected_re_add_keeps_the_choices_still_waiting_to_be_saved() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let folder = tempfile::tempdir().unwrap();

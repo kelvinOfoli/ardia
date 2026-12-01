@@ -14,22 +14,26 @@ const STAGED_CRX_NAME: &str = "extension.crx";
 const STAGING_PREFIX: &str = "ardia-crx-";
 const STAGING_MARKER: &str = ".ardia-staged-crx";
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     static AFTER_STAGING_LISTED: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         std::cell::RefCell::new(None);
 }
 
+#[cfg(unix)]
 static STAGED_THIS_RUN: parking_lot::Mutex<std::collections::BTreeSet<String>> =
     parking_lot::Mutex::new(std::collections::BTreeSet::new());
 
 pub struct StagedCrx {
     pub folder: std::path::PathBuf,
     pub file: std::path::PathBuf,
+    #[cfg(unix)]
     root: std::os::fd::OwnedFd,
+    #[cfg(unix)]
     name: String,
 }
 
+#[cfg(unix)]
 impl Drop for StagedCrx {
     fn drop(&mut self) {
         use std::os::fd::AsFd;
@@ -44,10 +48,12 @@ impl Drop for StagedCrx {
     }
 }
 
+#[cfg(unix)]
 fn refused(why: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_owned())
 }
 
+#[cfg(unix)]
 fn owned_fd(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
     if fd < 0 {
@@ -56,6 +62,7 @@ fn owned_fd(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 fn open_dir_at(
     parent: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::CStr,
@@ -70,6 +77,7 @@ fn open_dir_at(
     })
 }
 
+#[cfg(unix)]
 fn private_staging_folder(owner: u32, mode: u32, me: u32) -> std::io::Result<()> {
     if owner != me {
         return Err(refused("the staging folder belongs to someone else"));
@@ -80,6 +88,7 @@ fn private_staging_folder(owner: u32, mode: u32, me: u32) -> std::io::Result<()>
     Ok(())
 }
 
+#[cfg(unix)]
 fn open_staging_root(
     root: &std::path::Path,
     create: bool,
@@ -118,6 +127,7 @@ fn open_staging_root(
     Ok(Some(dir.into()))
 }
 
+#[cfg(unix)]
 fn entries_of(dir: std::os::fd::BorrowedFd<'_>) -> std::io::Result<Vec<std::ffi::CString>> {
     use std::os::fd::{AsRawFd, IntoRawFd};
     let copy = owned_fd(unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
@@ -129,7 +139,7 @@ fn entries_of(dir: std::os::fd::BorrowedFd<'_>) -> std::io::Result<Vec<std::ffi:
     unsafe { libc::rewinddir(stream) };
     let mut names = Vec::new();
     loop {
-        unsafe { *libc::__error() = 0 };
+        crate::posix::clear_errno();
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
             let problem = std::io::Error::last_os_error();
@@ -148,11 +158,13 @@ fn entries_of(dir: std::os::fd::BorrowedFd<'_>) -> std::io::Result<Vec<std::ffi:
     Ok(names)
 }
 
+#[cfg(unix)]
 fn is_staging_name(name: &[u8]) -> bool {
     name.strip_prefix(STAGING_PREFIX.as_bytes())
         .is_some_and(|id| id.len() == 32 && id.iter().all(u8::is_ascii_hexdigit))
 }
 
+#[cfg(unix)]
 fn entry_info(
     dir: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::CStr,
@@ -173,6 +185,7 @@ fn entry_info(
     Ok(info)
 }
 
+#[cfg(unix)]
 fn remove_staged_folder(
     root: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::CStr,
@@ -246,6 +259,7 @@ fn remove_staged_folder(
     Ok(true)
 }
 
+#[cfg(unix)]
 pub fn stage_dropped_crx(
     path: &std::path::Path,
     root: &std::path::Path,
@@ -317,6 +331,7 @@ pub fn stage_dropped_crx(
     Ok(staged)
 }
 
+#[cfg(unix)]
 pub fn reclaim_dropped_crx_staging(root: &std::path::Path) -> std::io::Result<usize> {
     use std::os::fd::AsFd;
     let Some(dir) = open_staging_root(root, false)? else {
@@ -335,6 +350,25 @@ pub fn reclaim_dropped_crx_staging(root: &std::path::Path) -> std::io::Result<us
         }
     }
     Ok(reclaimed)
+}
+
+#[cfg(not(unix))]
+pub fn stage_dropped_crx(
+    path: &std::path::Path,
+    root: &std::path::Path,
+    limit: u64,
+) -> std::io::Result<StagedCrx> {
+    let _ = (path, root, limit);
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Installing a dropped extension needs Ardia on macOS or Linux for now.",
+    ))
+}
+
+#[cfg(not(unix))]
+pub fn reclaim_dropped_crx_staging(root: &std::path::Path) -> std::io::Result<usize> {
+    let _ = root;
+    Ok(0)
 }
 
 pub const POPUP_SIZE: (f32, f32) = (25.0, 25.0);
@@ -1824,6 +1858,7 @@ fn note_extensions_installed(profile: &ProfileId, listed: &[ExtensionItem]) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn a_crx_beside(root: &std::path::Path) -> std::path::PathBuf {
         let dropped = root.join("blocker.crx");
         std::fs::write(&dropped, b"Cr24 checked").unwrap();
@@ -1831,6 +1866,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_staging_folder_that_is_a_link_or_open_to_others_is_refused() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1866,6 +1902,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_staging_folder_owned_by_someone_else_is_refused() {
         let me = unsafe { libc::geteuid() };
         assert!(private_staging_folder(me, 0o40700, me).is_ok());
@@ -1874,13 +1911,14 @@ mod tests {
         assert!(private_staging_folder(me, 0o40750, me).is_err());
         let dir = tempfile::tempdir().unwrap();
         let dropped = a_crx_beside(&std::fs::canonicalize(dir.path()).unwrap());
-        let problem = stage_dropped_crx(&dropped, std::path::Path::new("/private/var/db"), 64)
+        let problem = stage_dropped_crx(&dropped, std::path::Path::new("/usr"), 64)
             .err()
             .expect("a root-owned folder was used");
         assert!(problem.to_string().contains("someone else"), "{problem}");
     }
 
     #[test]
+    #[cfg(unix)]
     fn launch_reclaim_removes_only_folders_it_staged_and_leaves_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -1939,6 +1977,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn clean_up_never_unlinks_a_file_that_appeared_after_it_listed_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -2030,6 +2069,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_dropped_crx_is_staged_off_the_calling_thread_then_installed_from_the_staged_copy() {
         use std::os::unix::fs::DirBuilderExt;
         let dir = tempfile::tempdir().unwrap();
@@ -2070,6 +2110,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_dropped_crx_is_copied_from_the_file_that_was_checked_into_a_private_folder() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();

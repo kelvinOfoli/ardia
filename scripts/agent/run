@@ -182,8 +182,9 @@ fi
 who=$(printf '%s' "${as:-agent}" | tr -c 'A-Za-z0-9._-' - | cut -c1-24)
 nonce="$who-$(date +%s)-$RANDOM"
 branch="agent-check/$nonce"
-if ! git push -q --no-verify origin "$commit:refs/heads/$branch" 2>/dev/null; then
-  say "couldn't push $branch to origin; CI can't take it"
+push_snapshot() { git push -q --no-verify origin "$commit:refs/heads/$branch" 2>&1; }
+if ! push_error=$(push_snapshot) && ! push_error=$(push_snapshot); then
+  say "couldn't push $branch to origin after two tries; CI can't take it. git said: ${push_error:-nothing}"
   exit 75
 fi
 delete_branch() { git push -q --no-verify origin --delete "$branch" >/dev/null 2>&1 || true; }
@@ -275,7 +276,7 @@ fi
 if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
   steps=" $* "
   named=0
-  for arg in "$@"; do case "$arg" in fmt | clippy | test | schema | bundle) named=1 ;; esac; done
+  for arg in "$@"; do case "$arg" in fmt | lint | clippy | test | schema | bundle) named=1 ;; esac; done
   if [[ "$steps" == *" fmt "* && "$steps" == *" clippy "* ]] || [[ $named == 0 ]]; then
     echo "run $run_id" >>"$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ci"
     say "recorded CI run $run_id for the push guard"

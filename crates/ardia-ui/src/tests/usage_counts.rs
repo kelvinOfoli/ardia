@@ -90,6 +90,7 @@ fn a_loading_page_keeps_the_stop_breathing_clock_running(cx: &mut TestAppContext
     assert!(crate::content::stop_breathing::take_stop_breathing_s() >= 1);
 }
 
+#[cfg(target_os = "macos")]
 fn open_switcher(browser: &Browser, cx: &mut TestAppContext, tabs: usize) {
     browser.act(
         cx,
@@ -112,6 +113,7 @@ fn open_switcher(browser: &Browser, cx: &mut TestAppContext, tabs: usize) {
     );
 }
 
+#[cfg(target_os = "macos")]
 fn press_first_card(browser: &Browser, cx: &mut TestAppContext) {
     let panel = browser
         .bounds(cx, "tab-switcher")
@@ -127,6 +129,7 @@ fn press_first_card(browser: &Browser, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn an_overflowing_switcher_counts_its_open_once_and_each_pick(cx: &mut TestAppContext) {
     let sharing = sharing_on("switcher-overflow");
     let browser = Browser::open(cx);
@@ -146,6 +149,7 @@ fn an_overflowing_switcher_counts_its_open_once_and_each_pick(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn a_switcher_that_fits_counts_no_overflow(cx: &mut TestAppContext) {
     let sharing = sharing_on("switcher-fits");
     let browser = Browser::open(cx);

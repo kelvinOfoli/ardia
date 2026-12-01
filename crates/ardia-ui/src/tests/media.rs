@@ -568,16 +568,20 @@ fn a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk(cx: &mut TestAppCo
     std::fs::write(&page, b"<p>").unwrap();
     let folder = root.join("folder.crx");
     std::fs::create_dir(&folder).unwrap();
-    let socket = root.join("socket.crx");
-    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let refused: [Vec<std::path::PathBuf>; 6] = [
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut refused: Vec<Vec<std::path::PathBuf>> = vec![
         vec![crx, page],
         vec![root.join("missing.crx")],
         vec![folder],
-        vec![socket],
         vec![std::path::PathBuf::from("relative.crx")],
         vec![],
     ];
+    #[cfg(unix)]
+    let socket = root.join("socket.crx");
+    #[cfg(unix)]
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    #[cfg(unix)]
+    refused.push(vec![socket]);
     for paths in refused {
         assert!(
             drop_paths(cx, &paths).is_empty(),

@@ -11,7 +11,7 @@ scripts/lint-patterns.sh --test    # the ast-grep rules alone, after their own s
 node scripts/lint-render-reach.mjs --depth 6
 ```
 
-The final merge check runs `scripts/check-fast.sh` before the tests.
+The final merge check runs `scripts/check-fast.sh` before the tests. Every PR runs the pattern rules too: `scripts/gpui-checks.sh lint` (`scripts/lint-patterns.sh --test`) is a step of the GPUI crates job, so an error-level finding fails CI.
 
 ## Setup
 

@@ -214,7 +214,7 @@ if [ "$phase" != build ]; then
   fi
 
   identity_name="Developer ID Application"
-  identity="$(security find-identity -v -p codesigning | awk -v n="$identity_name" 'index($0, n) { print $2; exit }')"
+  identity="$(security find-identity -v -p codesigning | awk -v n="$identity_name" 'index($0, n) && !found { print $2; found = 1 }')"
   [ -n "$identity" ] || die "no $identity_name identity"
   load_notary_auth
   notarize=0
@@ -224,7 +224,7 @@ if [ "$phase" != build ]; then
     echo "warning: no notarytool credentials; the build won't be notarized" >&2
   else
     echo "error: notarytool credentials are missing or invalid (scripts/.notary.env or the '${NOTARY_PROFILE:-ardia}' profile):" >&2
-    xcrun notarytool history "${notary_auth[@]}" 2>&1 | head -2 >&2
+    xcrun notarytool history "${notary_auth[@]}" 2>&1 | awk 'NR <= 2' >&2
     exit 1
   fi
 fi
@@ -280,7 +280,7 @@ notes_args=()
 [ -n "$notes_video" ] && notes_args+=(--video "$notes_video")
 [ -n "$engine_source" ] && notes_args+=(--engine-source "$engine_source")
 if [ "$mac_app" = gpui ]; then
-  gpui_commit="$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$dist/provenance.txt" | head -1)"
+  gpui_commit="$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$dist/provenance.txt" | awk 'NR == 1')"
   [ -n "$gpui_commit" ] || [ "$rc" = 1 ] || die "the GPUI build's provenance.txt names no committed port (a build of uncommitted changes isn't released)"
   [ -z "$gpui_commit" ] || notes_args+=(--app-source "$gpui_commit")
 fi

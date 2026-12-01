@@ -165,12 +165,12 @@ prebuilt_table="packages/ardiacore/prebuilt-engines.tsv"
 
 prebuilt_row() {
   local key="$1" row=""
-  row="$(git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k { print; exit }')"
-  [[ -n "$row" ]] || row="$(awk -v k="$key" '$1 == k { print; exit }' "$repo/$prebuilt_table" 2>/dev/null || true)"
-  [[ -n "$row" ]] || row="$(git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k { print; exit }')"
+  row="$(git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k && !found { print; found = 1 }')"
+  [[ -n "$row" ]] || row="$(awk -v k="$key" '$1 == k && !found { print; found = 1 }' "$repo/$prebuilt_table" 2>/dev/null || true)"
+  [[ -n "$row" ]] || row="$(git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k && !found { print; found = 1 }')"
   if [[ -z "$row" ]]; then
     row="$(curl -fsL --retry 2 --max-time 30 "https://raw.githubusercontent.com/$prebuilt_repo/main/$prebuilt_table" 2>/dev/null \
-      | awk -v k="$key" '$1 == k { print; exit }' || true)"
+      | awk -v k="$key" '$1 == k && !found { print; found = 1 }' || true)"
   fi
   printf '%s' "$row"
 }
@@ -276,7 +276,7 @@ if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
     exit 0
   fi
 fi
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -n 1)"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | awk 'NR == 1')"
 version="${version:-0.0.0}"
 build_number="$(git -C "$repo" rev-list --count HEAD 2>/dev/null || echo 1)"
 icon_source="$crate/resources/AppIcon.appiconset"
@@ -508,7 +508,7 @@ if [[ $bundle_framework -eq 1 ]]; then
   fi
 fi
 
-if [[ $dry -eq 1 ]] || ! otool -l "$contents/MacOS/ardia" | grep -q "@executable_path/../Frameworks"; then
+if [[ $dry -eq 1 ]] || ! otool -l "$contents/MacOS/ardia" | grep "@executable_path/../Frameworks" >/dev/null; then
   run install_name_tool -add_rpath "@executable_path/../Frameworks" "$contents/MacOS/ardia"
 fi
 

@@ -391,7 +391,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   stable releases too.
   - **Nightly** is for fast iteration. Each fix is reproduced, fixed and verified, its adjacent tests run, then it
     is built and released as a nightly (a `-nightly.<n>` version through the Release workflow). Run only the focused
-    checks for what changed: no full suite, no perf gate, no landing-page refresh. A nightly is a GitHub
+    checks for what changed, plus a quick 5-row perf gate against the previous nightly
+    (`.claude/skills/release/scripts/nightly-gate.sh`, about 15 min on `mini`, beside notarization; a FAIL holds the
+    publish unless the owner overrides it): no full suite, no landing-page refresh. A nightly is a GitHub
     prerelease and never reaches stable users.
   - **Stable** gets the full run (about 1.5 h): smoke, update test, perf ratchet and perf gate. Its perf is
     compared against the previous stable release, never against a nightly.

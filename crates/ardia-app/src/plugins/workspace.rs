@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn plugin_urls_are_refused_like_the_old_rule_and_counted_by_op() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_isolated(true);
         let state = ardia_state::BrowserState::default();
         let plan = |ops: Value| {
             apply_ops(

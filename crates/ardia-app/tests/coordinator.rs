@@ -1215,7 +1215,7 @@ fn imports_land_in_ardias_bookmarks() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn the_control_socket_speaks_json_lines() {
     use std::io::{BufRead, BufReader, Write};
@@ -1317,7 +1317,7 @@ fn the_control_socket_speaks_json_lines() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn the_socket_aliases_take_only_what_tabs_navigate_takes() {
     use std::io::{BufRead, BufReader, Write};
@@ -1796,7 +1796,7 @@ fn a_private_page_that_lands_in_a_regular_window_moves_to_a_private_one() {
     assert_eq!(settled, 0);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn a_second_launch_hands_its_links_to_the_running_one() {
     let h = Harness::new();
@@ -1907,7 +1907,7 @@ fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
     let h = Harness::new();
@@ -2831,7 +2831,7 @@ fn run_follows_the_command_policy_and_its_target() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn the_devtools_endpoint_is_read_from_the_engines_own_file() {
     use std::io::{BufRead, BufReader, Write};

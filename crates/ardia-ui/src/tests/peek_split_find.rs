@@ -942,6 +942,7 @@ fn option_clicking_a_pane_close_pulls_it_out_of_the_split(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_mac_split_shortcuts_open_splits_through_the_keymap(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let first = browser.active();
@@ -963,6 +964,7 @@ fn the_mac_split_shortcuts_open_splits_through_the_keymap(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_mac_split_shortcut_opens_a_split_from_an_empty_tab(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.keys(cx, "cmd-t");

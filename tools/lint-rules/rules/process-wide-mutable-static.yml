@@ -1,0 +1,38 @@
+id: process-wide-mutable-static
+language: rust
+severity: error
+message: "process-wide mutable state is shared by every test in the binary, so parallel tests see each other's writes"
+note: "Keep per-coordinator state in coordinator::Bridge and per-test control or input state in control_scope::PerScope (it keys by the test's ControlScope; outside tests everything shares the process scope). A static that truly is process-wide goes in tools/lint-rules/pending.txt with its reason."
+files:
+  - crates/ardia-app/src/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/**/*_test.rs
+  - crates/ardia-app/src/race_lab/**
+rule:
+  all:
+    - kind: static_item
+    - has:
+        field: type
+        any:
+          - regex: ^(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<
+          - regex: ^(std::sync::)?(OnceLock|LazyLock)\s*<\s*(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<
+    - not:
+        has:
+          field: type
+          any:
+            - regex: ^((std::sync::)?OnceLock\s*<\s*)?(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<\s*\(\s*\)\s*,?\s*>(\s*,?\s*>)?$
+            - regex: ^(std::sync::)?LazyLock\s*<\s*(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<\s*\(\s*\)\s*,?\s*>\s*(,\s*[\s\S]*)?>$
+    - not:
+        follows:
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+          kind: attribute_item
+          regex: ^#\[cfg\(\s*(test\b|all\(\s*([^()]*,\s*)?test\b)
+    - not:
+        matches: in-test-code

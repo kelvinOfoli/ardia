@@ -62,6 +62,13 @@ pub fn clean_link_title(title: Option<&str>, url: &str) -> Option<String> {
     })
 }
 
+#[cfg(not(unix))]
+pub fn staged_image(path: Option<&str>) -> Option<PathBuf> {
+    let _ = path;
+    None
+}
+
+#[cfg(unix)]
 pub fn staged_image(path: Option<&str>) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let path = PathBuf::from(path?);
@@ -167,6 +174,13 @@ fn percent_decoded(text: &str) -> String {
         .unwrap_or_else(|| text.to_owned())
 }
 
+#[cfg(not(unix))]
+fn private_dir(path: &Path) -> bool {
+    let _ = path;
+    false
+}
+
+#[cfg(unix)]
 fn private_dir(path: &Path) -> bool {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if std::fs::DirBuilder::new()
@@ -263,6 +277,13 @@ fn move_into(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -> Opt
     Some(file)
 }
 
+#[cfg(not(unix))]
+fn copy_staged(staged: &Path, file: &Path, limit: u64) -> bool {
+    let _ = (staged, file, limit);
+    false
+}
+
+#[cfg(unix)]
 fn copy_staged(staged: &Path, file: &Path, limit: u64) -> bool {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let crate::opened_file::Opened::File(from, meta) =
@@ -530,7 +551,7 @@ impl AppCoordinator {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use serde_json::json;

@@ -275,6 +275,7 @@ fn the_engine_stopping_control_itself_is_not_the_persons_off_and_is_counted_by_c
 }
 
 #[test]
+#[cfg(unix)]
 fn approving_a_control_plugin_after_a_self_stop_turns_control_on_as_the_persons_choice() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data");
@@ -304,6 +305,7 @@ fn approving_a_control_plugin_after_a_self_stop_turns_control_on_as_the_persons_
 }
 
 #[test]
+#[cfg(unix)]
 fn approving_a_control_plugin_leaves_an_off_the_person_chose_alone() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data");
@@ -320,6 +322,7 @@ fn approving_a_control_plugin_leaves_an_off_the_person_chose_alone() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_launch_after_a_self_stop_asks_for_control_again_once() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data");
@@ -353,6 +356,7 @@ fn a_launch_after_a_self_stop_asks_for_control_again_once() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_launch_leaves_an_off_the_person_chose_alone() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data");
@@ -364,6 +368,7 @@ fn a_launch_leaves_an_off_the_person_chose_alone() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_launch_retry_waits_until_a_plugin_that_asks_for_control_is_active() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data");
@@ -481,6 +486,7 @@ fn cli_control_is_written_only_through_a_setter_that_says_whose_choice_it_is() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_launch_retry_before_the_engine_starts_waits_for_it_instead_of_failing() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data");
@@ -577,6 +583,7 @@ fn a_reason_is_classified_exactly_as_the_engine_sent_it() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_background_rescan_never_overrides_an_off_the_person_writes_before_the_next_pump() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data");
@@ -603,6 +610,7 @@ fn a_background_rescan_never_overrides_an_off_the_person_writes_before_the_next_
 }
 
 #[test]
+#[cfg(unix)]
 fn a_preboot_retry_from_a_saved_app_off_still_asks_the_engine_for_its_status_first() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data");

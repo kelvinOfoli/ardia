@@ -55,7 +55,7 @@ HOME="$work/home" CFFIXED_USER_HOME="$work/home" SPARKLE_HOST_WANT_DELTA=1 timeo
 sed 's/^/      /' "$work/sparkle.log"
 codesign --verify --deep --strict "$installed" 2>/dev/null || fail "the installed bundle isn't sealed"
 mkdir -p "$work/new" && ditto -x -k "$dist/Ardia-$version.zip" "$work/new"
-new="$(ls -d "$work/new"/*.app | head -1)"
+new="$(ls -d "$work/new"/*.app | awk 'NR == 1')"
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 [ -n "$(cdhash "$new")" ] && [ "$(cdhash "$installed")" = "$(cdhash "$new")" ] || fail "the installed bundle isn't the release's"
 echo "PASS  Sparkle on $from installs $version from its delta, on the real identity (${channel:-stable} channel)"

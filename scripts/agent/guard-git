@@ -429,6 +429,143 @@ def blocked_names():
     return names
 
 
+LOCK_TAKE = re.compile(
+    r"(?:^|[\s;&|(`'\"$=])(?:[^\s;&|()'\"`]*/)?locked\s+([A-Za-z$][\w${}-]*)"
+    r"((?:\s+(?!--(?:\s|$))-{1,2}[\w-]+(?:=\S+)?(?:\s+(?!-)(?:\\.|[^\s;&|()'\"`])+)?)*)"
+)
+
+
+REDIRECTIONS = re.compile(r"^(?:[ \t]*\d*(?:&>>?|>>?&?|<)[ \t]*[^\s;&|()]+)*")
+
+
+def gated_tail(tail):
+    tail = REDIRECTIONS.sub("", tail.lstrip(" \t"))
+    tail = re.sub(r"^(?:[\s;]*\})+", "", tail)
+    return tail.lstrip(" \t").startswith("&&") or re.fullmatch(r"[\s;]*", tail) is not None
+
+
+def without_comments(text):
+    kept = []
+    quote = None
+    at_word_start = True
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if char == quote:
+                quote = None
+                kept.append(char)
+                at_word_start = False
+                index += 1
+            elif char == "\\" and quote == '"' and index + 1 < len(text):
+                if text[index + 1] == "\n":
+                    index += 2
+                else:
+                    kept.append(char)
+                    kept.append(text[index + 1])
+                    at_word_start = False
+                    index += 2
+            else:
+                kept.append(char)
+                at_word_start = False
+                index += 1
+            continue
+        if char == "\\" and index + 1 < len(text):
+            if text[index + 1] == "\n":
+                index += 2
+                continue
+            kept.append(char)
+            kept.append(text[index + 1])
+            at_word_start = False
+            index += 2
+            continue
+        if char in "'\"":
+            quote = char
+            kept.append(char)
+            at_word_start = False
+            index += 1
+            continue
+        if char == "#" and at_word_start:
+            newline = text.find("\n", index)
+            index = len(text) if newline == -1 else newline
+            continue
+        kept.append(char)
+        at_word_start = char in " \t\n;&|("
+        index += 1
+    return "".join(kept)
+
+
+def pipeline_inverted(head):
+    starts = [head.rfind(separator) for separator in (";", "&&", "||", "\n", "(", "{", "`")]
+    starts += [found.start() for found in re.finditer(r"(?<!&)&(?!&)", head)]
+    start = max(starts)
+    return re.match(r"\s*!\s", head[start + 1 :] + " ") is not None
+
+
+def ungated_take(text, depth=0):
+    if depth < 8:
+        try:
+            nested = [value for kind, value in tokenize(text) if kind == "embedded"]
+        except Exception:
+            nested = []
+        for inner in nested:
+            found = ungated_take(inner, depth + 1)
+            if found:
+                return found
+    joined_lines = without_comments(text)
+    without_redirections = re.sub(
+        r"(?<![\w$])\d*(?:&>>?|>>?&?|<)[ \t]*(?:\"[^\"]*\"|'[^']*'|[^\s;&|()]+)", " ", joined_lines
+    )
+    plain = without_redirections.replace('"', "").replace("'", "")
+    for match in LOCK_TAKE.finditer(plain):
+        if "--take" not in match.group(2).split():
+            continue
+        tail = plain[match.end():].lstrip(" \t")
+        head = plain[: match.start() + 1]
+        inverted = re.search(r"(?:^|[\s;&|(])!$", head.rstrip(" \t(")) is not None or pipeline_inverted(head)
+        if inverted:
+            if re.fullmatch(r"[\s;)`]*", tail):
+                continue
+            return match.group(1), "!"
+        closing = re.match(r"[ \t]*[)`]", tail)
+        if closing:
+            after = tail[closing.end():]
+            paren = plain.rfind("(", 0, match.start() + 1)
+            backtick = plain.rfind("`", 0, match.start() + 1)
+            substitution = backtick > paren or (paren > 0 and plain[paren - 1] in "$<>")
+            opener = backtick if backtick > paren else paren - 1
+            assigned = substitution and opener > 0 and re.search(
+                r"(?:^|[;&|(\n{`])\s*(?:[A-Za-z_]\w*=[^\s;&|]*\s+)*[A-Za-z_]\w*=$", plain[:opener]
+            ) is not None
+            if (not substitution or assigned) and gated_tail(after):
+                continue
+            if substitution and not assigned and re.fullmatch(r"[\s;]*", REDIRECTIONS.sub("", after.lstrip(" \t"))):
+                continue
+        elif gated_tail(tail):
+            continue
+        following = re.match(r"\s*(&&|\|\||[;|&\n)`])", tail)
+        return match.group(1), following.group(1) if following else tail.split()[0] if tail.split() else None
+    return None
+
+
+try:
+    ungated = None if PRE_PUSH or CHANGE_BASE else ungated_take(command)
+except Exception:
+    ungated = None
+if ungated:
+    lock, terminator = ungated
+    joiner = {"\n": "a newline", None: "nothing"}.get(terminator, f"`{terminator}`")
+    print(
+        f"Blocked: `locked {lock} --take` is followed by {joiner}, so the commands after it run even when the take "
+        "times out and someone else holds the lock (bb3 opened a visible test window on mbp2 that way while bb6 held "
+        f"the pointer). Run one command under the lock with `scripts/agent/locked {lock} [--as WHO] -- <command>`, "
+        f"or gate the rest on the take: `scripts/agent/locked {lock} --take WHO && {{ …; }}`. The guard reads the command "
+        "as text, so a take inside if, until, a substitution, a quoted -c script or a printed example is held to the "
+        "same rule: put what depends on it after `&&`, or print the example on its own.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
 for name in ([] if PRE_PUSH or CHANGE_BASE else blocked_names()[:1]):
     print(
         f"Blocked: {name} in the shared checkout wipes other agents' uncommitted work. "
@@ -827,7 +964,7 @@ def write_run_cache(path, runs):
         pass
 
 
-CI_STEPS = ("fmt", "clippy", "test", "schema", "bundle")
+CI_STEPS = ("fmt", "lint", "clippy", "test", "schema", "bundle")
 
 
 def ci_run_scope(words):

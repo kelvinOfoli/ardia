@@ -1,6 +1,8 @@
 mod carried_consent;
 mod closed_cleanup;
+#[cfg(unix)]
 mod cold_init;
+#[cfg(unix)]
 mod consent;
 mod control_restore;
 mod control_writes;
@@ -179,7 +181,7 @@ impl Lab {
         let quiet_telemetry = (!options.telemetry).then(crate::telemetry::test_client::serial);
         let telemetry = options
             .telemetry
-            .then(|| crate::telemetry::test_client::start(true));
+            .then(|| crate::telemetry::test_client::start_shared(true));
         let data = options
             .data_dir
             .then(|| tempfile::tempdir().expect("data dir"));
@@ -509,17 +511,19 @@ pub(crate) struct Report {
     pub found: Vec<Found>,
 }
 
-impl Report {
-    pub fn print(&self) {
-        eprintln!(
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
             "race_lab {}: {} interleavings, {} broken invariants",
             self.scenario,
             self.runs,
             self.found.len()
-        );
+        )?;
         for found in &self.found {
-            eprintln!("  {found}");
+            write!(f, "\n  {found}")?;
         }
+        Ok(())
     }
 }
 
@@ -633,7 +637,11 @@ fn note(report: &mut Report, broken: Broken, trace: &[Step]) {
 }
 
 pub(crate) fn expect_only(report: &Report, known: &[Invariant]) {
-    report.print();
+    let _ = env_logger::builder()
+        .is_test(true)
+        .filter_level(log::LevelFilter::Info)
+        .try_init();
+    log::info!("{report}");
     let unexpected: Vec<String> = report
         .found
         .iter()

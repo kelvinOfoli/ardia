@@ -16,8 +16,9 @@ deployed with the new entry — otherwise that tab opens on a page that doesn't 
 
 There are two channels (`docs/releasing.md` › Channels):
 
-- **Nightly** (`0.2.37-nightly.1`): fast iteration, one fix at a time. Only the focused checks for what changed run;
-  no perf ratchet, no perf gate, no landing-page refresh. It's a GitHub prerelease, so the site's download,
+- **Nightly** (`0.2.37-nightly.1`): fast iteration, one fix at a time. Only the focused checks for what changed run,
+  plus the quick perf gate (5 rows against the previous nightly, step 5); no perf ratchet, no stable perf gate, no
+  landing-page refresh. It's a GitHub prerelease, so the site's download,
   the README and fetch-engine (all on `releases/latest`) keep pointing at stable.
 - **Stable** (`0.2.37`): everything below. From the candidate to publish, the checks take about 45 min: the smoke
   test, the update test, the ratchet and the perf gate's preparation side by side (about 5 min), then the gate's two
@@ -51,7 +52,21 @@ For each fix:
      appcast item twice: a copy of the previous build on Stable must not be offered it, one on Nightly must install it.
      All of it must pass, as for stable. To test CI's own build instead of a local one, see "Smoke-testing CI's build"
      in step 5.
-   - Publish: commit and push the bump and notes, then
+   - Quick perf gate: commit and push the bump and notes, dispatch a dry run
+     (`gh workflow run release.yml -R ardia-browser/ardia -f version=<version>`, "Smoke-testing CI's build" below), and
+     as soon as its `release` artifact exists start, with `run_in_background`:
+     ```bash
+     .claude/skills/release/scripts/nightly-gate.sh <version> <dry-run id>    # about 15 min on mini
+     ```
+     It runs `apps/browser/scripts/perf/quick-gate.sh` on mini under the perflab lock: CI's signed candidate against
+     the previous published nightly (its DMG from GitHub), two interleaved rounds, five rows (launch → window with
+     its content, tab switch → shown, idle wakeups at 1 tab in the browser process, profile swipe → main-thread turn
+     p99, new window → on screen; `docs/perf/README.md` › The quick nightly gate). The smoke test of the same
+     candidate runs beside it. Exit 0 passes; 1 is a FAIL: don't publish, report the failing rows with both medians
+     and the per-round deltas, and find the cause like any regression; 2 is an invalid round: run it again. Publish
+     over a FAIL only when the owner says so in the thread ("publish over the gate"), and say in the report which rows
+     failed and that the owner overrode them.
+   - Publish: only after the quick gate passed (or the owner overrode it),
      `gh workflow run release.yml -R ardia-browser/ardia -f version=<version> -f dry_run=false` and
      watch it (`gh run watch <id> --exit-status`, in pieces under 10 minutes). It builds, tags, and runs
      `.claude/skills/release/scripts/publish.sh <version>` (a prerelease with the DMG, zip, appcast and CLI
@@ -66,7 +81,7 @@ For each fix:
      `.claude/skills/release/scripts/site-version.mjs <version>`. It points `release.json`'s `linux` at the nightly when
      the release carries `Ardia-<version>-linux-x64.tar.xz` and leaves it on the last one that did otherwise; commit it
      as "Site: Linux download <version>" and push (another deploy).
-   - Report in two lines: the version, the fix, the smoke result.
+   - Report in two lines: the version, the fix, the smoke result and the quick gate's verdict.
 
 **Batches, cut lines and freezes.**
 - When the owner sets a cut line for a nightly, estimate every running task on a waterfall, ship whatever is finished

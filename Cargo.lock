@@ -337,6 +337,7 @@ dependencies = [
  "unicode-script",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zed-reqwest",
  "zeroize",
 ]
@@ -426,6 +427,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
+ "winapi-util",
  "zeroize",
 ]
 

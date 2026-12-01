@@ -221,6 +221,9 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   changes against that same merge base until the record holds exactly those changes and covers the touched crates'
   tests (every crate's when `Cargo.toml`, `Cargo.lock` or `third_party/gpui` changed). Changes that arrive by merging
   or rebasing on origin/main are CI's and need no new run; an edit that was checked but not pushed voids the record. `--touched` tests only those crates.
+  CI also runs its `check`, `clippy` and `test` steps on Linux x64 and Windows x64; catch their compile and lint
+  errors from a Mac first with `scripts/gpui-cross-check.sh linux|windows [check|clippy]` (`--help`). Platform code
+  Linux or Windows can't serve yet goes behind a `cfg` seam that says so, never a silent no-op.
   **Opening a stacked PR** (one whose base is another branch, not main), run once in its checkout:
   `git config branch.<your branch>.ardiaBase <base branch>`. The guard and `gpui-checks.sh` then measure against the
   merge base with `origin/<base branch>`, so the base's commits (and a merge of its new tip) need no new run, provided
@@ -244,6 +247,10 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   tool is judged by `guard-git --pre-push` with the same rules (`scripts/agent/worktree-setup` installs it too;
   a foreign pre-push hook or a `core.hooksPath` is left alone). `git push --no-verify` skips only that hook, and
   `agent-check/*` snapshot refs are never judged.
+- **Wait on CI gently.** The GitHub API allows 5,000 calls an hour for the whole account, shared by every agent and
+  tool. When you wait on a run, look up its id once, then ask one `gh run view <id> --json jobs` every 5 minutes or
+  more (`scripts/agent/await --every 300`). A 60-second, two-call poll emptied the quota on 2026-11-30 and paused
+  every agent's GitHub work for 20 minutes. At a 403 rate-limit, read `gh api rate_limit` and wait for its reset.
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
   checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles

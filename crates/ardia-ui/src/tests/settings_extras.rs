@@ -285,6 +285,7 @@ fn the_tab_strip_cards_show_only_with_tabs_across_the_top(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn a_ctrl_tab_taken_in_shortcuts_says_so_and_can_be_given_back(cx: &mut TestAppContext) {
     use crate::settings::rows::Pane;
     use ardia_state::Action;

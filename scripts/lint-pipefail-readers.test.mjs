@@ -7,32 +7,6 @@ import { describe, findEarlyReaders, lintRepository } from "./lint-pipefail-read
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-const RELEASE_PATH_UNTIL_NIGHTLY_2 = new Set([
-  ".claude/skills/release/scripts/channel-test.sh",
-  ".claude/skills/release/scripts/delta-test.sh",
-  ".claude/skills/release/scripts/feed.sh",
-  ".claude/skills/release/scripts/gpui-smoke.sh",
-  ".claude/skills/release/scripts/handoff-race.sh",
-  ".claude/skills/release/scripts/smoke.sh",
-  ".claude/skills/release/scripts/update-test.sh",
-  ".github/release/signing.sh",
-  ".github/workflows/ios-release.yml",
-  ".github/workflows/release.yml",
-  ".github/workflows/windows.yml",
-  "apps/phone/scripts/release-ios",
-  "infra/site/deploy.sh",
-  "scripts/build-gpui-macos.sh",
-  "scripts/engine/ci/publish.sh",
-  "scripts/lib/engine-symbols-published.sh",
-  "scripts/linux/deb-install-test.sh",
-  "scripts/linux/flatpak-install-test.sh",
-  "scripts/release.sh",
-  "scripts/release/gpui-archive.sh",
-  "scripts/release/notarize.sh",
-  "scripts/release/official-signatures.sh",
-  "scripts/release/package.sh",
-]);
-
 const strict = "#!/usr/bin/env bash\nset -euo pipefail\n";
 const found = (body, path = "scripts/example.sh") => findEarlyReaders(path, strict + body).map((finding) => finding.kind);
 
@@ -132,7 +106,7 @@ test("an early reader turns a match into a failure under pipefail, and reading e
 });
 
 test("no shell script or workflow in the repository stops reading early under pipefail", () => {
-  const findings = lintRepository(root).filter((finding) => !RELEASE_PATH_UNTIL_NIGHTLY_2.has(finding.path));
+  const findings = lintRepository(root);
   assert.deepEqual(
     findings.map(describe),
     [],

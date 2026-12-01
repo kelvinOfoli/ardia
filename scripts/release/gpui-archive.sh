@@ -34,7 +34,7 @@ trap 'rm -rf "$work"' EXIT
 
 echo "==> GPUI port"
 port_commit="$(git -C "$gpui" rev-parse HEAD 2>/dev/null || echo unknown)"
-port_dirty="$(git -C "$gpui" status --porcelain -- crates Cargo.toml Cargo.lock engine third_party 2>/dev/null | head -5 || true)"
+port_dirty="$(git -C "$gpui" status --porcelain -- crates Cargo.toml Cargo.lock engine third_party 2>/dev/null | awk 'NR <= 5' || true)"
 echo "port $gpui at $port_commit${port_dirty:+ + uncommitted changes}"
 if [ -n "$port_dirty" ] && [ "${GPUI_ALLOW_DIRTY:-0}" != 1 ]; then
   echo "$port_dirty" >&2
@@ -56,7 +56,7 @@ build_args=(--release --brand release --framework "$framework" --out "$work/out"
 [ "${GPUI_SKIP_BUILD:-0}" = 1 ] && build_args+=(--skip-build)
 (cd "$gpui" && ARDIA_RELEASE_VERSION="$version" CARGO_TARGET_DIR="$target" CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
   CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed "$gpui/scripts/build-gpui-macos.sh" "${build_args[@]}") > "$dist/gpui-build.log" 2>&1 \
-  || { grep -E -A12 "^(error|warning: unused)" "$dist/gpui-build.log" | head -80 >&2; tail -15 "$dist/gpui-build.log" >&2; die "the GPUI app didn't build ($dist/gpui-build.log)"; }
+  || { grep -E -A12 "^(error|warning: unused)" "$dist/gpui-build.log" | awk 'NR <= 80' >&2; tail -15 "$dist/gpui-build.log" >&2; die "the GPUI app didn't build ($dist/gpui-build.log)"; }
 built="$work/out/Ardia.app"
 [ -x "$built/Contents/MacOS/ardia" ] || die "build-gpui-macos.sh made no Contents/MacOS/ardia"
 [ -x "$built/Contents/Helpers/ardia-plugin-host" ] || die "build-gpui-macos.sh made no Contents/Helpers/ardia-plugin-host"

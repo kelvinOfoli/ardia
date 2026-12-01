@@ -21,7 +21,7 @@ submit() {
     [ "$attempt" = 3 ] || { echo "notarytool submit failed (attempt $attempt), likely an upload cut off; submitting again"; sleep 20; }
   done
   [ -n "$id" ] || die "notarytool couldn't submit $(basename "$1") (3 attempts)"
-  until xcrun notarytool wait "$id" "${notary_auth[@]}" --timeout 1h | tee -a "$log" | grep -q "status: Accepted"; do
+  until xcrun notarytool wait "$id" "${notary_auth[@]}" --timeout 1h | tee -a "$log" | grep "status: Accepted" >/dev/null; do
     grep -Eq "status: (Invalid|Rejected)" "$log" && die "notarization failed: xcrun notarytool log $id"
     tries=$((tries + 1))
     [ "$tries" -lt 5 ] || die "notarytool kept failing while waiting on $id"

@@ -1066,7 +1066,14 @@ mod tests {
             "a deleted file can't be trashed"
         );
         let kept = download_menu(&done, true, false);
-        assert_eq!(kept.last().unwrap().title, "Move to Trash");
+        assert_eq!(
+            kept.last().unwrap().title,
+            if cfg!(target_os = "windows") {
+                "Move to Recycle Bin"
+            } else {
+                "Move to Trash"
+            }
+        );
     }
 
     #[test]

@@ -1,4 +1,12 @@
+#[cfg(unix)]
 pub mod after_update;
+#[cfg(not(unix))]
+#[path = "after_update_unsupported.rs"]
+pub mod after_update;
+#[cfg(unix)]
+pub mod beneath;
+#[cfg(not(unix))]
+#[path = "beneath_unsupported.rs"]
 pub mod beneath;
 pub mod consent;
 pub mod defaults;
@@ -514,7 +522,7 @@ fn configure(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod hosted_tests;
 
 #[cfg(test)]

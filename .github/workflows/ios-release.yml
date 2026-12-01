@@ -407,7 +407,7 @@ jobs:
           others="$(security list-keychains -d user | tr -d '"' | grep -v "^ *$keychain$" | xargs)"
           read -r -a others_list <<<"$others"
           security list-keychains -d user -s "$keychain" ${others_list[@]+"${others_list[@]}"}
-          security find-identity -v -p codesigning "$keychain" | grep -q 'Apple Development: ' \
+          security find-identity -v -p codesigning "$keychain" | grep 'Apple Development: ' >/dev/null \
             || { echo "::error::the stored certificate isn't a valid Apple Development identity: $(security find-identity -v -p codesigning "$keychain" | tail -1)"; exit 1; }
       - id: plan
         name: Build number

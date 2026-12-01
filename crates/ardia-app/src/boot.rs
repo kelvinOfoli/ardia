@@ -415,7 +415,10 @@ fn start_ipc(
 }
 
 #[cfg(not(unix))]
-fn start_ipc(_: &LaunchConfig, _: &Arc<AppCoordinator>) -> Option<()> {
+fn start_ipc(config: &LaunchConfig, _: &Arc<AppCoordinator>) -> Option<()> {
+    if config.ipc {
+        log::warn!("the ardia command's control socket needs Ardia on macOS or Linux for now");
+    }
     None
 }
 
@@ -482,6 +485,7 @@ pub fn take_adoption(
     Ok(())
 }
 
+#[allow(clippy::arc_with_non_send_sync)]
 fn standalone_engine(config: &LaunchConfig) -> (Arc<dyn BrowserEngine>, bool) {
     if config.engine == EngineChoice::Auto {
         #[cfg(target_os = "linux")]
@@ -583,7 +587,10 @@ fn run_standalone(
     crate::telemetry::quit();
     crate::profiling::stop();
     coordinator.flush();
+    #[cfg(unix)]
     drop(control);
+    #[cfg(not(unix))]
+    let _ = control;
     Ok(0)
 }
 

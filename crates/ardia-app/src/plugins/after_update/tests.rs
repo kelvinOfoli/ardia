@@ -239,7 +239,7 @@ fn a_live_claim_holds_the_version_and_a_stale_one_is_taken_over() {
 
 #[test]
 fn quit_stops_reach_the_next_launch_only_under_the_same_consent() {
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let dir = tempfile::tempdir().unwrap();
     let stops = QuitStops {
         exited_on_term: 2,

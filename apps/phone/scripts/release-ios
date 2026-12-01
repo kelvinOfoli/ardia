@@ -206,7 +206,7 @@ fi
 [ "$(plist_value "$app" ArdiaBuildDirty)" = no ] || die "the app's stamp says dirty"
 [ "$(head -c 4 "$app/main.jsbundle" | xxd -p)" = c61fbc03 ] || die "main.jsbundle is not Hermes bytecode"
 cmp -s "$app/main.jsbundle" "$prebuilt/main.jsbundle" || die "the archive's main.jsbundle is not the one compiled from $commit"
-if strings "$out/js/main.jsbundle" | grep -q 'EXPO_PUBLIC_ARDIA_LAB'; then die "the bundle still reads EXPO_PUBLIC_ARDIA_LAB at run time"; fi
+if strings "$out/js/main.jsbundle" | grep 'EXPO_PUBLIC_ARDIA_LAB' >/dev/null; then die "the bundle still reads EXPO_PUBLIC_ARDIA_LAB at run time"; fi
 for framework in React hermesvm; do
   binary="$app/Frameworks/$framework.framework/$framework"
   [ -f "$binary" ] || die "the archive has no $framework.framework"
@@ -219,9 +219,9 @@ dsymUUID="$(dwarfdump --uuid "$dsym" | awk '{print $2}' | sort)"
 [ -n "$appUUID" ] && [ "$appUUID" = "$dsymUUID" ] || die "Ardia.app.dSYM doesn't match the app binary ($dsymUUID against $appUUID)"
 if [ "$unsigned" = 0 ]; then
   entitlements="$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
-  plutil -extract 'com\.apple\.security\.application-groups' xml1 -o - - <<<"$entitlements" | grep -q 'group.com.ardia.browser.ios' || die "the app's signature lacks the app group group.com.ardia.browser.ios"
+  plutil -extract 'com\.apple\.security\.application-groups' xml1 -o - - <<<"$entitlements" | grep 'group.com.ardia.browser.ios' >/dev/null || die "the app's signature lacks the app group group.com.ardia.browser.ios"
   signed=NO
-  if plutil -extract 'com\.apple\.developer\.web-browser' raw -o - - <<<"$entitlements" 2>/dev/null | grep -qx true; then signed=YES; fi
+  if plutil -extract 'com\.apple\.developer\.web-browser' raw -o - - <<<"$entitlements" 2>/dev/null | grep -x true >/dev/null; then signed=YES; fi
   [ "$signed" = "$default_browser" ] || die "the app's signature carries the default browser entitlement: $signed, expected $default_browser"
 fi
 echo "checks passed: $(du -sk "$app" | awk '{printf "%.1f MB", $1 / 1024}') installed, JS $commit, release $release_version, build $build"
@@ -233,7 +233,7 @@ if [ "$development" = 1 ]; then
   run_logged export xcodebuild -exportArchive \
     -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$out/export" \
     -allowProvisioningUpdates ${auth[@]+"${auth[@]}"}
-  ipa="$(find "$out/export" -maxdepth 1 -name '*.ipa' | head -1)"
+  ipa="$(find "$out/export" -maxdepth 1 -name '*.ipa' | awk 'NR == 1')"
   [ -n "$ipa" ] || die "the export wrote no .ipa"
   echo "Development-signed for the team's registered devices, nothing sent to App Store Connect: $ipa"
   exit 0

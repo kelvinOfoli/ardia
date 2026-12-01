@@ -234,6 +234,44 @@ window with its content, to first page painted), first launch after an install (
 new window, idle CPU and wakeups at 1 and 20 tabs, memory. Not on 0.2.17 (kept in the table as "–"): the J2 and J4 journeys
 (`newtabkey`, `navigate`), the frame rig, the js-bench and ratchet counts.
 
+## The quick nightly gate
+
+Every nightly is timed against the previous published nightly before it publishes, in about 15 minutes on mini
+(`.claude/skills/release/SKILL.md` › The nightly loop):
+
+```sh
+.claude/skills/release/scripts/nightly-gate.sh <version> <dry-run id>          # from the release Mac: CI's candidate
+apps/browser/scripts/perf/quick-gate.sh <Ardia.app|.dmg|.zip> [--previous <v>]  # on the bench Mac itself
+```
+
+`quick-gate.sh` downloads the previous nightly's DMG (`--previous` names one; `--control` takes any app instead),
+makes ad-hoc signed bench copies of both (scratch launches use Chromium's mock keychain, so nothing reads the login
+keychain and it runs over ssh), seeds both templates with two profiles, then runs two rounds of
+`native-bench --quick` under the perflab lock and reads them with `gate-verdict.mjs --quick`. A quick round is, per
+side, interleaved: 4 launches, then one instance that settles 15 s, idles 20 s at 1 tab, opens 9 tabs, switches 8
+times, swipes between the two profiles 6 times on the sidebar and opens 4 new windows.
+
+| Row | Measures |
+|---|---|
+| launch → window shown with its content | as in the stable gate (acmark) |
+| tab switch → shown | `activate_tab` → the page visible and 2 frames drawn, median of 8 |
+| idle wakeups 1 tab, browser | the browser process's wakeups/s over the 20 s idle window |
+| profile swipe → main-thread turn p99 | the main thread's run-loop turns that start inside the 700 ms after each of the 6 swipes (acmark `AC_BENCH_TURNS`, dumped on SIGUSR1), read as a p99 over the 252 frames 60 Hz would draw in those windows: the 3rd slowest turn. A hidden window never presents a frame, so the profiler's frame times stay empty in a bench instance; each frame's work runs inside a turn, so its turns stand for its frames. The denominator is the nominal frame count, not the turn count, because an app that also turns over idly (an idle redraw loop) adds many tiny turns that would pull a plain p99 down and make the build that removes them look worse. A round where a swipe didn't switch the profile is invalid |
+| new window → on screen | `open_url` routed into a new window → the window on screen, median of 4 |
+
+Two more rows come from an `energy` run per side, with a visible window (launched with `open -g` and no background
+mode, so it's on screen but never takes focus): 3 loaded tabs idle for 60 s, then a looping local H.264 video for
+30 s. They read the process tree's billed energy (`ri_billed_energy`, as mW), CPU and wakeups, plus the GPUI app's
+presented frames per second. A window only gets display-link frames on an awake, unlocked screen, so these rows count
+only runs where `acperf display` said so, and video power only when the video played; otherwise they print "not
+measured" and don't make the round invalid. mini's screen is usually locked, so on mini they need the owner to
+unlock it first.
+
+A quick row fails only when it's worse in both rounds and its pooled median moved by more than its limit (the larger
+of a share of the control's median and an absolute floor, `QUICK_GATE_ROWS` in `gate-verdict.mjs`). With one session
+a side a round, the stable gate's separated-ranges rule fails a build against itself about one row in six. Exit 0
+pass, 1 a row fails, 2 a round is invalid; the publish waits for 0 unless the owner overrides.
+
 ## The ratchet
 
 Wall-clock can't gate a release by itself: the same build moves ±20% between runs on a busy Mac, and a gate that cries

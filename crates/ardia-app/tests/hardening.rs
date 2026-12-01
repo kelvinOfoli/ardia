@@ -155,6 +155,7 @@ fn files_chosen_for_a_closed_private_window_are_dropped() {
 }
 
 #[test]
+#[cfg(unix)]
 fn files_for_a_closed_regular_window_open_in_the_front_window_as_before() {
     let h = Harness::new();
     let front = h.window();

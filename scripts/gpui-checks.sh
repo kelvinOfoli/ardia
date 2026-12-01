@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The GPUI crates checks, exactly as .github/workflows/gpui.yml runs them. Run it before pushing port changes.
 #
-#   scripts/gpui-checks.sh [options] [fmt|clippy|test|schema|bundle|attached]...   the steps (default: fmt clippy test schema bundle)
+#   scripts/gpui-checks.sh [options] [fmt|lint|check|clippy|test|schema|bundle|attached]...   the steps (default: fmt lint clippy test schema bundle)
 #
 #   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed),
 #                    or since the stacked base `git config branch.<branch>.ardiaBase <base>` names, once its run is recorded
@@ -15,6 +15,9 @@
 # GPUI_CHECKS_OUT set it stays local. GPUI_CHECKS_CI=1 sends it straight to CI (a test that fails only because of this
 # Mac, such as FSEvents under load). GPUI_CHECKS_HERE=1 runs it in this shell without a slot.
 #
+# check compiles every crate in the workspace, third_party/gpui included, with all its targets.
+# Linux and Windows run check, clippy and test; fmt, schema and bundle run on macOS. On Windows the test groups
+# run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
 # attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
@@ -104,7 +107,7 @@ if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n
         *" bundle "* | *" --record "*) ;;
         *)
           named=0
-          for arg in "$@"; do case "$arg" in fmt | clippy | test | schema) named=1 ;; esac; done
+          for arg in "$@"; do case "$arg" in fmt | lint | check | clippy | test | schema) named=1 ;; esac; done
           [ "$named" = 1 ] || lane=()
           ;;
       esac
@@ -145,7 +148,7 @@ if [ "$record" = 1 ]; then
   [ "$scope" != all ] || scope=touched
   steps=(fmt test)
 fi
-[ ${#steps[@]} -gt 0 ] || steps=(fmt clippy test schema bundle)
+[ ${#steps[@]} -gt 0 ] || steps=(fmt lint clippy test schema bundle)
 
 has_step() { [[ " ${steps[*]} " == *" $1 "* ]]; }
 if [ "$scope" = touched ] || [ "$record" = 1 ] || { has_step fmt && has_step clippy; }; then
@@ -175,6 +178,8 @@ for step in "${steps[@]}"; do
   echo "==> $step"
   case "$step" in
     fmt) cargo fmt --check $(package_flags "${all_crates[@]}") ;;
+    check) cargo check --locked --workspace --all-targets ;;
+    lint) scripts/lint-patterns.sh --test ;;
     clippy) cargo clippy --locked --no-deps $(package_flags "${all_crates[@]}") --all-targets -- -D warnings ;;
     test)
       if [ ${#tested[@]} -eq 0 ]; then
@@ -225,9 +230,11 @@ PY
           local start=$SECONDS
           local status=0
           local selection
+          local bounded=("$repo/scripts/agent/deadline" --timeout 2400 --)
+          case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) bounded=() ;; esac
           for selection in "$@"; do
             read -ra selection <<<"$selection"
-            "$repo/scripts/agent/deadline" --timeout 2400 -- cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
+            ${bounded[@]+"${bounded[@]}"} cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
           done
           echo "$status $((SECONDS - start))" >"$logs/$name.status"
         }
@@ -272,7 +279,7 @@ PY
         *) echo "gpui-checks: no attached harness for $(uname -s)" >&2; exit 64 ;;
       esac
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, clippy, test, schema, bundle, attached)" >&2; exit 64 ;;
+    *) echo "gpui-checks: no step '$step' (fmt, lint, check, clippy, test, schema, bundle, attached)" >&2; exit 64 ;;
   esac
 done
 

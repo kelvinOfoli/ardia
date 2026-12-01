@@ -1,3 +1,5 @@
+#![cfg_attr(not(unix), allow(unused_imports))]
+
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -331,6 +333,7 @@ fn history_and_bookmarks_open_from_the_menu_without_duplicates() {
 }
 
 #[test]
+#[cfg(unix)]
 fn open_file_print_and_save_go_through_the_engine() {
     let h = Harness::new();
     let window = h.window();

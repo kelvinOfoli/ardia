@@ -103,7 +103,7 @@ fi
 grep -q "the engine never held the profile" "$work/gpui.log" && ok=1 || ok=0
 check "it knew its engine never held the profile, though ChromeMain returned 0" $ok
 grep -qE "control socket|telemetry (on|started)|session saved" "$work/gpui.log" && ok=0 || ok=1
-check "it started no control socket or telemetry and saved no session" $ok "$(grep -E "control socket|telemetry|session saved" "$work/gpui.log" | head -2 | tr '\n' ' ')"
+check "it started no control socket or telemetry and saved no session" $ok "$(grep -E "control socket|telemetry|session saved" "$work/gpui.log" | awk 'NR <= 2' | tr '\n' ' ')"
 grep -q "the engine holds the profile" "$work/gpui.log" && ok=0 || ok=1
 check "its engine never told it that it held the profile" $ok
 [ ! -e "$data/Backups" ] && [ ! -e "$data/gpui-adopted.json" ] && ok=1 || ok=0
@@ -160,7 +160,7 @@ check "the React Native app held the folder, wrote after the GPUI copy and quit"
 touch "$gate2"
 deadline=$((SECONDS + 90))
 until grep -q "session from" "$work/gpui2.log" 2>/dev/null || [ $SECONDS -ge $deadline ] || ! kill -0 "$gpui_pid" 2>/dev/null; do sleep 0.2; done
-first_line() { grep -n "$1" "$work/gpui2.log" 2>/dev/null | head -1 | cut -d: -f1 || true; }
+first_line() { grep -n "$1" "$work/gpui2.log" 2>/dev/null | awk 'NR == 1' | cut -d: -f1 || true; }
 owned_line="$(first_line "the engine holds the profile")"
 kept_line="$(first_line "React Native documents in")"
 session_line="$(first_line "session from")"
@@ -192,7 +192,7 @@ else
 fi
 check "a snapshot that can't be made ends the start at the profile hook with exit 4, not a crash" "$([ "$code" = 4 ] && echo 1 || echo 0)" "exit $code"
 grep -q "couldn't keep a copy" "$work/gpui3.log" && ! grep -q "session from" "$work/gpui3.log" && ok=1 || ok=0
-check "it said why and never opened the session" $ok "$(grep -E "couldn't keep|session from" "$work/gpui3.log" | head -2 | cut -c1-160 | tr '\n' ' ')"
+check "it said why and never opened the session" $ok "$(grep -E "couldn't keep|session from" "$work/gpui3.log" | awk 'NR <= 2' | cut -c1-160 | tr '\n' ' ')"
 left=""
 for entry in SingletonLock SingletonSocket SingletonCookie; do
   if [ -e "$data/Chromium/$entry" ] || [ -L "$data/Chromium/$entry" ]; then left="$left $entry"; fi
@@ -235,7 +235,7 @@ else
 fi
 after_exit="$(owned_files)"
 grep -q "the session is ending: the profile writers are drained" "$work/gpui4.log" && ok=1 || ok=0
-check "SIGTERM (logout, reboot) ran the GPUI app's session-end drain" $ok "exit $code; $(grep -E "session is ending|drain's deadline" "$work/gpui4.log" | head -1 | cut -c1-140)"
+check "SIGTERM (logout, reboot) ran the GPUI app's session-end drain" $ok "exit $code; $(grep -E "session is ending|drain's deadline" "$work/gpui4.log" | awk 'NR == 1' | cut -c1-140)"
 [ -n "$at_drain" ] && [ "$at_drain" = "$after_exit" ] && ok=1 || ok=0
 check "nothing the GPUI app owns in the folder changed after its drain" $ok "$(diff <(printf '%s\n' "$at_drain") <(printf '%s\n' "$after_exit") | sed -n 's/^[<>] [0-9a-f]* *//p' | sort -u | tr '\n' ' ')"
 stale="$(readlink "$data/Chromium/SingletonLock" 2>/dev/null || true)"

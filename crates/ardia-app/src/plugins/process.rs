@@ -1,10 +1,14 @@
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(unix)]
 use parking_lot::{Condvar, Mutex};
 
 pub const CHANNEL_FD: i32 = 3;
@@ -17,6 +21,7 @@ pub const SEARCH_PATH: [&str; 6] = [
     "/opt/homebrew/bin",
     "/usr/local/bin",
 ];
+#[cfg(unix)]
 const LOG_LIMIT: u64 = 4 << 20;
 pub const HOST_ENV: &str = "ARDIA_PLUGIN_HOST";
 
@@ -341,6 +346,17 @@ pub fn resolved(path: &Path) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+#[cfg(unix)]
+fn runnable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn runnable(meta: &std::fs::Metadata) -> bool {
+    meta.is_file()
+}
+
 pub fn host_binary() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(given) = std::env::var_os(HOST_ENV).filter(|v| !v.is_empty()) {
@@ -356,8 +372,7 @@ pub fn host_binary() -> Option<PathBuf> {
     candidates.into_iter().find_map(|c| {
         let real = std::fs::canonicalize(&c).ok()?;
         let meta = std::fs::metadata(&real).ok()?;
-        use std::os::unix::fs::PermissionsExt;
-        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(real)
+        runnable(&meta).then_some(real)
     })
 }
 
@@ -371,9 +386,7 @@ pub fn local_program(first: &str, plugin: &Path) -> Option<String> {
     }
     SEARCH_PATH.iter().find_map(|dir| {
         let candidate = Path::new(dir).join(first);
-        use std::os::unix::fs::PermissionsExt;
-        let executable = std::fs::metadata(&candidate)
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+        let executable = std::fs::metadata(&candidate).is_ok_and(|m| runnable(&m));
         if executable {
             resolved(&candidate)
         } else {
@@ -411,10 +424,14 @@ pub fn helper_environment(name: &str, data: &Path) -> Vec<(String, String)> {
     ]
 }
 
+#[cfg(unix)]
 const MAX_QUEUED_BYTES: usize = 34 << 20;
+#[cfg(unix)]
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
+#[cfg(unix)]
 const STALLED_GRACE: Duration = Duration::from_secs(1);
 
+#[cfg(unix)]
 #[derive(Default)]
 struct Outbox {
     lines: std::collections::VecDeque<crate::counted::Counted<Vec<u8>>>,
@@ -422,6 +439,7 @@ struct Outbox {
     closed: bool,
 }
 
+#[cfg(unix)]
 pub struct Running {
     pub pid: u32,
     outbox: Mutex<Outbox>,
@@ -429,6 +447,7 @@ pub struct Running {
     stream: UnixStream,
 }
 
+#[cfg(unix)]
 impl Running {
     pub fn send(&self, line: &str) -> bool {
         if line.contains('\n') || line.contains('\r') {
@@ -518,6 +537,7 @@ impl Running {
     }
 }
 
+#[cfg(unix)]
 fn writable_chunk(fd: std::os::fd::RawFd) -> usize {
     let mut lowat: libc::c_int = 0;
     let mut size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
@@ -537,6 +557,7 @@ fn writable_chunk(fd: std::os::fd::RawFd) -> usize {
     }
 }
 
+#[cfg(unix)]
 fn write_within(writer: &UnixStream, line: &[u8], deadline: Duration) -> bool {
     use std::os::fd::AsRawFd;
     let fd = writer.as_raw_fd();
@@ -593,6 +614,7 @@ fn write_within(writer: &UnixStream, line: &[u8], deadline: Duration) -> bool {
     true
 }
 
+#[cfg(unix)]
 fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
     let name = path
         .file_name()
@@ -608,6 +630,7 @@ fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
     folder.append(name)
 }
 
+#[cfg(unix)]
 fn read_lines(stream: UnixStream, mut on_line: impl FnMut(String)) {
     let mut reader = BufReader::new(stream);
     let mut buffer = Vec::new();
@@ -632,6 +655,7 @@ fn read_lines(stream: UnixStream, mut on_line: impl FnMut(String)) {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub fn spawn(
     launch: &Launch,
     publish: impl FnOnce(&Arc<Running>) -> bool,
@@ -734,7 +758,41 @@ pub fn spawn(
     Ok(running)
 }
 
-#[cfg(test)]
+#[cfg(not(unix))]
+pub struct Running {
+    pub pid: u32,
+    never: std::convert::Infallible,
+}
+
+#[cfg(not(unix))]
+impl Running {
+    pub fn send(&self, line: &str) -> bool {
+        let _ = line;
+        match self.never {}
+    }
+
+    pub fn close(&self) {
+        match self.never {}
+    }
+
+    pub fn terminate(&self, grace: Duration) {
+        let _ = grace;
+        match self.never {}
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn spawn(
+    launch: &Launch,
+    publish: impl FnOnce(&Arc<Running>) -> bool,
+    on_line: impl FnMut(String) + Send + 'static,
+    on_exit: impl FnOnce(Option<i32>, Option<i32>) + Send + 'static,
+) -> Result<Arc<Running>, String> {
+    let _ = (launch, publish, on_line, on_exit);
+    Err("plugin helpers need Ardia on macOS for now".to_owned())
+}
+
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::io::Write;

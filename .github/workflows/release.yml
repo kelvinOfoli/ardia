@@ -305,7 +305,7 @@ jobs:
           [ -z "$dirty" ] || {
             echo "::error::installing changed tracked files, so release.sh would refuse the tree:"
             echo "$dirty"
-            git diff -- apps/browser packages engine scripts/dmg | head -150
+            git diff -- apps/browser packages engine scripts/dmg | awk 'NR <= 150'
             exit 1
           }
       - name: Build
@@ -395,7 +395,7 @@ jobs:
           kind="$(plutil -extract ArdiaMacApp raw "$app/Contents/Info.plist" 2>/dev/null || echo react-native)"
           [ "$kind" = "$MAC_APP" ] || { echo "::error::the build artifact is the $kind app, but this release is mac_app $MAC_APP"; exit 1; }
           [ "$MAC_APP" = gpui ] || exit 0
-          recorded=$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/build-in/provenance.txt" | head -1)
+          recorded=$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/build-in/provenance.txt" | awk 'NR == 1')
           bundled="$(plutil -extract ArdiaGpuiCommit raw "$app/Contents/Info.plist" 2>/dev/null || true)"
           [ "$recorded" = "$PORT_SHA" ] && [ "$bundled" = "$PORT_SHA" ] \
             || { echo "::error::the build names port ${recorded:-nothing} (provenance) and ${bundled:-nothing} (ArdiaGpuiCommit), not the $PORT_SHA preflight checked"; exit 1; }
@@ -420,7 +420,7 @@ jobs:
           rm -rf "$secrets"
           printf '%s=\n' RELEASE_PROVISIONING_PROFILE SPARKLE_KEY_FILE NOTARY_KEY >> "$GITHUB_ENV"
           [ ! -e "$secrets" ] || { echo "::error::couldn't remove $secrets"; exit 1; }
-          if security find-identity -v -p codesigning | grep -q 'Developer ID Application: .*(U5L5T3NGVV)'; then
+          if security find-identity -v -p codesigning | grep 'Developer ID Application: .*(U5L5T3NGVV)' >/dev/null; then
             echo "::error::a Developer ID identity is still in the keychain search list"
             exit 1
           fi
@@ -526,7 +526,7 @@ jobs:
           secrets="$RUNNER_TEMP/release-signing"
           if [ -f "$secrets/release.keychain-db" ]; then security delete-keychain "$secrets/release.keychain-db" || true; fi
           rm -rf "$secrets"
-          if security find-identity -v -p codesigning | grep -q 'Developer ID Application: .*(U5L5T3NGVV)'; then
+          if security find-identity -v -p codesigning | grep 'Developer ID Application: .*(U5L5T3NGVV)' >/dev/null; then
             echo "::error::a Developer ID identity is still in the keychain search list"
             exit 1
           fi

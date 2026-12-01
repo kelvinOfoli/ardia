@@ -58,18 +58,18 @@ done
 test -f /usr/share/icons/hicolor/256x256/apps/ardia.png || fail "no icon"
 test -f /usr/share/polkit-1/actions/dev.ardia.linux.policy || fail "no polkit policy"
 echo "ok   desktop entries, icon and polkit policy"
-update-alternatives --query x-www-browser | grep -qx "Alternative: /usr/bin/ardia" || fail "ardia is not an x-www-browser alternative"
-update-alternatives --query gnome-www-browser | grep -qx "Alternative: /usr/bin/ardia" || fail "ardia is not a gnome-www-browser alternative"
+update-alternatives --query x-www-browser | grep -x "Alternative: /usr/bin/ardia" >/dev/null || fail "ardia is not an x-www-browser alternative"
+update-alternatives --query gnome-www-browser | grep -x "Alternative: /usr/bin/ardia" >/dev/null || fail "ardia is not a gnome-www-browser alternative"
 command -v curl >/dev/null || fail "no curl, which the bundled CLI installer needs"
 echo "ok   x-www-browser and gnome-www-browser alternatives, curl"
 update-alternatives --set x-www-browser /usr/bin/ardia >/dev/null
 /var/lib/dpkg/info/ardia.prerm deconfigure in-favour other 1.0
 /var/lib/dpkg/info/ardia.postinst abort-deconfigure in-favour other 1.0
-update-alternatives --query x-www-browser | grep -qx "Status: manual" || fail "a rolled-back deconfigure lost the manual x-www-browser choice"
-update-alternatives --query x-www-browser | grep -qx "Value: /usr/bin/ardia" || fail "a rolled-back deconfigure moved x-www-browser off ardia"
+update-alternatives --query x-www-browser | grep -x "Status: manual" >/dev/null || fail "a rolled-back deconfigure lost the manual x-www-browser choice"
+update-alternatives --query x-www-browser | grep -x "Value: /usr/bin/ardia" >/dev/null || fail "a rolled-back deconfigure moved x-www-browser off ardia"
 /var/lib/dpkg/info/ardia.prerm remove
 /var/lib/dpkg/info/ardia.postinst abort-remove
-update-alternatives --query gnome-www-browser | grep -qx "Alternative: /usr/bin/ardia" || fail "a rolled-back remove left ardia without its alternatives"
+update-alternatives --query gnome-www-browser | grep -x "Alternative: /usr/bin/ardia" >/dev/null || fail "a rolled-back remove left ardia without its alternatives"
 echo "ok   alternatives survive a rolled-back deconfigure and remove"
 if [ -e /etc/apparmor.d/abi/4.0 ]; then
   grep -q "profile ardia /usr/lib/ardia/chrome " /etc/apparmor.d/ardia || fail "no AppArmor profile for /usr/lib/ardia/chrome"

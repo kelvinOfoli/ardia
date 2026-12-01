@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -93,6 +94,7 @@ fn last_component(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
+#[cfg(unix)]
 fn errno_text(code: i32) -> String {
     std::io::Error::from_raw_os_error(code)
         .to_string()
@@ -102,25 +104,30 @@ fn errno_text(code: i32) -> String {
         .to_owned()
 }
 
+#[cfg(unix)]
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
+#[cfg(unix)]
 fn c(text: &str) -> Option<CString> {
     CString::new(text).ok()
 }
 
+#[cfg(unix)]
 struct Dir {
     fd: i32,
     path: PathBuf,
 }
 
+#[cfg(unix)]
 impl Drop for Dir {
     fn drop(&mut self) {
         unsafe { libc::close(self.fd) };
     }
 }
 
+#[cfg(unix)]
 impl Dir {
     fn identity(&self) -> Option<Identity> {
         let mut info: libc::stat = unsafe { std::mem::zeroed() };
@@ -196,7 +203,7 @@ impl Dir {
             if names.len() >= stop_after {
                 break Some(names);
             }
-            unsafe { *libc::__error() = 0 };
+            crate::posix::clear_errno();
             let entry = unsafe { libc::readdir(stream) };
             if entry.is_null() {
                 break if errno() == 0 { Some(names) } else { None };
@@ -245,6 +252,7 @@ impl Dir {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(unix)]
 enum Kind {
     File,
     Directory,
@@ -255,23 +263,27 @@ enum Kind {
 }
 
 #[derive(Default)]
+#[cfg(unix)]
 struct Budget {
     entries: usize,
     bytes: usize,
 }
 
+#[cfg(unix)]
 impl Budget {
     fn exceeded(&self) -> bool {
         self.entries > MAX_ENTRIES || self.bytes > MAX_SCAN_BYTES
     }
 }
 
+#[cfg(unix)]
 fn real_path(path: &str) -> Option<String> {
     std::fs::canonicalize(path)
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+#[cfg(unix)]
 fn identity_of(path: &str) -> Option<Identity> {
     let meta = std::fs::metadata(path).ok()?;
     use std::os::unix::fs::MetadataExt;
@@ -281,6 +293,7 @@ fn identity_of(path: &str) -> Option<Identity> {
     })
 }
 
+#[cfg(unix)]
 fn refused_folder(real: &str) -> bool {
     let parts: Vec<&str> = real.split('/').filter(|p| !p.is_empty()).collect();
     let home = std::env::var("HOME").ok().and_then(|h| real_path(&h));
@@ -289,6 +302,7 @@ fn refused_folder(real: &str) -> bool {
         || home.as_deref() == Some(real)
 }
 
+#[cfg(unix)]
 pub fn resolve(path: &str) -> Result<Resolved, FolderError> {
     let name = last_component(path);
     let Some(real) = real_path(path) else {
@@ -347,6 +361,7 @@ pub fn folder_name(name: &str) -> String {
     }
 }
 
+#[cfg(unix)]
 fn open_dir(path: &str, nofollow: bool) -> Result<Dir, i32> {
     let path_c = c(path).ok_or(libc::EINVAL)?;
     let flags = libc::O_RDONLY
@@ -364,6 +379,7 @@ fn open_dir(path: &str, nofollow: bool) -> Result<Dir, i32> {
     }
 }
 
+#[cfg(unix)]
 pub fn create(
     parent: &str,
     parent_identity: Option<Identity>,
@@ -411,6 +427,7 @@ pub fn create(
     }
 }
 
+#[cfg(unix)]
 pub fn discard(made: &Resolved) -> bool {
     let parent = Path::new(&made.path)
         .parent()
@@ -441,6 +458,7 @@ pub enum Listing {
     Found(RemoteLevel),
 }
 
+#[cfg(unix)]
 fn open_root(root: &str, identity: Option<Identity>) -> Result<Dir, Listing> {
     let name = last_component(root);
     match open_dir(root, identity.is_some()) {
@@ -470,12 +488,14 @@ fn open_root(root: &str, identity: Option<Identity>) -> Result<Dir, Listing> {
     }
 }
 
+#[cfg(unix)]
 fn is_link_name(name: &str) -> bool {
     Path::new(name)
         .extension()
         .is_some_and(|e| e.to_string_lossy().to_lowercase() == "webloc")
 }
 
+#[cfg(unix)]
 fn waiting_for(path: &Path, ubiquity: &dyn crate::sync_engine::vault::Ubiquity) -> bool {
     if ubiquity.downloading(path) {
         ubiquity.start_download(path);
@@ -484,6 +504,7 @@ fn waiting_for(path: &Path, ubiquity: &dyn crate::sync_engine::vault::Ubiquity) 
     false
 }
 
+#[cfg(unix)]
 fn plist_text(data: &[u8]) -> Option<String> {
     if data.starts_with(b"bplist") {
         return binary_plist_as_xml(data);
@@ -508,11 +529,12 @@ fn binary_plist_as_xml(data: &[u8]) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn binary_plist_as_xml(_data: &[u8]) -> Option<String> {
     None
 }
 
+#[cfg(unix)]
 fn exceeded_level() -> RemoteLevel {
     RemoteLevel {
         entries: Vec::new(),
@@ -521,6 +543,7 @@ fn exceeded_level() -> RemoteLevel {
     }
 }
 
+#[cfg(unix)]
 fn level(
     dir: &Dir,
     depth: usize,
@@ -662,6 +685,7 @@ fn level(
     })
 }
 
+#[cfg(unix)]
 fn is_package(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
         matches!(
@@ -671,6 +695,7 @@ fn is_package(path: &Path) -> bool {
     })
 }
 
+#[cfg(unix)]
 pub fn read(
     root: &str,
     identity: Option<Identity>,
@@ -692,8 +717,10 @@ pub fn read(
     }
 }
 
+#[cfg(unix)]
 const OUTSIDE: &str = "A folder change pointed outside the shared folder.";
 
+#[cfg(unix)]
 fn parts(path: &str) -> Option<Vec<String>> {
     let parts: Vec<String> = path
         .split('/')
@@ -704,6 +731,7 @@ fn parts(path: &str) -> Option<Vec<String>> {
         .then_some(parts)
 }
 
+#[cfg(unix)]
 fn parent_of(parts: &[String], root: &Dir) -> Result<Option<Dir>, String> {
     let mut current = Dir {
         fd: unsafe { libc::dup(root.fd) },
@@ -728,11 +756,13 @@ fn parent_of(parts: &[String], root: &Dir) -> Result<Option<Dir>, String> {
     Ok(Some(current))
 }
 
+#[cfg(unix)]
 fn link_url(dir: &Dir, name: &str) -> Option<String> {
     let data = dir.bounded_read(name, MAX_LINK_BYTES)?;
     sf::parse_webloc(&plist_text(&data)?)
 }
 
+#[cfg(unix)]
 fn staged(data: &[u8], near: &Path, name: &str) -> Result<(PathBuf, PathBuf), String> {
     let make = |root: &Path| -> std::io::Result<(PathBuf, PathBuf)> {
         let staging = root.join(format!(".ardia-staging-{}", uuid::Uuid::new_v4()));
@@ -749,6 +779,7 @@ fn staged(data: &[u8], near: &Path, name: &str) -> Result<(PathBuf, PathBuf), St
         .map_err(|e| e.to_string())
 }
 
+#[cfg(unix)]
 fn rename_into(from: &Path, dir: &Dir, name: &str, exclusive: bool) -> Result<bool, i32> {
     let from_c = c(&from.to_string_lossy()).ok_or(libc::EINVAL)?;
     let name_c = c(name).ok_or(libc::EINVAL)?;
@@ -780,6 +811,7 @@ fn rename_into(from: &Path, dir: &Dir, name: &str, exclusive: bool) -> Result<bo
     }
 }
 
+#[cfg(unix)]
 fn write_link(
     data: &[u8],
     dir: &Dir,
@@ -814,12 +846,15 @@ fn write_link(
     result
 }
 
+#[cfg(unix)]
 const TIMED_OUT: &str = "\u{1}timed out";
 
+#[cfg(unix)]
 fn coordinated_read(path: &Path, body: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     crate::file_coordination::read(path, body).ok().flatten()
 }
 
+#[cfg(unix)]
 fn coordinated_write<T>(
     path: &Path,
     writing: Writing,
@@ -832,6 +867,7 @@ fn coordinated_write<T>(
     }
 }
 
+#[cfg(unix)]
 fn move_entry(source: &Dir, name: &str, destination: &Dir, target: &str) -> Result<bool, String> {
     if destination.kind(target) != Kind::Missing {
         return Ok(false);
@@ -847,6 +883,7 @@ fn move_entry(source: &Dir, name: &str, destination: &Dir, target: &str) -> Resu
     }
 }
 
+#[cfg(unix)]
 fn move_now(source: &Dir, name: &str, destination: &Dir, target: &str) -> Result<bool, String> {
     if destination.kind(target) != Kind::Missing {
         return Ok(false);
@@ -884,6 +921,7 @@ fn move_now(source: &Dir, name: &str, destination: &Dir, target: &str) -> Result
     }
 }
 
+#[cfg(unix)]
 fn delete_link(
     dir: &Dir,
     name: &str,
@@ -914,6 +952,7 @@ fn delete_link(
     })
 }
 
+#[cfg(unix)]
 fn remove_empty_directory(parent: &Dir, name: &str) -> Result<(), String> {
     if parent.kind(name) != Kind::Directory {
         return Ok(());
@@ -963,6 +1002,7 @@ fn remove_empty_directory(parent: &Dir, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn apply_op(
     op: &FolderOp,
     root: &Dir,
@@ -1051,6 +1091,7 @@ fn apply_op(
     }
 }
 
+#[cfg(unix)]
 pub fn apply(
     root: &str,
     identity: Option<Identity>,
@@ -1079,6 +1120,52 @@ pub fn apply(
         }
     }
     Ok(conflicts)
+}
+
+#[cfg(not(unix))]
+const UNSUPPORTED: &str = "Shared folders need Ardia on macOS or Linux for now.";
+
+#[cfg(not(unix))]
+pub fn resolve(path: &str) -> Result<Resolved, FolderError> {
+    let _ = path;
+    Err(FolderError::Refused(UNSUPPORTED.to_owned()))
+}
+
+#[cfg(not(unix))]
+pub fn create(
+    parent: &str,
+    parent_identity: Option<Identity>,
+    name: &str,
+) -> Result<Resolved, FolderError> {
+    let _ = (parent, parent_identity, name);
+    Err(FolderError::Refused(UNSUPPORTED.to_owned()))
+}
+
+#[cfg(not(unix))]
+pub fn discard(made: &Resolved) -> bool {
+    let _ = made;
+    false
+}
+
+#[cfg(not(unix))]
+pub fn read(
+    root: &str,
+    identity: Option<Identity>,
+    ubiquity: &dyn crate::sync_engine::vault::Ubiquity,
+) -> Listing {
+    let _ = (root, identity, ubiquity);
+    Listing::Failed(UNSUPPORTED.to_owned())
+}
+
+#[cfg(not(unix))]
+pub fn apply(
+    root: &str,
+    identity: Option<Identity>,
+    ops: &[FolderOp],
+    ubiquity: &dyn crate::sync_engine::vault::Ubiquity,
+) -> Result<Vec<String>, String> {
+    let _ = (root, identity, ops, ubiquity);
+    Err(UNSUPPORTED.to_owned())
 }
 
 fn identity_value(identity: &Identity) -> Value {
@@ -2058,7 +2145,7 @@ pub fn with_shared_group(
     Some((next, group_id))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::sync_engine::vault::PlainFolders;
@@ -2561,7 +2648,7 @@ impl AppCoordinator {
         window: &ardia_state::WindowId,
         question: ardia_ui::Confirmation,
     ) -> futures::channel::oneshot::Receiver<bool> {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         if let Some(answer) = guard_tests::SCRIPTED.with(|s| s.answer.get()) {
             guard_tests::SCRIPTED.with(|s| s.asked.set(s.asked.get() + 1));
             let (sender, reply) = futures::channel::oneshot::channel();
@@ -2625,7 +2712,7 @@ impl AppCoordinator {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod round_tests {
     use super::*;
     use ardia_state::ids::IdGen;
@@ -2944,7 +3031,7 @@ mod round_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod guard_tests {
     use super::*;
     use ardia_engine::{BrowserEngine, MockBrowserEngine};

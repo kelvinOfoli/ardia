@@ -164,6 +164,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn files_become_file_urls() {
         assert_eq!(
             file_url(Path::new("/tmp/a b/c#d.html")).as_deref(),

@@ -87,7 +87,7 @@ publish() {
 publish nightly-only "$nightly1"
 publish nightly-then-stable "$nightly1" "$stable"
 publish all "$nightly1" "$stable" "$nightly2"
-grep -c '<sparkle:channel>nightly</sparkle:channel>' "$work/feeds/all/appcast.xml" | grep -qx 2 && ok=1 || ok=0
+grep -c '<sparkle:channel>nightly</sparkle:channel>' "$work/feeds/all/appcast.xml" | grep -x 2 >/dev/null && ok=1 || ok=0
 check "generate_appcast --channel nightly tags the nightly items and leaves the stable one untagged" $ok
 
 scenario() {

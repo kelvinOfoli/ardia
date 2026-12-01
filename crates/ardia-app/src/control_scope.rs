@@ -152,7 +152,7 @@ mod tests {
             };
             let relative = file
                 .strip_prefix(root)
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
             for line in text.lines() {
                 let Some(rest) = ["pub(crate) static ", "pub static ", "static "]

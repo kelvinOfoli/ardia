@@ -59,7 +59,7 @@ done
 info=$(flatpak info --user "$app")
 grep -q "Ref: app/$app/x86_64/stable" <<<"$info" || fail "the bundle is not app/$app/x86_64/stable: $info"
 grep -q "Runtime: org.freedesktop.Platform/x86_64/" <<<"$info" || fail "no freedesktop runtime: $info"
-flatpak list --user --runtime --columns=ref,origin | grep -q "^org.freedesktop.Platform/x86_64/.*flathub" || fail "the runtime did not come from Flathub"
+flatpak list --user --runtime --columns=ref,origin | grep "^org.freedesktop.Platform/x86_64/.*flathub" >/dev/null || fail "the runtime did not come from Flathub"
 echo "ok   $(grep -m1 "Version:" <<<"$info" | xargs), runtime from Flathub, branch stable"
 version=$(flatpak run "$app" --version 2>/tmp/version.log) || { status=$?; tail -20 /tmp/version.log; fail "ardia --version exited $status"; }
 echo "ok   $version"
@@ -119,15 +119,15 @@ done
 [ -n "$started" ] || { tail -40 /tmp/run.log; fail "Ardia did not start headless in the Flatpak"; }
 curl -fsS -X PUT "http://127.0.0.1:9333/json/new?data:text/html,ardia" >/dev/null || fail "DevTools did not open a page"
 sleep 3
-curl -fsS http://127.0.0.1:9333/json/list | grep -q "\"type\": \"page\"" || fail "no page target"
+curl -fsS http://127.0.0.1:9333/json/list | grep "\"type\": \"page\"" >/dev/null || fail "no page target"
 processes=$(ps -eo args)
 renderers=$(grep -c "^/app/lib/ardia/chrome --type=renderer" <<<"$processes" || true)
 [ "$renderers" -gt 0 ] || { tail -40 /tmp/run.log; fail "no renderer process"; }
-! grep "^/app/lib/ardia/chrome" <<<"$processes" | grep -q -- "--no-sandbox" || fail "a Chromium process runs with --no-sandbox"
+! grep "^/app/lib/ardia/chrome" <<<"$processes" | grep -- "--no-sandbox" >/dev/null || fail "a Chromium process runs with --no-sandbox"
 grep -q "/app/bin/zypak-helper child .*/app/lib/ardia/chrome --type=zygote" <<<"$processes" || { grep -E "zypak|ardia/chrome" <<<"$processes" | cut -c1-200; fail "Chromium'"'"'s zygote does not run in zypak'"'"'s sandbox"; }
 echo "ok   starts headless with the zygote in zypak'"'"'s sandbox, $renderers renderers, none with --no-sandbox, a page over DevTools"
 flatpak kill "$app" 2>/dev/null || true
-for _ in $(seq 1 20); do flatpak ps --columns=application | grep -q "$app" || break; sleep 1; done
+for _ in $(seq 1 20); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
 test -d "$HOME/.var/app/$app" || fail "no data folder under ~/.var/app/$app after a run"
 flatpak uninstall --user -y --noninteractive --delete-data "$app" >/tmp/uninstall.log 2>&1 || { cat /tmp/uninstall.log; fail "flatpak uninstall"; }
 test ! -e "$HOME/.local/share/flatpak/app/$app" || fail "the app folder is left behind"

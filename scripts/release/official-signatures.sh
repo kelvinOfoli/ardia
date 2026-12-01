@@ -30,7 +30,7 @@ for archive in "${archives[@]}"; do
   tar -xzf "$archive" -C "$dest"
   passed=0 warned=0 failed=0
   while IFS= read -r -d '' file; do
-    file -b "$file" | grep -q '^Mach-O' || continue
+    file -b "$file" | grep '^Mach-O' >/dev/null || continue
     shown="${file#"$dest"/}"
     details="$(codesign -dv --verbose=4 "$file" 2>&1 || true)"
     if [[ "$details" == *"code object is not signed at all"* ]]; then
@@ -49,7 +49,7 @@ for archive in "${archives[@]}"; do
       continue
     fi
     signer_team="$(sed -n 's/^TeamIdentifier=//p' <<<"$details")"
-    authority="$(sed -n 's/^Authority=//p' <<<"$details" | head -1)"
+    authority="$(sed -n 's/^Authority=//p' <<<"$details" | awk 'NR == 1')"
     if [ "$signer_team" != "$team" ] || [[ "$authority" != "Developer ID Application:"* ]]; then
       echo "FAIL  $shown is signed by ${authority:-an unnamed authority} (team ${signer_team:-none}), not Developer ID team $team"
       failed=$((failed + 1))

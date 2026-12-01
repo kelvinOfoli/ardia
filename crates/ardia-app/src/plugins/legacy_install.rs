@@ -1,5 +1,8 @@
+#[cfg(unix)]
 use std::ffi::{CStr, CString};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -121,10 +124,12 @@ pub fn resolve(
     })
 }
 
+#[cfg(unix)]
 fn c_name(name: &str) -> Option<CString> {
     CString::new(name).ok()
 }
 
+#[cfg(unix)]
 fn open_dir_at(parent: RawFd, name: &str, follow: bool) -> Option<OwnedFd> {
     let name = c_name(name)?;
     let mut flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
@@ -135,11 +140,13 @@ fn open_dir_at(parent: RawFd, name: &str, follow: bool) -> Option<OwnedFd> {
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 fn stat_fd(fd: RawFd) -> Option<libc::stat> {
     let mut info: libc::stat = unsafe { std::mem::zeroed() };
     (unsafe { libc::fstat(fd, &mut info) } == 0).then_some(info)
 }
 
+#[cfg(unix)]
 fn stat_at(dir: RawFd, name: &str) -> Option<libc::stat> {
     let name = c_name(name)?;
     let mut info: libc::stat = unsafe { std::mem::zeroed() };
@@ -147,16 +154,19 @@ fn stat_at(dir: RawFd, name: &str) -> Option<libc::stat> {
         .then_some(info)
 }
 
+#[cfg(unix)]
 fn is_type(info: &libc::stat, kind: libc::mode_t) -> bool {
     info.st_mode & libc::S_IFMT == kind
 }
 
+#[cfg(unix)]
 fn owned_folder_at(parent: RawFd, name: &str) -> Option<OwnedFd> {
     let fd = open_dir_at(parent, name, false)?;
     let info = stat_fd(fd.as_raw_fd())?;
     (is_type(&info, libc::S_IFDIR) && info.st_uid == unsafe { libc::geteuid() }).then_some(fd)
 }
 
+#[cfg(unix)]
 fn open_path(path: &Path) -> Option<OwnedFd> {
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let fd = unsafe {
@@ -168,6 +178,7 @@ fn open_path(path: &Path) -> Option<OwnedFd> {
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 pub fn open_root(entry: &LegacyInstall) -> Option<OwnedFd> {
     if !entry.base.is_absolute() {
         return None;
@@ -187,6 +198,7 @@ pub fn open_root(entry: &LegacyInstall) -> Option<OwnedFd> {
     Some(fd)
 }
 
+#[cfg(unix)]
 fn link_target_at(dir: RawFd, name: &str) -> Option<String> {
     let name = c_name(name)?;
     let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
@@ -205,6 +217,7 @@ fn link_target_at(dir: RawFd, name: &str) -> Option<String> {
     String::from_utf8(buffer).ok()
 }
 
+#[cfg(unix)]
 fn launcher_is_file_at(root: RawFd, version: &str, program: &str) -> bool {
     let Some(folder) = owned_folder_at(root, version) else {
         return false;
@@ -215,6 +228,7 @@ fn launcher_is_file_at(root: RawFd, version: &str, program: &str) -> bool {
     stat_at(bin.as_raw_fd(), program).is_some_and(|info| is_type(&info, libc::S_IFREG))
 }
 
+#[cfg(unix)]
 pub fn installed(entry: &LegacyInstall) -> bool {
     let Some(root) = open_root(entry) else {
         return false;
@@ -224,18 +238,53 @@ pub fn installed(entry: &LegacyInstall) -> bool {
     })
 }
 
+#[cfg(unix)]
 pub struct Held {
     root: Option<OwnedFd>,
     lock: Option<OwnedFd>,
     pub outcome: Adoption,
 }
 
+#[cfg(not(unix))]
+pub struct Held {
+    pub outcome: Adoption,
+}
+
+#[cfg(not(unix))]
+impl Held {
+    pub fn held(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(unix))]
+pub fn installed(entry: &LegacyInstall) -> bool {
+    let _ = entry;
+    false
+}
+
+#[cfg(not(unix))]
+pub fn lock(entry: &LegacyInstall, managed: &Path) -> Held {
+    let _ = (entry, managed);
+    Held {
+        outcome: Adoption::None,
+    }
+}
+
+#[cfg(not(unix))]
+pub fn adopt_locked(held: &Held, entry: &LegacyInstall, managed: &Path) -> Adoption {
+    let _ = (held, entry, managed);
+    Adoption::Failed
+}
+
+#[cfg(unix)]
 impl Held {
     pub fn held(&self) -> bool {
         self.lock.is_some() && matches!(self.outcome, Adoption::Adopted | Adoption::Already)
     }
 }
 
+#[cfg(unix)]
 pub fn lock(entry: &LegacyInstall, managed: &Path) -> Held {
     let Some(root) = open_root(entry) else {
         return Held {
@@ -299,6 +348,7 @@ pub fn lock(entry: &LegacyInstall, managed: &Path) -> Held {
     }
 }
 
+#[cfg(unix)]
 fn swap_link_at(dir: RawFd, name: &str, target: &Path) -> bool {
     if stat_at(dir, name).is_some_and(|info| !is_type(&info, libc::S_IFLNK)) {
         return false;
@@ -321,10 +371,12 @@ fn swap_link_at(dir: RawFd, name: &str, target: &Path) -> bool {
     true
 }
 
+#[cfg(unix)]
 fn rand_tag() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()
 }
 
+#[cfg(unix)]
 fn entries_at(dir: RawFd) -> Vec<String> {
     let copy = unsafe { libc::dup(dir) };
     if copy < 0 {
@@ -354,6 +406,7 @@ fn entries_at(dir: RawFd) -> Vec<String> {
     names
 }
 
+#[cfg(unix)]
 fn process_started(pid: i32) -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
@@ -370,6 +423,7 @@ fn process_started(pid: i32) -> Option<u64> {
     }
 }
 
+#[cfg(unix)]
 fn leased_at(root: RawFd, version: &str) -> bool {
     let Some(folder) = owned_folder_at(root, version) else {
         return false;
@@ -396,6 +450,7 @@ fn leased_at(root: RawFd, version: &str) -> bool {
     live
 }
 
+#[cfg(unix)]
 fn remove_tree_at(parent: RawFd, name: &str) {
     if let Some(folder) = owned_folder_at(parent, name) {
         for entry in entries_at(folder.as_raw_fd()) {
@@ -417,6 +472,7 @@ fn remove_tree_at(parent: RawFd, name: &str) {
     }
 }
 
+#[cfg(unix)]
 pub fn adopt_locked(held: &Held, entry: &LegacyInstall, managed: &Path) -> Adoption {
     let Some(root) = held.root.as_ref().filter(|_| held.held()) else {
         return Adoption::Failed;
@@ -462,5 +518,5 @@ pub fn adopt_locked(held: &Held, entry: &LegacyInstall, managed: &Path) -> Adopt
     outcome
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

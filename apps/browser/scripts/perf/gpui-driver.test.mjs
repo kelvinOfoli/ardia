@@ -84,6 +84,9 @@ test("an app is the GPUI app by its Info.plist, read without macOS tools for an 
     const rn = join(dir, "Rn.app");
     mkdirSync(join(rn, "Contents"), { recursive: true });
     writeFileSync(join(rn, "Contents/Info.plist"), "<plist><dict><key>CFBundleName</key><string>Ardia</string></dict></plist>");
+    assert.equal(isGpuiApp(rn), true, "a bundle with no main.jsbundle is the GPUI app, as a local GPUI build is");
+    mkdirSync(join(rn, "Contents/Resources"), { recursive: true });
+    writeFileSync(join(rn, "Contents/Resources/main.jsbundle"), "");
     assert.equal(isGpuiApp(rn), false);
     assert.equal(isGpuiApp(join(dir, "Missing.app")), false);
   } finally {

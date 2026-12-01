@@ -302,6 +302,7 @@ fn settings_back_and_forward_return_each_pane_to_where_it_was_scrolled(cx: &mut 
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_custom_clean_up_sheet_checks_and_saves_its_time(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     handle
@@ -348,6 +349,7 @@ fn the_custom_clean_up_sheet_checks_and_saves_its_time(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_profile_name_field_shows_and_renames_the_profile(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     click(cx, handle.into(), "settings-pane:Profiles");
@@ -383,6 +385,7 @@ fn first_profile_name(host: &MockUiHost) -> String {
         .clone()
 }
 
+#[cfg(target_os = "macos")]
 fn type_profile_name(
     cx: &mut TestAppContext,
     handle: WindowHandle<SettingsWindowView>,
@@ -396,6 +399,7 @@ fn type_profile_name(
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_profile_name_saves_when_the_field_loses_focus(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     handle
@@ -413,6 +417,7 @@ fn the_profile_name_saves_when_the_field_loses_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn closing_settings_keeps_an_unsaved_profile_name(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     type_profile_name(cx, handle, "Home");
@@ -424,6 +429,7 @@ fn closing_settings_keeps_an_unsaved_profile_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn a_padded_profile_name_is_trimmed_in_the_field_so_a_later_rename_shows(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     type_profile_name(cx, handle, "  Work  ");
@@ -563,6 +569,7 @@ fn settings_search_finds_commands_by_their_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn search_by_keys_filters_the_shortcut_list_to_that_combo(cx: &mut TestAppContext) {
     let (_, handle) = settings(cx);
     click(cx, handle.into(), "settings-pane:Shortcuts");
@@ -590,6 +597,7 @@ fn search_by_keys_filters_the_shortcut_list_to_that_combo(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_app_menu_group_lists_show_all_like_the_old_pane(cx: &mut TestAppContext) {
     let (_, handle) = settings(cx);
     click(cx, handle.into(), "settings-pane:Shortcuts");
@@ -618,6 +626,7 @@ fn the_app_menu_group_lists_show_all_like_the_old_pane(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn settings_search_lists_results_in_the_sidebar_and_reveals_one(cx: &mut TestAppContext) {
     let (_, handle) = settings(cx);
     click(cx, handle.into(), "settings-search");

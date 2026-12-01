@@ -1,0 +1,148 @@
+id: process-wide-mutable-static
+valid:
+  - |
+    static MOUSE: crate::control_scope::PerScope<MouseUp> = crate::control_scope::PerScope::new();
+  - |
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+  - |
+    static NAMES: &[&str] = &["a", "b"];
+  - |
+    static SETTINGS: OnceLock<Settings> = OnceLock::new();
+  - |
+    #[cfg(test)]
+    mod tests {
+        static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    }
+  - |
+    #[test]
+    fn serialised() {
+        static SERIAL: Mutex<()> = Mutex::new(());
+    }
+  - |
+    #[cfg(test)]
+    pub(crate) static HOLD_TESTS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+  - |
+    static AFTER_UPDATES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+  - |
+    static TURN: OnceLock<Mutex<()>> = OnceLock::new();
+  - |
+    #[cfg(test)]
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    static GATE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+  - |
+    #[cfg(test)]
+    #[allow(dead_code)]
+    static ALLOWED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    #[cfg(all(test, target_os = "macos"))]
+    static MAC_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    #[cfg(test)]
+    mod tests {
+        static RECORDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[test]
+    fn recorded() {
+        static RECORDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    static COMMA_GATE: Mutex<(),> = Mutex::new(());
+  - |
+    static LAZY_COMMA_GATE: OnceLock<Mutex<()>,> = OnceLock::new();
+  - |
+    #[cfg(all(target_os = "macos", test))]
+    mod checks {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[cfg(all(unix, test))]
+    static UNIX_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    static READ_GATE: RwLock<()> = RwLock::new(());
+  - |
+    static LAZY_READ_GATE: LazyLock<parking_lot::RwLock<()>> = LazyLock::new(Default::default);
+  - |
+    #[cfg(all( test, unix))]
+    static SPACED_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    #[cfg(all( test, unix))]
+    mod spaced_checks {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    static EXPLICIT_INIT_GATE: LazyLock<Mutex<()>, fn() -> Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+  - |
+    static EXPLICIT_INIT_RW_GATE: std::sync::LazyLock<parking_lot::RwLock<()>, fn() -> parking_lot::RwLock<()>> = std::sync::LazyLock::new(Default::default);
+  - |
+    #[cfg(test)]
+    fn helper() {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[cfg(all(test, target_os = "macos"))]
+    fn mac_helper() {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[cfg(test)]
+    impl Harness {
+        fn helper() {
+            static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        }
+    }
+invalid:
+  - |
+    static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp::new());
+  - |
+    static LAST_INPUT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+  - |
+    pub(crate) static DEADLINE: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
+  - |
+    static CACHE: RwLock<Option<Cache>> = RwLock::new(None);
+  - |
+    #[cfg(not(test))]
+    static LIVE_ONLY: Mutex<Option<Instant>> = Mutex::new(None);
+  - |
+    #[cfg(not(target_os = "linux"))]
+    static PLAYER: Mutex<Option<Running>> = Mutex::new(None);
+  - |
+    static BOOK: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+  - |
+    static SLOT: std::sync::OnceLock<parking_lot::Mutex<Vec<u8>>> = std::sync::OnceLock::new();
+  - |
+    static WRAPPED: std::sync::OnceLock<
+        parking_lot::Mutex<Vec<u8>>,
+    > = std::sync::OnceLock::new();
+  - |
+    #[cfg(not(test))]
+    mod live {
+        static STATE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    static SHARED: LazyLock<Mutex<Vec<()>>> = LazyLock::new(Default::default);
+  - |
+    #[cfg(all(not(test), unix))]
+    static LIVE_UNIX: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    static NOT_A_GATE: Mutex<((),)> = Mutex::new(((),));
+  - |
+    static READ_STATE: RwLock<Vec<String>> = RwLock::new(Vec::new());
+  - |
+    #[cfg(all( not(test), unix))]
+    static SPACED_LIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    static EXPLICIT_INIT_STATE: LazyLock<Mutex<Vec<()>>, fn() -> Mutex<Vec<()>>> = LazyLock::new(Default::default);
+  - |
+    #[cfg(not(test))]
+    fn live_helper() {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[cfg(not(test))]
+    impl Harness {
+        fn live_helper() {
+            static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        }
+    }

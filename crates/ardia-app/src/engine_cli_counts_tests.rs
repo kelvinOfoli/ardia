@@ -146,7 +146,7 @@ fn ask_for_the_endpoint(app: &Arc<AppCoordinator>) -> Value {
 #[cfg(unix)]
 #[test]
 fn each_devtools_endpoint_answer_counts_its_old_outcome_once() {
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_shared(true);
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().expect("dir");
     let file = dir.path().join("ArdiaControl.json");

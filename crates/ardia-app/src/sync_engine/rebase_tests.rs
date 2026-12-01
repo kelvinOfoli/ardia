@@ -291,6 +291,7 @@ pub(super) fn default_profile() -> ProfileId {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_missing_from_the_session_at_launch_keeps_its_link_is_offered_back_and_lines_up_again()
 {
     let started = crate::telemetry::test_client::start(true);
@@ -335,6 +336,7 @@ fn a_profile_missing_from_the_session_at_launch_keeps_its_link_is_offered_back_a
 }
 
 #[test]
+#[cfg(unix)]
 fn adding_a_missing_profile_back_from_sync_gives_it_its_old_id() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("readd-a");
@@ -356,6 +358,7 @@ fn adding_a_missing_profile_back_from_sync_gives_it_its_old_id() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_added_back_under_a_new_id_leaves_one_link_to_its_scope() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("fallback-a");
@@ -389,6 +392,7 @@ fn a_profile_added_back_under_a_new_id_leaves_one_link_to_its_scope() {
 }
 
 #[test]
+#[cfg(unix)]
 fn deleting_a_profile_on_this_mac_still_takes_it_out_of_sync() {
     let folder = tempfile::tempdir().unwrap();
     let a = mac("deleted-a");
@@ -411,6 +415,7 @@ fn deleting_a_profile_on_this_mac_still_takes_it_out_of_sync() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_session_restored_from_an_older_copy_publishes_no_pin_deletions_and_gets_the_newer_pins_back() {
     let started = crate::telemetry::test_client::start(true);
     taken("sync_session_rebases");
@@ -459,6 +464,7 @@ fn a_session_restored_from_an_older_copy_publishes_no_pin_deletions_and_gets_the
 }
 
 #[test]
+#[cfg(unix)]
 fn a_backup_from_the_same_launch_older_than_the_pins_synced_since_publishes_no_pin_deletions() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("same-a");
@@ -495,6 +501,7 @@ fn a_backup_from_the_same_launch_older_than_the_pins_synced_since_publishes_no_p
 }
 
 #[test]
+#[cfg(unix)]
 fn a_rebase_cut_short_right_after_launch_still_runs_on_the_next_launch() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("cut-a");
@@ -530,6 +537,7 @@ fn a_rebase_cut_short_right_after_launch_still_runs_on_the_next_launch() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_first_launch_with_a_sync_base_but_no_mark_rebases_a_session_without_the_newer_pins() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("legacy-a");
@@ -564,6 +572,7 @@ fn the_first_launch_with_a_sync_base_but_no_mark_rebases_a_session_without_the_n
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_added_back_keeps_its_scope_sequence_so_the_other_mac_takes_its_next_edit() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("queued-a");
@@ -618,6 +627,7 @@ fn links_to(mac: &Mac, sync_id: &str) -> Vec<String> {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_deleted_while_sync_is_busy_or_closed_reaches_sync_through_the_session() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("busy-a");
@@ -662,6 +672,7 @@ fn a_profile_deleted_while_sync_is_busy_or_closed_reaches_sync_through_the_sessi
 }
 
 #[test]
+#[cfg(unix)]
 fn adding_through_a_link_that_is_still_retiring_is_refused_and_keeps_one_link() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("retiring-a");
@@ -711,6 +722,7 @@ fn adding_through_a_link_that_is_still_retiring_is_refused_and_keeps_one_link() 
 }
 
 #[test]
+#[cfg(unix)]
 fn a_relaunch_that_cannot_open_the_saved_state_says_why() {
     let folder = tempfile::tempdir().unwrap();
     let a = mac("busy-store-a");
@@ -747,6 +759,7 @@ fn a_relaunch_whose_engine_is_still_busy_says_it_did_not_shut_down() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_session_backed_apply_the_app_never_answered_keeps_its_rebase_open() {
     let folder = tempfile::tempdir().unwrap();
     let a = mac("unanswered-a");
@@ -798,6 +811,7 @@ fn a_session_backed_apply_the_app_never_answered_keeps_its_rebase_open() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_added_back_journals_its_scope_whole_so_a_crash_keeps_no_stale_record() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("whole-a");
@@ -900,6 +914,7 @@ fn a_mark_posted_while_the_app_quits_never_reaches_the_closing_session() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_crash_right_after_adding_a_profile_back_never_restores_its_old_scope() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("gen-a");
@@ -994,6 +1009,7 @@ fn a_stop_that_cant_save_sync_json_keeps_the_key_and_the_state() {
 }
 
 #[test]
+#[cfg(unix)]
 fn adding_a_dependent_never_recreates_an_owner_deleted_here_before_sync_took_the_deletion() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("owner-a");

@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(target_os = "macos")]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;

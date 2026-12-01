@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,6 +66,7 @@ fn wheel(browser: &Browser, cx: &mut TestAppContext, dx: f32, dy: f32) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_wheel_scrolls_an_overflowing_row_and_counts_once(cx: &mut TestAppContext) {
     let sharing = sharing_on("switcher-wheel");
     let browser = Browser::open(cx);
@@ -90,6 +93,7 @@ fn the_wheel_scrolls_an_overflowing_row_and_counts_once(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn a_switcher_that_fits_does_not_scroll(cx: &mut TestAppContext) {
     let sharing = sharing_on("switcher-wheel-fits");
     let browser = Browser::open(cx);
@@ -102,6 +106,7 @@ fn a_switcher_that_fits_does_not_scroll(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_close_key_closes_the_focused_row_not_the_active_tab(cx: &mut TestAppContext) {
     let sharing = sharing_on("switcher-close-row");
     let browser = Browser::open(cx);
@@ -147,6 +152,7 @@ fn the_close_key_closes_the_focused_row_not_the_active_tab(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn letting_go_of_the_keys_under_a_menu_commits_when_the_menu_closes(cx: &mut TestAppContext) {
     let sharing = sharing_on("switcher-menu-release");
     let browser = Browser::open(cx);
@@ -189,6 +195,7 @@ fn a_switcher_opened_with_no_keys_held_switches_at_once(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn cards_show_page_pictures_and_count_ones_that_come_late(cx: &mut TestAppContext) {
     let sharing = sharing_on("switcher-pictures");
     let browser = Browser::open(cx);
@@ -233,6 +240,7 @@ fn a_tab_kept_in_front_for_a_moment_gets_its_picture_taken(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_arrow_keys_move_the_focus_like_the_old_switcher(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     tabs(&browser, cx, 3);

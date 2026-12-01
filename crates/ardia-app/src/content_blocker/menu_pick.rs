@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn hide_element_from_the_page_menu_starts_the_picker_at_the_menu_point() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_isolated(true);
         let (app, mock, tab) = app();
         let engine_tab = app.engine_tab(&tab).expect("a page");
         mock.set_page(engine_tab, "https://a.example/", false)

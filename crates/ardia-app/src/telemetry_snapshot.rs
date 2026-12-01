@@ -446,6 +446,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn changed_settings_are_reported_against_their_defaults() {
         let mut settings = Settings {
             tab_layout: ardia_state::model::TabLayout::Top,
