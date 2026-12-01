@@ -304,7 +304,12 @@ mod linux {
 
     use super::{ControlPeer, PeerToken, Signer, start_time_in_stat, started_of, token_for};
 
-    const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
+    const MAX_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+    type FileKey = (u64, u64, u64, i64, i64);
+
+    static DIGESTS: parking_lot::Mutex<Vec<(FileKey, String)>> =
+        parking_lot::Mutex::new(Vec::new());
 
     fn start_time(pid: i32) -> Option<u64> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -340,13 +345,25 @@ mod linux {
     }
 
     fn executable_digest(pid: &str) -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
         let file = std::fs::File::open(format!("/proc/{pid}/exe")).ok()?;
-        if file.metadata().ok()?.len() > MAX_EXECUTABLE_BYTES {
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_EXECUTABLE_BYTES {
             return None;
+        }
+        let key: FileKey = (
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+        );
+        if let Some((_, digest)) = DIGESTS.lock().iter().find(|(seen, _)| *seen == key) {
+            return Some(digest.clone());
         }
         let mut reader = file.take(MAX_EXECUTABLE_BYTES + 1);
         let mut hasher = Sha256::new();
-        let mut buffer = vec![0u8; 64 * 1024];
+        let mut buffer = vec![0u8; 256 * 1024];
         let mut total = 0u64;
         loop {
             let read = reader.read(&mut buffer).ok()?;
@@ -356,13 +373,20 @@ mod linux {
             total += read as u64;
             hasher.update(&buffer[..read]);
         }
-        (total <= MAX_EXECUTABLE_BYTES).then(|| {
-            hasher
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        })
+        if total != meta.len() {
+            return None;
+        }
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut digests = DIGESTS.lock();
+        if digests.len() >= 64 {
+            digests.remove(0);
+        }
+        digests.push((key, digest.clone()));
+        Some(digest)
     }
 
     fn described(pid: i32, at: &str) -> ControlPeer {
