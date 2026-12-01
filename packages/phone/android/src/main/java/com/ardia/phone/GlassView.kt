@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.os.Build
@@ -466,8 +467,12 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
         return if (now == null) before != null else !now.sameDrawingAs(before)
     }
 
+    private val seen = Rect()
+
+    private fun onScreen(): Boolean = isAttachedToWindow && isShown && width > 0 && height > 0 && getGlobalVisibleRect(seen)
+
     private val moved = ViewTreeObserver.OnPreDrawListener {
-        if (!parked && hosted.any(::movedSinceDrawn)) invalidate()
+        if (!parked && onScreen() && hosted.any(::movedSinceDrawn)) invalidate()
         true
     }
 

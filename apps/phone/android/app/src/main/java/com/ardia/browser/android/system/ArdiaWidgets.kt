@@ -55,6 +55,7 @@ import com.ardia.browser.android.R
 import com.ardia.browser.android.SystemIntents
 import com.ardia.design.Monogram
 import com.ardia.design.ProfileLook
+import com.ardia.design.Radius
 
 object ArdiaWidgets {
     internal val REVISION = longPreferencesKey("ardia.widget.revision")
@@ -102,10 +103,16 @@ object ArdiaWidgets {
     const val LOG_TAG = "ArdiaWidget"
 }
 
+private object WidgetShape {
+    val radius = 26.dp
+    val inset = 16.dp
+    val innerRadius = Radius.concentric(radius, inset)
+}
+
 @Composable
 private fun WidgetPanel(colors: WidgetColors.DayNight, label: String, modifier: GlanceModifier = GlanceModifier, content: @Composable () -> Unit) {
     val fill = GlanceModifier.fillMaxSize()
-    Box(fill.background(ArdiaWidgets.both(colors) { it.panelTop }).cornerRadius(26.dp).semantics { contentDescription = label }) {
+    Box(fill.background(ArdiaWidgets.both(colors) { it.panelTop }).cornerRadius(WidgetShape.radius).semantics { contentDescription = label }) {
         Image(
             ImageProvider(R.drawable.widget_fade_down),
             contentDescription = null,
@@ -147,7 +154,7 @@ private fun SearchWidgetContent() {
     val inkProvider = ArdiaWidgets.both(colors) { it.ink }
     val capsule = ArdiaWidgets.both(colors) { it.capsule }
     WidgetPanel(colors, ArdiaWidgets.label(context, ArdiaWidgets.Kind.Search)) {
-        Column(GlanceModifier.fillMaxSize().padding(16.dp)) {
+        Column(GlanceModifier.fillMaxSize().padding(WidgetShape.inset)) {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Image(ImageProvider(R.drawable.ardia_logo), contentDescription = null, modifier = GlanceModifier.size(46.dp, 37.dp))
                 Spacer(GlanceModifier.defaultWeight())
@@ -165,7 +172,7 @@ private fun SearchWidgetContent() {
                         .defaultWeight()
                         .height(44.dp)
                         .background(capsule)
-                        .cornerRadius(22.dp)
+                        .cornerRadius(WidgetShape.innerRadius)
                         .padding(horizontal = 14.dp)
                         .clickable(ArdiaWidgets.open(context, SystemLink.Search(null)))
                         .semantics { contentDescription = context.getString(R.string.widget_search) },
@@ -190,7 +197,7 @@ private fun SearchWidgetContent() {
                         GlanceModifier
                             .size(44.dp)
                             .background(capsule)
-                            .cornerRadius(22.dp)
+                            .cornerRadius(WidgetShape.innerRadius)
                             .clickable(ArdiaWidgets.open(context, SystemLink.VoiceSearch))
                             .semantics { contentDescription = context.getString(R.string.widget_voice_search) },
                         contentAlignment = Alignment.Center,
@@ -252,7 +259,7 @@ private fun MacTabsWidgetContent() {
     ArdiaWidgets.logUpdate(context, "macTabs", snapshot.look)
     val colors = WidgetColors.dayNight(snapshot.look, themed = false, softened = true)
     val large = LocalSize.current.height >= MacTabsWidget.LARGE.height
-    WidgetPanel(colors, ArdiaWidgets.label(context, ArdiaWidgets.Kind.MacTabs), GlanceModifier.padding(16.dp)) {
+    WidgetPanel(colors, ArdiaWidgets.label(context, ArdiaWidgets.Kind.MacTabs), GlanceModifier.padding(WidgetShape.inset)) {
         when {
             !snapshot.isSyncEnabled -> MacTabsEmpty(R.string.widget_mac_tabs_sync_title, R.string.widget_mac_tabs_sync_message, R.drawable.ic_shortcut_mac_tabs, large, colors)
             !snapshot.hasMacTabs -> MacTabsEmpty(R.string.widget_mac_tabs_empty_title, R.string.widget_mac_tabs_empty_message, R.drawable.ic_shortcut_mac_tabs, large, colors)

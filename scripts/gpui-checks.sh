@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The GPUI crates checks, exactly as .github/workflows/gpui.yml runs them. Run it before pushing port changes.
 #
-#   scripts/gpui-checks.sh [options] [fmt|clippy|test|schema|bundle]...   the steps (default: fmt clippy test schema bundle)
+#   scripts/gpui-checks.sh [options] [fmt|clippy|test|schema|bundle|attached]...   the steps (default: fmt clippy test schema bundle)
 #
-#   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed)
+#   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed),
+#                    or since the stacked base `git config branch.<branch>.ardiaBase <base>` names, once its run is recorded
 #   --crates a,b     test only these crates (`all` for every crate, `none` for none)
 #   --record         after your own `cargo clippy ... -D warnings`: run fmt and the touched crates' tests, then record
 #   --inputs         print the paths the push guard treats as Rust
@@ -14,14 +15,17 @@
 # GPUI_CHECKS_OUT set it stays local. GPUI_CHECKS_CI=1 sends it straight to CI (a test that fails only because of this
 # Mac, such as FSEvents under load). GPUI_CHECKS_HERE=1 runs it in this shell without a slot.
 #
+# attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
 # A run whose steps include fmt and clippy and all pass records, in $(git rev-parse --git-dir)/gpui-checks-ok, the Rust
-# changes it checked against the merge base with origin/main and the crates it tested; scripts/agent/guard-git lets a
-# Rust push through only when the pushed commit carries the same changes. Merging or rebasing on main keeps it valid.
+# changes it checked against the merge base with origin/main (or with the stacked base, when scripts/agent/guard-git
+# --change-base accepts it) and the crates it tested; scripts/agent/guard-git lets a Rust push through only when the
+# pushed commit carries the same changes. Merging or rebasing on main, or on the stacked base, keeps it valid.
 set -euo pipefail
 case "${1:-}" in -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;; esac
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 . "$repo/scripts/lib/current-copy.sh"
 refuse_old_copy "$0"
 cd "$repo"
@@ -35,7 +39,15 @@ package_flags() {
 
 empty_tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904
 
+resolved_base=""
+
 change_base() {
+  if [ -n "$resolved_base" ]; then echo "$resolved_base"; return; fi
+  local stacked=""
+  if [ -x "$repo/scripts/agent/guard-git" ] && command -v python3 >/dev/null 2>&1; then
+    stacked="$("$repo/scripts/agent/guard-git" --change-base </dev/null)" || stacked=""
+  fi
+  if [[ "$stacked" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then echo "$stacked"; return; fi
   git merge-base origin/main HEAD 2>/dev/null || echo "$empty_tree"
 }
 
@@ -111,6 +123,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --inputs) printf '%s\n' "${rust_inputs[@]}"; exit 0 ;;
     --print-touched)
+      resolved_base="$(change_base)"
       touched="$(touched_crates | paste -sd, -)"
       if [ "$touched" = all ]; then echo all; elif [ -z "$touched" ]; then echo none; else echo "$touched"; fi
       exit 0
@@ -134,6 +147,10 @@ if [ "$record" = 1 ]; then
 fi
 [ ${#steps[@]} -gt 0 ] || steps=(fmt clippy test schema bundle)
 
+has_step() { [[ " ${steps[*]} " == *" $1 "* ]]; }
+if [ "$scope" = touched ] || [ "$record" = 1 ] || { has_step fmt && has_step clippy; }; then
+  resolved_base="$(change_base)"
+fi
 if [ "$scope" = touched ]; then
   scope="$(touched_crates | tr '\n' ' ')"
   scope="${scope% }"
@@ -147,7 +164,6 @@ before=""
 if git rev-parse --git-dir >/dev/null 2>&1; then
   marker="$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ok"
 fi
-has_step() { [[ " ${steps[*]} " == *" $1 "* ]]; }
 records=0
 if [ "$record" = 1 ] || { has_step fmt && has_step clippy; }; then records=1; fi
 if [ -n "$marker" ] && { has_step fmt || has_step clippy || has_step test; }; then rm -f "$marker"; fi
@@ -248,7 +264,15 @@ PY
       out="${GPUI_CHECKS_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/gpui-checks.XXXXXX")}"
       scripts/build-gpui-macos.sh --no-framework --out "$out"
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, clippy, test, schema, bundle)" >&2; exit 64 ;;
+    attached)
+      case "$(uname -s)" in
+        Linux) GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked -p gpui_platform --features x11 --test attached_linux ;;
+        MINGW* | MSYS* | CYGWIN*) cargo test --locked -p gpui_platform --test attached_windows ;;
+        Darwin) cargo test --locked -p gpui_platform --test attached_macos ;;
+        *) echo "gpui-checks: no attached harness for $(uname -s)" >&2; exit 64 ;;
+      esac
+      ;;
+    *) echo "gpui-checks: no step '$step' (fmt, clippy, test, schema, bundle, attached)" >&2; exit 64 ;;
   esac
 done
 

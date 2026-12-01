@@ -5,6 +5,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use super::folders::PinEntry;
+use super::legacy_install::{self, Adoption, LegacyInstall};
 use super::manifest::{MANIFEST_FILE, is_name};
 use super::official::{Pinned, PinnedHasher, discard, instance_value};
 use super::records::approval_hash;
@@ -91,6 +92,13 @@ pub struct Linked {
     pub linked: Vec<String>,
     pub refused: BTreeMap<String, Refusal>,
     pub kept: Option<String>,
+    pub adoption: Adoption,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Adoptable<'a> {
+    pub launcher: &'a Path,
+    pub only_dead: bool,
 }
 
 pub fn places_for(
@@ -243,6 +251,42 @@ fn plugin_lock(places: &Places, plugin: &str) -> Option<Held> {
         return None;
     }
     lock_file(places, &format!(".{plugin}.lock"))
+}
+
+pub(crate) fn with_plugin_lock<T>(
+    places: &Places,
+    plugin: &str,
+    run: impl FnOnce() -> T,
+) -> Option<T> {
+    let _held = plugin_lock(places, plugin)?;
+    Some(run())
+}
+
+pub(crate) fn while_current<T>(
+    plugin: &str,
+    version: &str,
+    places: &Places,
+    run: impl FnOnce(&Path) -> T,
+) -> Option<T> {
+    let _held = plugin_lock(places, plugin)?;
+    let store = places.plugin_store(plugin);
+    (link_target(&store.join(CURRENT)).as_deref() == Some(version))
+        .then(|| run(&store.join(version)))
+}
+
+pub(crate) fn pinned_copy_of(
+    folder: &Path,
+    folder_id: &str,
+) -> Result<Option<std::sync::Arc<Pinned>>, String> {
+    official_pinned(folder, folder_id)
+}
+
+pub(crate) fn runnable(version_folder: &Path, relative: &str) -> bool {
+    local_program(version_folder, relative)
+}
+
+pub(crate) fn still_pinned(version_folder: &Path, pinned: &Pinned) -> bool {
+    is_real_folder(version_folder) && matches_pinned(version_folder, pinned)
 }
 
 fn bin_lock(places: &Places) -> Option<Held> {
@@ -458,6 +502,16 @@ pub fn link_problem(
     places: &Places,
     bin: &Result<Bin, Refusal>,
 ) -> Option<Refusal> {
+    link_problem_adopting(program, plugin, places, bin, None)
+}
+
+fn link_problem_adopting(
+    program: &Program,
+    plugin: &str,
+    places: &Places,
+    bin: &Result<Bin, Refusal>,
+    adoptable: Option<Adoptable<'_>>,
+) -> Option<Refusal> {
     if !is_name(&program.name) {
         return Some(refusal(
             format!("{} isn't a program name", program.name),
@@ -509,6 +563,12 @@ pub fn link_problem(
     {
         return None;
     }
+    if adoptable.is_some_and(|a| {
+        existing == a.launcher.as_os_str().as_bytes()
+            && (!a.only_dead || bin.leads_nowhere(&program.name))
+    }) {
+        return None;
+    }
     if (bin.leads_nowhere(&program.name) && is_launcher_path(&existing, &places.store, None))
         || bin.is_same_file(&program.name, &target)
     {
@@ -531,8 +591,9 @@ fn link_one(
     plugin: &str,
     places: &Places,
     bin: &Result<Bin, Refusal>,
+    adoptable: Option<Adoptable<'_>>,
 ) -> Option<Refusal> {
-    if let Some(problem) = link_problem(program, plugin, places, bin) {
+    if let Some(problem) = link_problem_adopting(program, plugin, places, bin, adoptable) {
         return Some(problem);
     }
     let Ok(bin) = bin else {
@@ -976,6 +1037,22 @@ pub fn install(
     programs: &[Program],
     places: &Places,
 ) -> Result<Linked, String> {
+    install_adopting(
+        plugin, folder, folder_id, approved, version, programs, places, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn install_adopting(
+    plugin: &str,
+    folder: &Path,
+    folder_id: &str,
+    approved: &str,
+    version: Option<&str>,
+    programs: &[Program],
+    places: &Places,
+    adoption: Option<&LegacyInstall>,
+) -> Result<Linked, String> {
     let Some(_held) = plugin_lock(places, plugin) else {
         return Err("its program folder couldn't be locked".into());
     };
@@ -1036,6 +1113,36 @@ pub fn install(
             name
         }
     };
+    let managed = plugin_store.join(CURRENT);
+    let legacy = adoption.map(|entry| legacy_install::lock(entry, &managed));
+    if legacy.as_ref().is_some_and(|l| l.outcome == Adoption::Busy) {
+        return Ok(Linked {
+            version: name,
+            linked: Vec::new(),
+            refused: BTreeMap::new(),
+            kept: None,
+            adoption: Adoption::Busy,
+        });
+    }
+    let launcher = adoption.map(LegacyInstall::launcher);
+    let adoptable = |program: &Program| -> Option<Adoptable<'_>> {
+        adoption.filter(|e| e.program == program.name)?;
+        let legacy = legacy.as_ref()?;
+        let launcher = launcher.as_deref()?;
+        if legacy.held() {
+            Some(Adoptable {
+                launcher,
+                only_dead: false,
+            })
+        } else if legacy.outcome == Adoption::None {
+            Some(Adoptable {
+                launcher,
+                only_dead: true,
+            })
+        } else {
+            None
+        }
+    };
     let before = link_target(&plugin_store.join(CURRENT));
     let replacing = before
         .as_ref()
@@ -1058,13 +1165,17 @@ pub fn install(
             linked: Vec::new(),
             refused,
             kept: if replacing { before } else { None },
+            adoption: Adoption::None,
         });
     };
     let bin = Bin::open(places, true);
     if replacing {
         let held: BTreeMap<String, Refusal> = programs
             .iter()
-            .filter_map(|p| link_problem(p, plugin, places, &bin).map(|r| (p.name.clone(), r)))
+            .filter_map(|p| {
+                link_problem_adopting(p, plugin, places, &bin, adoptable(p))
+                    .map(|r| (p.name.clone(), r))
+            })
             .collect();
         if !held.is_empty() {
             return Ok(Linked {
@@ -1072,6 +1183,7 @@ pub fn install(
                 linked: Vec::new(),
                 refused: held,
                 kept: before,
+                adoption: Adoption::None,
             });
         }
     }
@@ -1090,7 +1202,7 @@ pub fn install(
     let mut linked = Vec::new();
     let mut refused = BTreeMap::new();
     for program in programs {
-        match link_one(program, plugin, places, &bin) {
+        match link_one(program, plugin, places, &bin, adoptable(program)) {
             Some(problem) => {
                 refused.insert(program.name.clone(), problem);
             }
@@ -1134,6 +1246,7 @@ pub fn install(
             linked: Vec::new(),
             refused,
             kept: Some(before),
+            adoption: Adoption::None,
         });
     }
     if let Some(before) = before.filter(|b| *b != name) {
@@ -1144,11 +1257,22 @@ pub fn install(
         unlink_others(plugin, &keeping, places, bin);
     }
     sweep_locked(plugin, places, true);
+    let mut adopted = match &legacy {
+        Some(l) if l.outcome == Adoption::Failed => Adoption::Failed,
+        _ => Adoption::None,
+    };
+    if let (Some(held), Some(entry)) = (&legacy, adoption)
+        && held.held()
+        && linked.contains(&entry.program)
+    {
+        adopted = legacy_install::adopt_locked(held, entry, &managed);
+    }
     Ok(Linked {
         version: name,
         linked,
         refused,
         kept: None,
+        adoption: adopted,
     })
 }
 

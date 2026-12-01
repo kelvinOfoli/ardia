@@ -10,6 +10,7 @@ pub const MAX_PLUGINS: usize = 64;
 pub const OFFICIAL_FOLDER: &str = "OfficialPlugins";
 pub const DATA_FOLDER: &str = "PluginData";
 pub const OFFICIAL_PREFIX: &str = "official-";
+pub const BUNDLED_FOLDER_ID: &str = "bundled";
 pub(crate) const MANIFEST_LIMIT: u64 = 256 * 1024;
 const PIN_TEXT: &str = include_str!("../../../../apps/browser/official-plugins.json");
 const PLATFORM_ARTIFACT: &str = "macos-arm64";
@@ -33,6 +34,7 @@ pub struct PinEntry {
     pub url: Option<String>,
     pub reserved_programs: Vec<String>,
     pub example: Option<String>,
+    pub legacy_install: Option<super::legacy_install::LegacySpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +155,20 @@ pub fn parse_pin(text: &str) -> Vec<PinEntry> {
             if name == "cli" {
                 trusted.extend(TRUSTED_HISTORY.iter().map(|s| (*s).to_owned()));
             }
+            let reserved_programs: Vec<String> = plugin
+                .get("reservedPrograms")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|p| is_name(p))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let legacy_install = plugin
+                .get("legacyInstall")
+                .and_then(|spec| super::legacy_install::parse_spec(spec, &reserved_programs));
             Some(PinEntry {
                 name: name.to_owned(),
                 title: plugin
@@ -181,17 +197,8 @@ pub fn parse_pin(text: &str) -> Vec<PinEntry> {
                 url,
                 file,
                 example: short_text(plugin.get("example"), 200),
-                reserved_programs: plugin
-                    .get("reservedPrograms")
-                    .and_then(Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(Value::as_str)
-                            .filter(|p| is_name(p))
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                reserved_programs,
+                legacy_install,
             })
         })
         .collect()
@@ -222,6 +229,7 @@ pub struct Listing {
     pub text: Option<String>,
     pub read: ManifestRead,
     pub hash: Option<String>,
+    pub legacy_hash: Option<String>,
     pub status: String,
 }
 
@@ -494,6 +502,7 @@ fn listing(
         text,
         read,
         hash,
+        legacy_hash: None,
         status,
     }
 }
@@ -513,6 +522,12 @@ fn official_copy_listing(
         true,
         legacy,
     );
+    if !legacy {
+        found.legacy_hash = found
+            .text
+            .as_deref()
+            .map(|text| approval_hash(text, BUNDLED_FOLDER_ID));
+    }
     if found.read.manifest.as_ref().is_some_and(|m| !m.official) {
         found.read = ManifestRead {
             manifest: None,

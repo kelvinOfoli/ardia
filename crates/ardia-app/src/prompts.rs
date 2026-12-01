@@ -108,9 +108,23 @@ pub struct PromptBook {
     requests: HashMap<String, (TabId, RequestKind)>,
     popups: HashMap<TabId, Vec<BlockedPopup>>,
     others: Vec<(PromptKey, EngineEvent)>,
+    answered_downloads: Vec<u64>,
 }
 
+pub const ANSWERED_DOWNLOADS_KEPT: usize = 64;
+
 impl PromptBook {
+    pub fn note_downloads_answered(&mut self, request: u64) {
+        if self.answered_downloads.len() >= ANSWERED_DOWNLOADS_KEPT {
+            self.answered_downloads.remove(0);
+        }
+        self.answered_downloads.push(request);
+    }
+
+    pub fn downloads_answered(&self, request: u64) -> bool {
+        self.answered_downloads.contains(&request)
+    }
+
     pub fn site_prompts(&self, tab: &TabId) -> Vec<SitePrompt> {
         self.by_tab
             .get(tab)
@@ -289,6 +303,17 @@ impl PromptBook {
         self.others.push((key, event));
     }
 
+    pub fn holds(&self, key: &PromptKey) -> bool {
+        self.others.iter().any(|(known, _)| known == key)
+    }
+
+    pub fn shown_password(&self, tab: &TabId) -> Option<PasswordPrompt> {
+        self.entries(tab).iter().find_map(|entry| match entry {
+            PromptEntry::Password { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+    }
+
     pub fn release(&mut self, key: &PromptKey) -> Option<EngineEvent> {
         let at = self.others.iter().position(|(known, _)| known == key)?;
         Some(self.others.remove(at).1)
@@ -310,7 +335,8 @@ impl PromptBook {
             self.remove_where(tab, |entry| entry.request_id().is_some());
         }
         self.requests.clear();
-        self.others.clear();
+        self.others
+            .retain(|(key, _)| matches!(key, PromptKey::CloseWithDownloads(_)));
         tabs
     }
 }

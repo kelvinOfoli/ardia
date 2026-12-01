@@ -5,6 +5,23 @@
             android:name="com.ardia.browser.PageTestActivity"
             android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false" />
+        <service
+            android:name="com.ardia.browser.TestPasskeyProvider"
+            android:enabled="true"
+            android:exported="true"
+            android:label="Ardia test passkeys"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.credentials.provider"
+                android:resource="@xml/test_passkey_provider" />
+        </service>
+        <activity
+            android:name="com.ardia.browser.TestPasskeyActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <provider
             android:name="com.ardia.sync.TestDocumentsProvider"
             android:authorities="com.ardia.sync.test.documents"

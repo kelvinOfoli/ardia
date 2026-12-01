@@ -233,7 +233,7 @@ export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, g
       <Animated.View testID="deckCardBarBand" pointerEvents="none" style={[deckCardStyles.band, { height: bar.height, backgroundColor: tone.bottom ?? theme.canvas }, bandStyle]}>
         {design === "original" ? <View testID="deckCardBarShade" style={[StyleSheet.absoluteFill, { backgroundColor: isDarkColor(tone.bottom ?? theme.canvas) ? tabsInk.barShadeOnDark : tabsInk.barShadeOnLight }]} /> : null}
       </Animated.View>
-      {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+      {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={g.cardCorner} /> : null}
     </>
   );
   return (

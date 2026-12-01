@@ -114,6 +114,8 @@ pub struct VisualEffectLayers {
     pub gradients: BackdropGradients,
     /// A grain drawn over the gradients.
     pub grain: Option<GrainLayer>,
+    /// Whether the gradient colors are Display P3 values rather than sRGB.
+    pub display_p3: bool,
 }
 
 impl VisualEffectLayers {

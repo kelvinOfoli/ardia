@@ -514,13 +514,37 @@ mod mac {
             #[unsafe(method(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:))]
             fn context_menu(
                 &self,
-                _web: &WKWebView,
+                web: &WKWebView,
                 menu: &objc2_app_kit::NSMenu,
                 element: &AnyObject,
                 _info: *mut AnyObject,
                 handler: &block2::DynBlock<dyn Fn(*mut AnyObject)>,
             ) {
-                crate::webkit::link_menu::mac::finish(menu, element, handler);
+                let page = Weak::new(self);
+                let emit: crate::webkit::context_menu::mac::Emit =
+                    std::rc::Rc::new(move |command| {
+                        if let Some(page) = page.load() {
+                            page.emit(WebKitEvent::Menu(command));
+                        }
+                    });
+                let tab = self.ivars().tab.borrow().clone();
+                let tab_can_go_back = tab
+                    .zip(crate::webkit::notifications::coordinator())
+                    .and_then(|(tab, c)| {
+                        c.store()
+                            .snapshot()
+                            .tab(tab.as_str())
+                            .map(|t| t.live.can_go_back)
+                    })
+                    .unwrap_or(false);
+                crate::webkit::context_menu::mac::present(
+                    web,
+                    menu,
+                    element,
+                    handler,
+                    emit,
+                    tab_can_go_back,
+                );
             }
 
             #[unsafe(method(_webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:completionHandler:))]

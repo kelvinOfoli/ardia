@@ -1142,3 +1142,69 @@ fn both_split_shortcuts_say_when_the_split_is_full(cx: &mut TestAppContext) {
             .all(|toast| toast.message.starts_with("Cannot Add New Pane"))
     );
 }
+
+#[gpui::test]
+fn close_tab_from_the_menu_closes_the_peek_and_keeps_the_tab_under_it(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-the-peek.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let before = browser.tab_count();
+    browser.act(
+        cx,
+        Action::SetPopover {
+            window: browser.window.clone(),
+            popover: Some(ardia_state::windows::Popover::Custom(
+                "command:closeTab".into(),
+            )),
+        },
+    );
+    browser.settle_peek(cx);
+    let state = browser.state();
+    assert!(state.shown_peek(browser.window.as_str()).is_none());
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "Close Peek leaves the tab under the Peek open"
+    );
+    assert_eq!(
+        state
+            .active_tab(browser.window.as_str())
+            .map(|t| t.id.clone()),
+        Some(under)
+    );
+    assert_eq!(browser.tab_count(), before, "the sidebar keeps every tab");
+}
+
+#[gpui::test]
+fn cmd_w_with_a_peek_open_closes_only_the_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-cmd-w.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked-cmd-w.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let before = browser.tab_count();
+    browser.keys(cx, "cmd-w");
+    browser.settle_peek(cx);
+    let state = browser.state();
+    assert!(state.shown_peek(browser.window.as_str()).is_none());
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "⌘W closes the Peek, not the tab under it"
+    );
+    assert_eq!(browser.tab_count(), before);
+}

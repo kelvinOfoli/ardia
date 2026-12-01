@@ -566,5 +566,138 @@ class HostLoad(unittest.TestCase):
         self.assertEqual(ran, [])
 
 
+def miui_down(at, device):
+    return (f"         {at:.3f}  2133  2565 D MIUIInput: [MotionEvent] publisher action=0x0, deviceId={device}, 2311221033, "
+            "channel 'e6d7c56 com.ardia.browser.android.dev/com.ardia.browser.android.MainActivity (server)'")
+
+
+class ForeignTouches(unittest.TestCase):
+    def schedule(self, count):
+        return [{"scheduled_ms": index * 1700, "kind": "tap", "at": [573, 1234]} for index in range(count)]
+
+    def test_a_window_another_process_also_touched_is_invalid(self):
+        log = "\n".join([miui_down(1796077354.0 + index * 1.6, 4801) for index in range(7)] + [miui_down(1796077354.3 + index * 1.7, 4800) for index in range(4)])
+        part = {"part": "main", "touch_paths": self.schedule(8)}
+        hillclimb.check_touches(part, log)
+        self.assertIn("2 input devices", part["invalid"])
+
+    def test_a_window_whose_touches_dont_match_its_schedule_is_invalid(self):
+        part = {"part": "open-close", "touch_paths": self.schedule(8)}
+        hillclimb.check_touches(part, "")
+        self.assertIn("0 touch downs for the 8", part["invalid"])
+
+    def test_a_clean_window_passes_and_says_so(self):
+        part = {"part": "main", "touch_paths": self.schedule(8)}
+        hillclimb.check_touches(part, "\n".join(miui_down(1796077354.3 + index * 1.7, 4800) for index in range(8)))
+        self.assertNotIn("invalid", part)
+        self.assertEqual(part["touch_check"], "8 touch downs from one input device, matching the window's 8 scheduled touches")
+
+    def test_an_agentos_window_with_one_device_passes(self):
+        part = {"part": "typing"}
+        hillclimb.check_touches(part, "\n".join(miui_down(1796077354.3 + index, 5000) for index in range(4)))
+        self.assertNotIn("invalid", part)
+
+
+class SharedPhone(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+        self.saved = os.environ.get("PERF_ADB")
+        self.out_root = hillclimb.OUT_ROOT
+        hillclimb.OUT_ROOT = self.folder
+
+    def tearDown(self):
+        hillclimb.OUT_ROOT = self.out_root
+        if self.saved is None:
+            os.environ.pop("PERF_ADB", None)
+        else:
+            os.environ["PERF_ADB"] = self.saved
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def wrapper(self, body):
+        script = self.folder / "f4-adb"
+        script.write_text(f"#!/bin/bash\n{body}\n")
+        script.chmod(0o755)
+        os.environ["PERF_ADB"] = str(script)
+
+    def test_adb_goes_through_the_turn_wrapper(self):
+        self.wrapper('echo "args:$*"')
+        phone = hillclimb.Android("label", "c39d2814")
+        self.assertEqual(phone.adb("shell", "echo", "hi").stdout.strip(), "args:shell echo hi")
+
+    def test_a_wrapper_that_says_its_not_our_turn_stops_the_run(self):
+        self.wrapper('echo "f4-adb: not your turn (deck holds the F4)" >&2; exit 3')
+        phone = hillclimb.Android("label", "c39d2814")
+        with self.assertRaisesRegex(SystemExit, "not your turn"):
+            phone.adb("get-state")
+
+
+STUB_PHONE = r"""#!/bin/bash
+refuse() { echo "f4-adb: not your turn (deck holds the F4)" >&2; exit 3; }
+case "$*" in
+  get-state) echo device ;;
+  *"pkill -INT screenrecord"*) [ -f "$STUB_LOG.rec" ] && kill "$(cat "$STUB_LOG.rec")" 2>/dev/null; rm -f "$STUB_LOG.rec" ;;
+  *"screenrecord"*) [ "$STUB_REFUSE" = screenrecord ] && refuse; echo $$ > "$STUB_LOG.rec"; trap 'exit 0' INT TERM; while :; do sleep 0.2; done ;;
+  *"framestats"*) [ "$STUB_REFUSE" = framestats ] && refuse; echo "---PROFILEDATA---"; echo "---PROFILEDATA---" ;;
+  *"dumpsys window"*) echo "mRotation=ROTATION_0" ;;
+  *"pidof"*) echo 4242 ;;
+  *"/proc/"*"/stat"*) echo "4242 (ardia) S 1 2 3 4 5 6 7 8 9 10 11 12 100 50 0" ;;
+  *"logcat -d"*) cat "$STUB_LOG" 2>/dev/null ;;
+  pull*) : > "${@: -1}" ;;
+  *) : ;;
+esac
+"""
+
+
+class WindowRefusals(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+        self.saved = {key: os.environ.get(key) for key in ("PERF_ADB", "STUB_REFUSE", "STUB_LOG")}
+        self.out_root = hillclimb.OUT_ROOT
+        hillclimb.OUT_ROOT = self.folder
+        stub = self.folder / "f4-adb"
+        stub.write_text(STUB_PHONE)
+        stub.chmod(0o755)
+        os.environ["PERF_ADB"] = str(stub)
+        os.environ["STUB_LOG"] = str(self.folder / "logcat.txt")
+        os.environ.pop("STUB_REFUSE", None)
+        self.phone = hillclimb.Android("label", "c39d2814")
+        self.ran = []
+
+    def tearDown(self):
+        hillclimb.OUT_ROOT = self.out_root
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def action(self, folder):
+        self.ran.append(True)
+        hillclimb.hold(1.0)
+
+    def test_a_refused_screenrecord_stops_the_window_before_its_action(self):
+        os.environ["STUB_REFUSE"] = "screenrecord"
+        with self.assertRaisesRegex(SystemExit, "not your turn"):
+            self.phone.window("idle-baseline", "main", self.action, settle=0.1)
+        self.assertEqual(self.ran, [])
+
+    def test_a_refusal_in_the_frame_poller_stops_the_window(self):
+        os.environ["STUB_REFUSE"] = "framestats"
+        with self.assertRaisesRegex(SystemExit, "during the window"):
+            self.phone.window("idle-baseline", "main", self.action, settle=0.1)
+
+    def test_a_window_that_expects_no_touches_fails_on_a_foreign_one(self):
+        (self.folder / "logcat.txt").write_text(miui_down(1796077354.0, 4801) + "\n")
+        part = self.phone.window("idle-baseline", "main", self.action, settle=0.1)
+        self.assertEqual(part["touch_paths"], [])
+        hillclimb.check_touches(part, self.phone.window_log("idle-baseline", part))
+        self.assertIn("1 touch downs for the 0", part["invalid"])
+
+    def test_an_agentos_window_has_no_schedule_to_count_against(self):
+        part = self.phone.window("pinch-zoom", "main", self.action, settle=0.1, scheduled=False)
+        self.assertNotIn("touch_paths", part)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

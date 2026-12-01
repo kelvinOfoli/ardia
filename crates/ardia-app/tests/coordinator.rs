@@ -740,6 +740,167 @@ fn dropped_events_resync_prompts_and_page_state() {
 }
 
 #[test]
+fn a_resync_clears_an_autofill_prompt_whose_close_was_lost() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://shop.example");
+    let engine_tab = h.live(&tab);
+    h.engine
+        .simulate_autofill_prompt(
+            engine_tab,
+            ardia_engine::AutofillPrompt {
+                id: 3,
+                kind: "saveCard".into(),
+                title: "Save card?".into(),
+                ..ardia_engine::AutofillPrompt::default()
+            },
+        )
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.state().tab(tab.as_str()).unwrap().live.prompts.len(),
+        1,
+        "the autofill prompt shows"
+    );
+    h.engine.close_prompts_without_telling(engine_tab).unwrap();
+    h.engine.emit(EngineEvent::EventsDropped {
+        count: 40,
+        resync: true,
+    });
+    h.pump();
+    assert!(
+        h.state().tab(tab.as_str()).unwrap().live.prompts.is_empty(),
+        "the resync asks the engine and clears a prompt it no longer has open"
+    );
+}
+
+#[test]
+fn a_prompt_answer_the_engine_refuses_leaves_the_prompt_to_answer_again() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://shop.example");
+    let engine_tab = h.live(&tab);
+    h.engine
+        .simulate_autofill_prompt(
+            engine_tab,
+            ardia_engine::AutofillPrompt {
+                id: 3,
+                kind: "saveCard".into(),
+                title: "Save card?".into(),
+                ..ardia_engine::AutofillPrompt::default()
+            },
+        )
+        .unwrap();
+    h.engine
+        .simulate_password_prompt(
+            engine_tab,
+            ardia_engine::PasswordPrompt {
+                state: "save".into(),
+                origin: "https://shop.example".into(),
+                ..ardia_engine::PasswordPrompt::default()
+            },
+        )
+        .unwrap();
+    h.pump();
+    let shown = || h.state().tab(tab.as_str()).unwrap().live.prompts.len();
+    assert_eq!(shown(), 2, "both prompts show");
+    h.engine.refuse_prompt_answers(true);
+    h.app
+        .resolve_autofill_prompt(tab.clone(), 3, "decline".into());
+    h.app
+        .resolve_password_prompt(tab.clone(), "save".into(), None, None);
+    h.pump();
+    assert_eq!(
+        shown(),
+        2,
+        "answers the engine refused leave both prompts up"
+    );
+    h.engine.refuse_prompt_answers(false);
+    h.app
+        .resolve_autofill_prompt(tab.clone(), 3, "decline".into());
+    h.app
+        .resolve_password_prompt(tab.clone(), "save".into(), None, None);
+    h.pump();
+    assert_eq!(shown(), 0, "answers the engine took close both prompts");
+}
+
+#[test]
+fn a_click_on_a_password_prompt_the_page_has_replaced_answers_nothing() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://shop.example");
+    let engine_tab = h.live(&tab);
+    let prompt = |generation: u64| {
+        let mut extra = serde_json::Map::new();
+        extra.insert(
+            ardia_engine::PASSWORD_PROMPT_GENERATION.into(),
+            serde_json::json!(generation),
+        );
+        ardia_engine::PasswordPrompt {
+            state: "save".into(),
+            origin: "https://shop.example".into(),
+            extra,
+            ..ardia_engine::PasswordPrompt::default()
+        }
+    };
+    h.engine
+        .simulate_password_prompt(engine_tab, prompt(1))
+        .unwrap();
+    h.pump();
+    h.engine
+        .simulate_password_prompt(engine_tab, prompt(2))
+        .unwrap();
+    h.pump();
+    let shown = || h.state().tab(tab.as_str()).unwrap().live.prompts.len();
+    h.app
+        .resolve_shown_password_prompt(tab.clone(), 1, "save".into(), None, None);
+    h.pump();
+    assert_eq!(
+        shown(),
+        1,
+        "a click on the prompt the page replaced never answers its replacement"
+    );
+    assert!(h.engine.password_prompt(engine_tab).unwrap().is_some());
+    h.app
+        .resolve_shown_password_prompt(tab.clone(), 2, "save".into(), None, None);
+    h.pump();
+    assert_eq!(shown(), 0, "a click on the prompt on screen answers it");
+}
+
+#[test]
+fn a_downloads_question_the_ledger_could_not_hold_is_still_asked() {
+    let engine = Arc::new(MockBrowserEngine::started());
+    let shared: Arc<dyn BrowserEngine> = engine.clone();
+    let app = AppCoordinator::new(
+        fresh_store(),
+        shared,
+        CoordinatorConfig {
+            hosts_native_windows: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    app.start();
+    app.pump();
+    let engine_window = app.engine_window(&app.focused_window().unwrap()).unwrap();
+    engine.emit(EngineEvent::ConfirmCloseWithDownloads {
+        window: engine_window,
+        count: 1,
+        request: 12,
+    });
+    engine
+        .events()
+        .settle_prompt(&ardia_engine::PromptKey::CloseWithDownloads(12));
+    app.pump();
+    assert!(
+        app.take_effects().iter().any(|effect| matches!(
+            effect,
+            ShellEffect::ConfirmCloseWithDownloads { request: 12, .. }
+        )),
+        "a question the engine still waits on is asked even when its ledger is full"
+    );
+}
+
+#[test]
 fn favicons_become_icon_themes() {
     let h = Harness::new();
     let window = h.window();
@@ -1384,6 +1545,131 @@ fn quitting_still_asks_before_cancelling_downloads() {
     app.answer_close_with_downloads(41, false);
     assert_eq!(answered(&engine), Some(false));
     assert!(app.held_prompts().is_empty());
+}
+
+#[test]
+fn a_downloads_question_asks_once_and_again_after_the_engine_refuses_its_answer() {
+    let engine = Arc::new(MockBrowserEngine::started());
+    let shared: Arc<dyn BrowserEngine> = engine.clone();
+    let app = AppCoordinator::new(
+        fresh_store(),
+        shared,
+        CoordinatorConfig {
+            hosts_native_windows: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    app.start();
+    app.pump();
+    let engine_window = app.engine_window(&app.focused_window().unwrap()).unwrap();
+    let asked = |app: &AppCoordinator| {
+        app.take_effects()
+            .iter()
+            .filter(|effect| {
+                matches!(
+                    effect,
+                    ShellEffect::ConfirmCloseWithDownloads { request: 9, .. }
+                )
+            })
+            .count()
+    };
+    let confirm = |count: i32| {
+        engine.emit(EngineEvent::ConfirmCloseWithDownloads {
+            window: engine_window,
+            count,
+            request: 9,
+        });
+        app.pump();
+    };
+    confirm(1);
+    assert_eq!(asked(&app), 1);
+    confirm(2);
+    assert_eq!(
+        asked(&app),
+        0,
+        "an update for a question on screen never opens a second dialog over it"
+    );
+    engine.emit(EngineEvent::EventsDropped {
+        count: 1,
+        resync: true,
+    });
+    app.pump();
+    assert_eq!(
+        asked(&app),
+        0,
+        "a resync's replay of a question on screen never opens a second dialog over it"
+    );
+    engine.refuse_download_answers(true);
+    app.answer_close_with_downloads(9, true);
+    app.pump();
+    assert_eq!(
+        asked(&app),
+        1,
+        "a refused answer to a question the engine still waits on asks again"
+    );
+    assert_eq!(app.held_prompts().len(), 1);
+    engine.refuse_download_answers(false);
+    app.answer_close_with_downloads(9, true);
+    app.pump();
+    assert_eq!(asked(&app), 0);
+    assert!(app.held_prompts().is_empty());
+}
+
+#[test]
+fn a_settled_downloads_question_never_opens_again_and_an_unchosen_answer_never_asks_again() {
+    let engine = Arc::new(MockBrowserEngine::started());
+    let shared: Arc<dyn BrowserEngine> = engine.clone();
+    let app = AppCoordinator::new(
+        fresh_store(),
+        shared,
+        CoordinatorConfig {
+            hosts_native_windows: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    app.start();
+    app.pump();
+    let engine_window = app.engine_window(&app.focused_window().unwrap()).unwrap();
+    let asked = |app: &AppCoordinator, request: u64| {
+        app.take_effects()
+            .iter()
+            .filter(|effect| {
+                matches!(
+                    effect,
+                    ShellEffect::ConfirmCloseWithDownloads { request: shown, .. } if *shown == request
+                )
+            })
+            .count()
+    };
+    let confirm = |request: u64, count: i32| {
+        engine.emit(EngineEvent::ConfirmCloseWithDownloads {
+            window: engine_window,
+            count,
+            request,
+        });
+    };
+    confirm(9, 1);
+    app.pump();
+    assert_eq!(asked(&app, 9), 1);
+    confirm(9, 2);
+    app.answer_close_with_downloads(9, true);
+    app.pump();
+    assert_eq!(
+        asked(&app, 9),
+        0,
+        "an update queued behind an accepted answer never reopens the settled question"
+    );
+    confirm(10, 1);
+    app.pump();
+    assert_eq!(asked(&app, 10), 1);
+    engine.refuse_download_answers(true);
+    app.answer_downloads_question(10, false, false);
+    app.pump();
+    assert_eq!(
+        asked(&app, 10),
+        0,
+        "an answer nobody chose, refused by the engine, never loops back into the shell"
+    );
 }
 
 #[test]

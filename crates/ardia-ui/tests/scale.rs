@@ -26,6 +26,10 @@ mod mac {
     const TAB_SWITCH_SETTLES_WITHIN: usize = 40;
     const SIDEBAR_TOGGLE_SETTLES_WITHIN: usize = 90;
     const FRAME: Duration = Duration::from_micros(8_333);
+    const QUIET_TAIL_FRAMES: usize = 60;
+    const SWIPE_STEPS: u32 = 30;
+    const SWIPE_STEP: f32 = 12.0;
+    const SWIPE_AT_X: f32 = 120.0;
 
     #[derive(Clone, Copy)]
     pub struct Shape {
@@ -211,6 +215,7 @@ mod mac {
         pub times: Vec<Duration>,
         pub max_layout_nodes: usize,
         pub last_demand: PendingFrameDemand,
+        pub went_quiet: bool,
         pub sites: std::collections::BTreeMap<String, usize>,
         pub same_turn_presents: usize,
         pub group_index_builds: u64,
@@ -232,6 +237,7 @@ mod mac {
             self.times.extend(later.times);
             self.max_layout_nodes = self.max_layout_nodes.max(later.max_layout_nodes);
             self.last_demand = later.last_demand;
+            self.went_quiet = later.went_quiet;
             for (site, n) in later.sites {
                 *self.sites.entry(site).or_default() += n;
             }
@@ -337,15 +343,26 @@ mod mac {
         }
 
         pub fn frames(&mut self, limit: usize, pace: bool) -> Frames {
+            self.frames_watching(limit, QUIET_TAIL_FRAMES, pace)
+        }
+
+        fn frames_watching(&mut self, limit: usize, quiet_tail: usize, pace: bool) -> Frames {
             let mut frames = Frames::default();
             gpui::take_frame_request_sites();
             gpui::take_animation_frame_requests();
+            let mut quiet = 0;
             for _ in 0..limit {
                 let demand = self.demand();
                 frames.last_demand = demand;
                 if !demand.wants_frame() {
-                    break;
+                    if quiet >= quiet_tail {
+                        break;
+                    }
+                    quiet += 1;
+                    self.tick();
+                    continue;
                 }
+                quiet = 0;
                 self.tick();
                 let started = Instant::now();
                 self.cx.simulate_display_frame(self.handle);
@@ -360,6 +377,8 @@ mod mac {
                     std::thread::sleep(FRAME.saturating_sub(took) + self.slow);
                 }
             }
+            frames.last_demand = self.demand();
+            frames.went_quiet = quiet >= quiet_tail && !frames.last_demand.wants_frame();
             frames
         }
 
@@ -368,7 +387,65 @@ mod mac {
         }
 
         pub fn idle(&mut self) -> Frames {
-            self.frames(IDLE_FRAMES, true)
+            self.frames_watching(IDLE_FRAMES, IDLE_FRAMES, true)
+        }
+
+        fn scroll(&mut self, phase: gpui::ScrollPhase, dx: f32, step: u32) {
+            self.cx
+                .update_window(self.handle, |_, window, cx| {
+                    let height = f32::from(window.viewport_size().height);
+                    let at = gpui::point(gpui::px(SWIPE_AT_X), gpui::px(height * 0.5));
+                    if phase == gpui::ScrollPhase::Began {
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position: at,
+                                pressed_button: None,
+                                modifiers: gpui::Modifiers::none(),
+                            }),
+                            cx,
+                        );
+                    }
+                    window.dispatch_event(
+                        gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                            position: at,
+                            delta: gpui::ScrollDelta::Pixels(gpui::point(
+                                gpui::px(dx),
+                                gpui::px(0.0),
+                            )),
+                            gesture_phase: phase,
+                            timestamp: Some(FRAME * step),
+                            ..gpui::ScrollEvent::default()
+                        }),
+                        cx,
+                    );
+                })
+                .expect("the window is open");
+            self.cx.run_until_parked();
+        }
+
+        pub fn swipe_profile(&mut self, toward_next: bool) -> Frames {
+            let group_builds = ardia_state::groups::innermost_index_builds();
+            let table_builds = ardia_ui::sidebar::drag::drop_table_builds();
+            let dx = if toward_next { -SWIPE_STEP } else { SWIPE_STEP };
+            let mut frames = Frames::default();
+            self.scroll(gpui::ScrollPhase::Began, 0.0, 0);
+            for step in 1..=SWIPE_STEPS {
+                self.scroll(gpui::ScrollPhase::Changed, dx, step);
+                frames.absorb(self.frames_watching(1, 0, true));
+            }
+            self.scroll(gpui::ScrollPhase::Ended, 0.0, SWIPE_STEPS + 1);
+            frames.absorb(self.frames(SWIPE_FRAMES, true));
+            frames.group_index_builds =
+                ardia_state::groups::innermost_index_builds() - group_builds;
+            frames.drop_table_builds = ardia_ui::sidebar::drag::drop_table_builds() - table_builds;
+            frames
+        }
+
+        pub fn window_profile(&self) -> Option<ProfileId> {
+            let state = self.host.store().snapshot();
+            state
+                .window(self.window.as_str())
+                .map(|window| window.profile_id.clone())
         }
 
         pub fn steady(&mut self) -> Frames {
@@ -509,6 +586,49 @@ mod mac {
         });
     }
 
+    fn swipe_through(
+        run: &mut Run,
+        out: &mut Vec<Interaction>,
+        profiles: usize,
+        auto_hide: bool,
+        suffix: &str,
+    ) {
+        let swipes = profiles.saturating_sub(1);
+        if let Some(first) = run.profiles().first().cloned()
+            && run.window_profile().as_ref() != Some(&first)
+        {
+            let window = run.window.clone();
+            run.act(Action::SwitchProfile {
+                window,
+                profile: first,
+            });
+            run.settle();
+        }
+        for (n, toward_next) in (0..swipes)
+            .map(|_| true)
+            .chain((0..swipes).map(|_| false))
+            .enumerate()
+        {
+            if auto_hide {
+                run.point_at(1.0, 0.5, Duration::from_secs(2));
+                run.settle();
+            }
+            let before = run.window_profile();
+            let frames = run.swipe_profile(toward_next);
+            run.settle();
+            assert_ne!(
+                run.window_profile(),
+                before,
+                "profile swipe {n}{suffix} didn't change the window's profile; the swipe missed the sidebar"
+            );
+            out.push(Interaction {
+                name: format!("profile swipe {n}{suffix}"),
+                budget: SWIPE_STEPS as usize + SWIPE_SETTLES_WITHIN,
+                frames,
+            });
+        }
+    }
+
     pub fn measure(label: &str, dir: &Path) -> Report {
         let mut run = Run::open(dir);
         let settle = run.settle();
@@ -525,20 +645,13 @@ mod mac {
                 Action::ActivateTab { tab },
             );
         }
+        let auto_hide = run
+            .host
+            .store()
+            .snapshot()
+            .auto_hides_tabs(run.window.as_str());
         let profiles = run.profiles();
-        for (n, profile) in profiles.iter().skip(1).chain(profiles.first()).enumerate() {
-            let window = run.window.clone();
-            interact(
-                &mut run,
-                &mut interactions,
-                format!("profile swipe {n}"),
-                SWIPE_SETTLES_WITHIN,
-                Action::SwitchProfile {
-                    window,
-                    profile: profile.clone(),
-                },
-            );
-        }
+        swipe_through(&mut run, &mut interactions, profiles.len(), auto_hide, "");
         let edited = ardia_state::GroupId::new("g-0-0");
         if run
             .host
@@ -583,7 +696,6 @@ mod mac {
                 );
             }
         }
-        let auto_hide = run.host.store().snapshot().settings.auto_hide_tabs;
         for n in 0..2 {
             if auto_hide {
                 for (name, x) in [("sidebar reveal", 1.0), ("sidebar hide", 900.0)] {
@@ -607,19 +719,13 @@ mod mac {
             }
         }
         run.slow = SLOWED_FRAME;
-        for (n, profile) in profiles.iter().skip(1).chain(profiles.first()).enumerate() {
-            let window = run.window.clone();
-            interact(
-                &mut run,
-                &mut interactions,
-                format!("profile swipe {n}{SLOWED}"),
-                SWIPE_SETTLES_WITHIN,
-                Action::SwitchProfile {
-                    window,
-                    profile: profile.clone(),
-                },
-            );
-        }
+        swipe_through(
+            &mut run,
+            &mut interactions,
+            profiles.len(),
+            auto_hide,
+            SLOWED,
+        );
         for n in 0..2 {
             if auto_hide {
                 for (name, x) in [("sidebar reveal", 1.0), ("sidebar hide", 900.0)] {
@@ -721,10 +827,24 @@ mod mac {
                     report.idle.top_sites()
                 ));
             }
-            if report.settle.drawn >= SETTLE_FRAMES {
+            if report.settle.drawn >= SETTLE_FRAMES || !report.settle.went_quiet {
                 problems.push(format!("{}: the window never settled", report.label));
             }
+            if !report.idle.went_quiet {
+                problems.push(format!(
+                    "{}: an idle window still wanted a frame at the end of its watch: {:?}",
+                    report.label, report.idle.last_demand
+                ));
+            }
             for interaction in &report.interactions {
+                if !interaction.frames.went_quiet {
+                    problems.push(format!(
+                        "{}: {} never went quiet for {QUIET_TAIL_FRAMES} frames; something keeps asking for redraws ({})",
+                        report.label,
+                        interaction.name,
+                        interaction.frames.top_sites()
+                    ));
+                }
                 if interaction.name == "tab switch" && interaction.frames.same_turn_presents == 0 {
                     problems.push(format!(
                         "{}: a tab switch didn't present its page in the same run-loop turn (no Window::draw_this_turn request, or the frame it asked for drew nothing); it waited for the next display frame",

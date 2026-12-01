@@ -291,6 +291,9 @@ void PageReader::GotSnapshot(std::string session, CdpResult result) {
     std::vector<int>& owners = owners_by_session_[session];
     for (size_t i = 0; i < ids->size(); ++i) {
       const int id = (*ids)[i].is_int() ? (*ids)[i].GetInt() : 0;
+      if (id > 0) {
+        read.known.insert(id);
+      }
       const std::string* name =
           names && i < names->size() ? StringAt(*strings, &(*names)[i]) : nullptr;
       if (name && (*name == "IFRAME" || *name == "FRAME") &&

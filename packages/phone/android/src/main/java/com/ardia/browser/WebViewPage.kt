@@ -631,6 +631,7 @@ internal class WebViewPage(
         installedBundle = null
         web.stopLoading()
         (web.parent as? ViewGroup)?.removeView(web)
+        engine.beforeDestroyWebView(web)
         web.destroy()
         webView = null
         mutableView.value = null

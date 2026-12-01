@@ -22,6 +22,7 @@ pub const SETTLE_LIMIT_MS: u64 = 600;
 pub const PANE_INSET: f32 = 4.0;
 pub const PANE_GAP: f32 = 4.0;
 pub const SCROLL_EDGE: f32 = 28.0;
+pub const PINNED_END_HOLD: f32 = 4.0;
 
 pub fn edge_scroll_speed(y: f32, top: f32, height: f32, edge: f32) -> f32 {
     if y < top + edge {
@@ -215,7 +216,7 @@ pub fn aim_rows(
     y: f32,
     m: Metrics,
 ) -> DropSpot {
-    aim_among(frames, frames.iter().collect(), source, gap, y, m).unwrap_or(DropSpot::RowsEnd)
+    aim_among(frames, frames.iter().collect(), source, gap, y, m, None).unwrap_or(DropSpot::RowsEnd)
 }
 
 pub fn aim_section(
@@ -225,12 +226,13 @@ pub fn aim_section(
     y: f32,
     m: Metrics,
     pinned: bool,
+    section_end: Option<f32>,
 ) -> DropSpot {
     let section = frames
         .iter()
         .filter(|f| f.pinned_section == pinned)
         .collect();
-    aim_among(frames, section, source, gap, y, m).unwrap_or(if pinned {
+    aim_among(frames, section, source, gap, y, m, section_end).unwrap_or(if pinned {
         DropSpot::PinnedEnd
     } else {
         DropSpot::RowsEnd
@@ -244,13 +246,26 @@ fn aim_among(
     gap: Option<&DropSpot>,
     y: f32,
     m: Metrics,
+    section_end: Option<f32>,
 ) -> Option<DropSpot> {
     let top = |f: &RowFrame| shown_top(f, frames, source, gap, m);
     let Some(at) = among.iter().position(|f| top(f) + m.height / 2.0 > y) else {
         let last = among.last()?;
         let in_group = last.lane.group.is_some();
-        return (in_group && y < top(last) + m.height + m.pitch / 2.0)
-            .then(|| DropSpot::AfterRow(last.tab.clone()));
+        let bottom = top(last) + m.height;
+        let tail = bottom + m.pitch / 2.0;
+        let reach = match section_end.map(|end| (bottom + end) / 2.0) {
+            Some(seam) if seam < tail => {
+                let held = matches!(gap, Some(DropSpot::AfterRow(t)) if *t == last.tab);
+                if held {
+                    (seam + PINNED_END_HOLD).min(tail)
+                } else {
+                    seam
+                }
+            }
+            _ => tail,
+        };
+        return (in_group && y < reach).then(|| DropSpot::AfterRow(last.tab.clone()));
     };
     let below = among[at];
     if at > 0 {
@@ -876,25 +891,116 @@ mod tests {
     fn the_pinned_rows_and_the_list_are_aimed_apart_without_splitting_the_space_between() {
         let frames = vec![frame("p", 0.0, true), frame("l", 60.0, false)];
         assert_eq!(
-            aim_section(&frames, None, None, 40.0, m(), true),
+            aim_section(&frames, None, None, 40.0, m(), true, None),
             DropSpot::PinnedEnd
         );
         assert_eq!(
-            aim_section(&frames, None, None, 5.0, m(), true),
+            aim_section(&frames, None, None, 5.0, m(), true, None),
             DropSpot::BeforeRow(TabId::from("p"))
         );
         assert_eq!(
-            aim_section(&frames, None, None, 40.0, m(), false),
+            aim_section(&frames, None, None, 40.0, m(), false, None),
             DropSpot::BeforeRow(TabId::from("l"))
         );
         assert_eq!(
-            aim_section(&frames, None, None, 90.0, m(), false),
+            aim_section(&frames, None, None, 90.0, m(), false, None),
             DropSpot::RowsEnd
         );
         assert_eq!(
-            aim_section(&[frame("l", 60.0, false)], None, None, 10.0, m(), true),
+            aim_section(
+                &[frame("l", 60.0, false)],
+                None,
+                None,
+                10.0,
+                m(),
+                true,
+                None
+            ),
             DropSpot::PinnedEnd
         );
+    }
+
+    #[test]
+    fn below_a_pinned_group_that_ends_the_pinned_rows_the_pinned_end_comes_before_the_list() {
+        let frames = vec![
+            grouped("a", 0.0),
+            grouped("b", 37.0),
+            frame("l", 101.0, false),
+        ];
+        let end = Some(95.0);
+        let aim = |y: f32| aim_section(&frames, None, None, y, m(), true, end);
+        assert_eq!(aim(77.0), DropSpot::AfterRow(TabId::from("b")));
+        assert_eq!(aim(84.0), DropSpot::PinnedEnd);
+        assert_eq!(aim(94.0), DropSpot::PinnedEnd);
+        assert_eq!(
+            aim_section(&frames, None, None, 84.0, m(), true, None),
+            DropSpot::AfterRow(TabId::from("b"))
+        );
+    }
+
+    fn grouped(id: &str, top: f32) -> RowFrame {
+        RowFrame {
+            lane: Lane {
+                pinned: false,
+                group: Some(GroupId::new("g")),
+            },
+            ..frame(id, top, true)
+        }
+    }
+
+    #[test]
+    fn the_tail_of_a_pinned_group_holds_a_few_points_past_its_new_boundary() {
+        let frames = vec![
+            grouped("a", 0.0),
+            grouped("b", 37.0),
+            frame("l", 101.0, false),
+        ];
+        let tail = DropSpot::AfterRow(TabId::from("b"));
+        let aim = |y: f32, gap: Option<&DropSpot>| {
+            aim_section(&frames, None, gap, y, m(), true, Some(95.0))
+        };
+        assert_eq!(aim(84.0, None), DropSpot::PinnedEnd);
+        assert_eq!(aim(84.0, Some(&DropSpot::PinnedEnd)), DropSpot::PinnedEnd);
+        assert_eq!(aim(84.0, Some(&tail)), tail);
+        assert_eq!(aim(86.5, Some(&tail)), tail);
+        assert_eq!(aim(87.5, Some(&tail)), DropSpot::PinnedEnd);
+    }
+
+    #[test]
+    fn a_source_from_above_the_pinned_group_is_aimed_as_before_once_a_gap_is_open() {
+        let source = frame("r", 0.0, true);
+        let frames = vec![
+            grouped("a", 37.0),
+            grouped("b", 74.0),
+            frame("l", 132.0, false),
+        ];
+        let gaps = [
+            DropSpot::BeforeRow(TabId::from("a")),
+            DropSpot::BeforeRow(TabId::from("b")),
+            DropSpot::AfterRow(TabId::from("b")),
+            DropSpot::PinnedEnd,
+        ];
+        let settled = |y: f32, from: &DropSpot, end: Option<f32>| {
+            let mut gap = from.clone();
+            for _ in 0..8 {
+                let next = aim_section(&frames, Some(&source), Some(&gap), y, m(), true, end);
+                if next == gap {
+                    return gap;
+                }
+                gap = next;
+            }
+            panic!("the aim at {y} never settles from {from:?}")
+        };
+        for gap in &gaps {
+            for step in 0..260 {
+                let y = step as f32 * 0.5;
+                assert_eq!(
+                    settled(y, gap, Some(126.0)),
+                    settled(y, gap, None),
+                    "at {y} from {gap:?}"
+                );
+            }
+        }
     }
 
     #[test]

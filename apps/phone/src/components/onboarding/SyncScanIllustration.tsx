@@ -5,7 +5,7 @@ import { tileGradient } from "../../lib/favicon";
 import { linearGradientCss } from "../../lib/gradient";
 import { withAlpha } from "../../lib/color";
 import { sketchQrPath } from "../../lib/sketchQr";
-import { LookBackdrop, PROFILE_COLORS, spring, Symbol, syncSketch, tabsMotion, useTheme, useReduceMotion } from "../ui";
+import { concentricRadius, LookBackdrop, PROFILE_COLORS, spring, Symbol, syncSketch, tabsMotion, useTheme, useReduceMotion } from "../ui";
 
 const smooth = spring(0.42, 0.9);
 const QR_PATH = sketchQrPath();
@@ -154,7 +154,7 @@ const styles = StyleSheet.create({
     left: syncSketch.phoneScreenInset,
     right: syncSketch.phoneScreenInset,
     bottom: syncSketch.phoneScreenInset,
-    borderRadius: syncSketch.phoneScreenRadius,
+    borderRadius: concentricRadius(syncSketch.phoneRadius, syncSketch.phoneScreenInset),
     borderCurve: "continuous",
     overflow: "hidden",
   },

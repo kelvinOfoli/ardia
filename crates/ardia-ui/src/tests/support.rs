@@ -204,3 +204,29 @@ impl Browser {
         cx.run_until_parked();
     }
 }
+
+pub fn tab_row_selector(tab: &TabId) -> &'static str {
+    Box::leak(format!("tab-row:{tab}").into_boxed_str())
+}
+
+pub fn tab_row(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> Bounds<Pixels> {
+    browser
+        .bounds(cx, tab_row_selector(tab))
+        .unwrap_or_else(|| panic!("row {tab:?} is on screen"))
+}
+
+pub fn creep(visual: &mut VisualTestContext, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>) {
+    let steps = (f32::from((to.y - from.y).abs()) / 2.0).ceil().max(1.0) as usize;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let at = gpui::point(from.x, from.y + (to.y - from.y) * t);
+        visual.simulate_mouse_move(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+}
+
+pub fn release(visual: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+    visual.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    visual.run_until_parked();
+}
