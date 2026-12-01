@@ -178,6 +178,19 @@ async fn bus_of(address: Option<&str>) -> zbus::Result<zbus::Connection> {
 }
 
 impl Shared {
+    fn owner(&self) -> Option<String> {
+        self.service.lock().owner.clone()
+    }
+
+    fn adopt(&self, next: Service) -> Service {
+        let mut known = self.service.lock();
+        if known.owner != next.owner {
+            self.tracked.lock().forget_all();
+            *known = next;
+        }
+        known.clone()
+    }
+
     fn answer(&self, response: NotificationResponse) {
         let responder = self.responder.clone().or_else(|| RESPONDER.lock().clone());
         if let Some(responder) = responder {
@@ -256,21 +269,29 @@ fn listen(shared: &Arc<Shared>) {
                     .build();
                 let mut stream =
                     zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-                let mut owner = service_owner(&connection).await;
+                let first = service_owner(&connection).await;
+                if heard.owner() != first {
+                    let markup = first.is_some() && markup_capable(&connection).await;
+                    heard.adopt(Service {
+                        owner: first,
+                        markup,
+                    });
+                }
                 let _ = ready.send(());
                 while let Some(message) = stream.next().await {
                     let Ok(message) = message else { continue };
                     let header = message.header();
                     let sender = header.sender().map(|name| name.as_str().to_owned());
-                    if sender.is_none() || sender != owner {
+                    if sender.is_none() || sender != heard.owner() {
                         let current = service_owner(&connection).await;
-                        if current != owner {
-                            if owner.is_some() {
-                                heard.tracked.lock().forget_all();
-                            }
-                            owner = current;
+                        if heard.owner() != current {
+                            let markup = current.is_some() && markup_capable(&connection).await;
+                            heard.adopt(Service {
+                                owner: current.clone(),
+                                markup,
+                            });
                         }
-                        if sender.is_none() || sender != owner {
+                        if sender.is_none() || sender != current {
                             continue;
                         }
                     }
@@ -330,14 +351,15 @@ async fn markup_capable(connection: &zbus::Connection) -> bool {
 
 fn current_service(shared: &Arc<Shared>, connection: &zbus::Connection) -> Service {
     let owner = run(async { Ok(service_owner(connection).await) }).unwrap_or(None);
-    let mut known = shared.service.lock();
-    if known.owner != owner || owner.is_none() {
-        shared.tracked.lock().forget_all();
-        let markup =
-            owner.is_some() && run(async { Ok(markup_capable(connection).await) }).unwrap_or(false);
-        *known = Service { owner, markup };
+    {
+        let known = shared.service.lock();
+        if known.owner == owner {
+            return known.clone();
+        }
     }
-    known.clone()
+    let markup =
+        owner.is_some() && run(async { Ok(markup_capable(connection).await) }).unwrap_or(false);
+    shared.adopt(Service { owner, markup })
 }
 
 fn show(
@@ -658,7 +680,12 @@ mod tests {
         }
     }
 
-    fn fake_service(address: String, heard: mpsc::Sender<Heard>, ready: mpsc::Sender<()>) {
+    fn fake_service(
+        address: String,
+        heard: mpsc::Sender<Heard>,
+        ready: mpsc::Sender<()>,
+    ) -> mpsc::Receiver<()> {
+        let (gone, went) = mpsc::channel();
         std::thread::spawn(move || {
             async_io::block_on(async {
                 let connection = zbus::connection::Builder::address(address.as_str())?
@@ -702,13 +729,79 @@ mod tests {
                             let _ = heard.send(Heard::Close(server));
                             connection.reply(&header, &()).await?;
                         }
+                        Some("Quit") => {
+                            connection.release_name(DESTINATION).await?;
+                            connection.reply(&header, &()).await?;
+                            break;
+                        }
                         _ => {}
                     }
                 }
                 zbus::Result::Ok(())
             })
             .expect("the fake notification service runs");
+            let _ = gone.send(());
         });
+        went
+    }
+
+    fn quit_service(address: &str) {
+        async_io::block_on(async {
+            let connection = zbus::connection::Builder::address(address)?.build().await?;
+            connection
+                .call_method(Some(DESTINATION), PATH, Some(INTERFACE), "Quit", &())
+                .await?;
+            zbus::Result::Ok(())
+        })
+        .expect("the fake service quits");
+    }
+
+    #[test]
+    fn a_restarted_service_that_reuses_an_id_answers_the_new_notification() {
+        let bus = PrivateBus::start();
+        let wait = std::time::Duration::from_secs(10);
+        let (heard, hearing) = mpsc::channel();
+        let (ready, readied) = mpsc::channel();
+        let first = fake_service(bus.address.clone(), heard.clone(), ready.clone());
+        readied
+            .recv_timeout(wait)
+            .expect("the first service starts");
+        let (clicked, clicks) = mpsc::channel();
+        let clicked = parking_lot::Mutex::new(clicked);
+        let notifier = DesktopNotifications::answering(
+            Some(Arc::new(move |response| {
+                let _ = clicked.lock().send(response);
+            })),
+            Some(bus.address.clone()),
+        );
+        notifier.post_rich(&note("before"));
+        assert!(matches!(
+            hearing.recv_timeout(wait).unwrap(),
+            Heard::Notify { .. }
+        ));
+        assert_eq!(clicks.recv_timeout(wait).expect("first click").id, "before");
+        quit_service(&bus.address);
+        first
+            .recv_timeout(wait)
+            .expect("the first service leaves the bus");
+        let _second = fake_service(bus.address.clone(), heard, ready);
+        readied
+            .recv_timeout(wait)
+            .expect("the restarted service starts");
+        notifier.post_rich(&note("after"));
+        assert!(matches!(
+            hearing.recv_timeout(wait).unwrap(),
+            Heard::Notify { replaces: 0, .. }
+        ));
+        let click = clicks
+            .recv_timeout(wait)
+            .expect("the restarted service's click comes back");
+        assert_eq!(click.id, "after");
+        assert!(
+            clicks
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err()
+        );
     }
 
     #[test]
