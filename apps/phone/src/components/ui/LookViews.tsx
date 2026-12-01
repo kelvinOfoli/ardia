@@ -12,7 +12,7 @@ import {
   type GlassShape,
 } from "@ardia/phone-native";
 import { createContext, useContext, useEffect, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
-import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { Easing, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import { Platform, Pressable, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewInstance, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -373,36 +373,42 @@ export function ChromeSurface({
   const source = useContext(GlassSourceContext);
   const branch = useContext(GlassBranchContext);
   const [box, setBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [plateLanded, setPlateLanded] = useState(shown !== false);
   const laidOut = ({ nativeEvent: { layout } }: LayoutChangeEvent) => setBox((was) => (was && was.x === layout.x && was.y === layout.y && was.width === layout.width && was.height === layout.height ? was : layout));
   const nativeGlass = glassIsNative();
   const asked = plateIsDark({ requested: dark, incognitoLook: nativeGlass && incognito, themeDark: theme.dark, os: Platform.OS }) || (dark === undefined && incognito);
   if (nativeGlass) {
     const shade = asked;
-    const carried = carriesContent && shown !== undefined && Platform.OS !== "ios" ? (
-      <CarriedContent shown={shown} shownMs={shownMs} onShownEnd={onShownEnd}>
-        {children}
-      </CarriedContent>
-    ) : (
-      children
-    );
-    const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown, shownMs, fadesWithReduceMotion, carriesContent, tellsTone, shownTravel, onShownEnd, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, clarity, ...lookColors(look, incognito, shade), dark: shade };
+    const fadesTogether = carriesContent && shown !== undefined && Platform.OS !== "ios";
+    const fadeLanded = (event: { nativeEvent: { shown: boolean } }) => {
+      setPlateLanded(event.nativeEvent.shown);
+      onShownEnd?.(event);
+    };
+    const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown: fadesTogether ? shown || plateLanded : shown, shownMs: fadesTogether ? 0 : shownMs, fadesWithReduceMotion, carriesContent, tellsTone, shownTravel, onShownEnd: fadesTogether ? undefined : onShownEnd, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, clarity, ...lookColors(look, incognito, shade), dark: shade };
     const split = splitsGlassFromFace(Platform.OS, true, branch);
     const glass = split ? (
       <View testID={testID ? `${testID}Face` : undefined} collapsable={false} style={[style, { borderRadius: cornerRadius }]} onLayout={underlay ? laidOut : undefined}>
         {branch ? <Glass testID={testID} {...glassProps} style={[StyleSheet.absoluteFill, { borderRadius: cornerRadius }]} /> : null}
-        <SurfaceInkProvider dark={shade}>{carried}</SurfaceInkProvider>
+        <SurfaceInkProvider dark={shade}>{children}</SurfaceInkProvider>
       </View>
     ) : (
       <Glass testID={testID} {...glassProps} style={[style, { borderRadius: cornerRadius }]} onLayout={underlay ? laidOut : undefined}>
-        <SurfaceInkProvider dark={shade}>{carried}</SurfaceInkProvider>
+        <SurfaceInkProvider dark={shade}>{children}</SurfaceInkProvider>
       </Glass>
     );
-    if (!underlay) return glass;
+    const together = fadesTogether ? (
+      <FadesTogether shown={shown} shownMs={shownMs} fadesWithReduceMotion={fadesWithReduceMotion} onShownEnd={fadeLanded}>
+        {glass}
+      </FadesTogether>
+    ) : (
+      glass
+    );
+    if (!underlay) return together;
     const sampleInk = shade ? chromeInk.dark : chromeInk.light;
     return (
       <>
         {box ? <View testID={testID ? `${testID}Sample` : undefined} pointerEvents="none" style={{ position: "absolute", left: box.x, top: box.y, width: box.width, height: box.height, borderRadius: cornerRadius, backgroundColor: sampleInk.surface, borderWidth: chromeLayout.edge, borderColor: sampleInk.edge }} /> : null}
-        {glass}
+        {together}
       </>
     );
   }
@@ -497,14 +503,15 @@ const overlayStyles = StyleSheet.create({
   cancelFace: { flex: 1, alignItems: "center", justifyContent: "center", ...smoothCorners },
 });
 
-function CarriedContent({ shown, shownMs, onShownEnd, children }: { shown: boolean; shownMs?: number; onShownEnd?: (event: { nativeEvent: { shown: boolean } }) => void; children?: ReactNode }) {
+function FadesTogether({ shown, shownMs, fadesWithReduceMotion, onShownEnd, children }: { shown: boolean; shownMs?: number; fadesWithReduceMotion: boolean; onShownEnd?: (event: { nativeEvent: { shown: boolean } }) => void; children?: ReactNode }) {
   const opacity = useSharedValue(shown ? 1 : 0);
+  const reduced = useReducedMotion();
   useEffect(() => {
     const ended = (finished?: boolean) => {
       "worklet";
       if (finished && onShownEnd) runOnJS(onShownEnd)({ nativeEvent: { shown } });
     };
-    opacity.value = withTiming(shown ? 1 : 0, { duration: shownMs ?? 180, easing: shown ? Easing.out(Easing.quad) : Easing.in(Easing.quad) }, ended);
+    opacity.value = withTiming(shown ? 1 : 0, { duration: reduced && !fadesWithReduceMotion ? 0 : (shownMs ?? 180), easing: shown ? Easing.out(Easing.quad) : Easing.in(Easing.quad) }, ended);
   }, [shown]);
   const faded = useAnimatedStyle(() => ({ opacity: opacity.value }));
   return (
@@ -514,4 +521,4 @@ function CarriedContent({ shown, shownMs, onShownEnd, children }: { shown: boole
   );
 }
 
-const carriedStyle = { flex: 1, alignSelf: "stretch", flexDirection: "row", alignItems: "center" } as const;
+const carriedStyle = { flex: 1, alignSelf: "stretch" } as const;
