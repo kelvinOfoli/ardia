@@ -139,6 +139,81 @@ pub fn answer(items: &[NativeMenuItem], file: &Path) -> Option<String> {
     enabled_ids(items).contains(&pick).then_some(pick)
 }
 
+pub const PAGE_MENU_TEST_KEY: &str = "contextMenu";
+pub const PAGE_MENU_FILE: &str = "context-menu.json";
+
+pub fn page_menu_test_file(
+    scratch: bool,
+    data_dir: Option<&Path>,
+    test: Option<&str>,
+) -> Option<PathBuf> {
+    let test_instance = scratch && !crate::control_peer::signed_for_distribution();
+    let wanted = test
+        .filter(|_| test_instance)
+        .and_then(|text| crate::control_peer::test_value(text, PAGE_MENU_TEST_KEY))?;
+    crate::control_peer::truthy(&wanted).then(|| data_dir.map(|dir| dir.join(PAGE_MENU_FILE)))?
+}
+
+pub fn page_menu_title(label: &str) -> String {
+    label.replace('&', "")
+}
+
+pub fn find_page_menu_item(items: &[Value], label: &str) -> Option<(Value, Vec<usize>)> {
+    for (index, item) in items.iter().enumerate() {
+        let title = item
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if page_menu_title(title) == label {
+            let command = item.get("id").filter(|id| id.is_number())?.clone();
+            return Some((command, vec![index]));
+        }
+        if let Some(children) = item.get("submenu").and_then(Value::as_array)
+            && let Some((command, mut path)) = find_page_menu_item(children, label)
+        {
+            path.insert(0, index);
+            return Some((command, path));
+        }
+    }
+    None
+}
+
+pub fn page_menu_answer(menu: &Value, file: &Path) -> Option<(Value, String)> {
+    let items = menu
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let dump = json!({
+        "url": menu.get("url").cloned().unwrap_or(Value::Null),
+        "link": menu.get("link").cloned().unwrap_or(Value::Null),
+        "items": items,
+    });
+    if let Ok(bytes) = serde_json::to_vec_pretty(&dump) {
+        let staged = file.with_extension("json.tmp");
+        if std::fs::write(&staged, bytes).is_ok() {
+            let _ = std::fs::rename(&staged, file);
+        }
+    }
+    let mut pick_name = file.as_os_str().to_owned();
+    pick_name.push(".pick");
+    let pick_file = PathBuf::from(pick_name);
+    let pick = std::fs::read_to_string(&pick_file).ok();
+    let _ = std::fs::remove_file(&pick_file);
+    let pick = pick?.trim().to_owned();
+    let mut parts = pick.split('\t');
+    let label = parts.next().unwrap_or_default().to_owned();
+    let flags = parts
+        .next()
+        .and_then(|flags| flags.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    let (command, path) = find_page_menu_item(&items, &label)?;
+    Some((
+        json!({ "command": command, "path": path, "flags": flags }),
+        label,
+    ))
+}
+
 pub fn describe(items: &[NativeMenuItem]) -> String {
     items
         .iter()
@@ -151,6 +226,40 @@ pub fn describe(items: &[NativeMenuItem]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_menu_pick_names_the_item_by_its_label_in_submenus_too() {
+        let items = vec![
+            json!({"id": 3, "label": "&Back"}),
+            json!({"id": 0, "label": "uBlock", "submenu": [
+                {"id": 51001, "label": "Hide Element\u{2026}"}
+            ]}),
+        ];
+        assert_eq!(
+            find_page_menu_item(&items, "Back"),
+            Some((json!(3), vec![0]))
+        );
+        assert_eq!(
+            find_page_menu_item(&items, "Hide Element\u{2026}"),
+            Some((json!(51001), vec![1, 0]))
+        );
+        assert_eq!(find_page_menu_item(&items, "Missing"), None);
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join(PAGE_MENU_FILE);
+        let menu = json!({"items": items, "url": "https://a.example/", "link": ""});
+        assert_eq!(page_menu_answer(&menu, &file), None, "no pick, no choice");
+        assert!(file.exists(), "the menu is written for the test to read");
+        std::fs::write(
+            dir.path().join("context-menu.json.pick"),
+            "Hide Element\u{2026}\t0\n",
+        )
+        .expect("pick");
+        let (picked, label) = page_menu_answer(&menu, &file).expect("picked");
+        assert_eq!(label, "Hide Element\u{2026}");
+        assert_eq!(picked["command"], 51001);
+        assert_eq!(picked["path"], json!([1, 0]));
+        assert!(!dir.path().join("context-menu.json.pick").exists());
+    }
 
     fn menu() -> Vec<NativeMenuItem> {
         vec![

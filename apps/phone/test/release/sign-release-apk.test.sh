@@ -31,7 +31,7 @@ alias_name="ardia"
 mkdir -p "$work/keygen"
 STORE_PASSWORD="$password" keytool -genkeypair -storetype PKCS12 -keystore "$work/keygen/test.p12" -alias "$alias_name" -keyalg RSA -keysize 2048 -validity 2 \
   -dname "CN=signing test" -storepass:env STORE_PASSWORD -keypass:env STORE_PASSWORD > /dev/null 2>&1
-expected="$(STORE_PASSWORD="$password" keytool -list -v -storetype PKCS12 -keystore "$work/keygen/test.p12" -alias "$alias_name" -storepass:env STORE_PASSWORD 2>/dev/null | sed -n 's/.*SHA256: //p' | head -1 | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+expected="$(STORE_PASSWORD="$password" keytool -list -v -storetype PKCS12 -keystore "$work/keygen/test.p12" -alias "$alias_name" -storepass:env STORE_PASSWORD 2>/dev/null | sed -n 's/.*SHA256: //p' | awk 'NR == 1' | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
 encoded="$(base64 < "$work/keygen/test.p12" | tr -d '\n')"
 rm -rf "$work/keygen"
 [ -n "$expected" ] || { echo "FAILED: couldn't read the test key's fingerprint"; exit 1; }
@@ -45,7 +45,7 @@ else
 fi
 printed="$(printf '%s\n' "$output" | tail -1 | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
 [ "$printed" = "$expected" ] && pass "it prints the test key as the signer" || fail "it printed $printed, expected $expected"
-actual="$("$tools/apksigner" verify --print-certs "$work/signed.apk" 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)"
+actual="$("$tools/apksigner" verify --print-certs "$work/signed.apk" 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: //p' | awk 'NR == 1')"
 [ "$actual" = "$expected" ] && pass "the APK verifies with the test key" || fail "the APK's signer is ${actual:-nothing}, expected $expected"
 [ -z "$(ls -A "$work/tmp")" ] && pass "no keystore is left in TMPDIR" || fail "left in TMPDIR: $(ls -A "$work/tmp")"
 grep -q -- "$password" <<<"$output" && fail "the password reached the output" || pass "the password never reaches the output"

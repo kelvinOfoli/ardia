@@ -6,6 +6,5 @@
     "customConditions": ["react-native"],
     "moduleSuffixes": [".native", ""]
   },
-  "include": ["src/**/*.test.ts", "test"],
-  "exclude": ["test/render"]
+  "include": ["src/**/*.test.ts", "test"]
 }

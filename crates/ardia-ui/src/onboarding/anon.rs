@@ -120,8 +120,12 @@ impl OnboardingWindowView {
         let dark = self.look.dark;
         let accent = self.look.theme.roles.accent;
         let started = *self.anon_started.get_or_insert_with(Instant::now);
-        window.request_animation_frame();
-        let t = (started.elapsed().as_secs_f32() * 1000.0 / FLOAT_MS).fract();
+        let t = if crate::sidebar::motion_clock::still() {
+            0.0
+        } else {
+            window.request_animation_frame();
+            (started.elapsed().as_secs_f32() * 1000.0 / FLOAT_MS).fract()
+        };
         let glare_x = {
             let travel = WIDTH + SHEEN_WIDTH * 2.0;
             let steps = [travel / 2.0, travel, travel / 2.0, 0.0, travel / 2.0];

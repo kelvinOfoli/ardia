@@ -336,6 +336,33 @@ describe("shell probes against renderers that never finish setup", () => {
   });
 });
 
+describe("setup timeouts judged by the deadline, not by the wall clock", () => {
+  it("drop a session whose setup times out while the wall clock still reads before the deadline", async () => {
+    const realNow = Date.now;
+    let lag = 0;
+    const mock = await startMockCdp({
+      targets: [{ id: "shell-1", type: "page", url: "chrome://ardia/index.html" }],
+      handlers: {
+        "Runtime.enable": () => {
+          lag = 80;
+          return mock.NO_REPLY;
+        },
+      },
+    });
+    const app = new ArdiaApp({ child: new EventEmitter(), scratch: tmpdir(), logPath: "/dev/null", label: "lagging-clock" });
+    app.port = mock.port;
+    Date.now = () => realNow() - lag;
+    try {
+      const [target] = await app.targets();
+      await assert.rejects(app.connect(target, { deadline: Date.now() + 300 }));
+      assert.equal(app.connections.size, 0);
+    } finally {
+      Date.now = realNow;
+      await mock.close();
+    }
+  });
+});
+
 describe("shell probes against slow or dropped renderers", () => {
   it("gives setup commands their own time after a quick handshake", async () => {
     const mock = await startMockCdp({

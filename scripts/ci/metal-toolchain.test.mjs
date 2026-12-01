@@ -17,6 +17,14 @@ test("nothing but scripts/ci/metal-toolchain.sh downloads the Metal toolchain", 
   assert.deepEqual(found, ["scripts/ci/metal-toolchain.sh"], "call scripts/ci/metal-toolchain.sh instead: it retries Apple's catalog and waits for the mount");
 });
 
+test("the Agent check workflow runs main's own CI scripts, never the checked-out branch's", () => {
+  const workflow = readFileSync(join(repo, ".github/workflows/agent-check.yml"), "utf8");
+  const steps = workflow.split("\n").filter((line) => !/^\s+description:/.test(line));
+  const fromBranch = steps.filter((line) => /scripts\//.test(line) && !/\.agent-check-tools\/scripts\/|sparse-checkout: \/scripts\/ci\//.test(line));
+  assert.deepEqual(fromBranch, [], "it runs on main's workflow against any branch, so its own steps take scripts from .agent-check-tools (github.workflow_sha)");
+  assert.match(workflow, /ref: \$\{\{ github\.workflow_sha \}\}\n\s+path: \.agent-check-tools/);
+});
+
 function stubs(t, { failedFetches = 0, mountAfterPolls = 0, installed = false }) {
   const dir = mkdtempSync(join(tmpdir(), "metal-toolchain-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

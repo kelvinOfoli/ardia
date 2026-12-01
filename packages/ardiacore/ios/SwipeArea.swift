@@ -8,6 +8,7 @@ final class SwipeArea: ExpoView, ArdiaSwipeTarget {
   var canSwipeForward = false
   var tracksUnavailableDirections = false
   var allowsVerticalMotion = false
+  var mouseSideButtons = false
   @objc var isPager = false
   private(set) var pager: Pager?
   private var pagerWidth: CGFloat = 0

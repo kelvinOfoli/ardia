@@ -26,6 +26,8 @@ actions!(ardia_ui, [Dismiss]);
 
 pub const APP_CONTEXT: &str = "ArdiaWindow";
 pub const BROWSER_CONTEXT: &str = "BrowserWindow";
+pub const SWITCHER_CONTEXT: &str = "TabSwitcher";
+pub const SWITCHER_KEYS: [&str; 6] = ["escape", "enter", "left", "right", "cmd-w", "ctrl-w"];
 pub const LITTLE_CONTEXT: &str = "LittleArdia";
 pub const SETTINGS_CONTEXT: &str = "SettingsWindow";
 pub const PAGE_FULL_SCREEN_CONTEXT: &str = "PageFullScreen";
@@ -88,6 +90,23 @@ pub const MOUSE_MODIFIER_FLAGS: [(&str, u64); 4] = [
 ];
 const MOUSE_MODIFIER_MASK: u64 = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20);
 
+fn mouse_chord(stored: &[String]) -> Option<(i64, u64)> {
+    let button = stored.first().and_then(|key| {
+        MOUSE_BUTTON_KEYS
+            .iter()
+            .find(|(_, name)| name == key)
+            .map(|(button, _)| *button)
+    })?;
+    let flags = stored.iter().skip(1).fold(0u64, |flags, name| {
+        flags
+            | MOUSE_MODIFIER_FLAGS
+                .iter()
+                .find(|(known, _)| known == name)
+                .map_or(0, |(_, bit)| *bit)
+    });
+    Some((button, flags))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MouseShortcutTable {
     commands: std::collections::HashMap<(i64, u64), String>,
@@ -103,24 +122,16 @@ impl MouseShortcutTable {
             if !bindable(id) {
                 continue;
             }
-            let Some(button) = stored.first().and_then(|key| {
-                MOUSE_BUTTON_KEYS
-                    .iter()
-                    .find(|(_, name)| name == key)
-                    .map(|(button, _)| *button)
-            }) else {
+            let Some(chord) = mouse_chord(stored) else {
                 continue;
             };
-            let flags = stored.iter().skip(1).fold(0u64, |flags, name| {
-                flags
-                    | MOUSE_MODIFIER_FLAGS
-                        .iter()
-                        .find(|(known, _)| known == name)
-                        .map_or(0, |(_, bit)| *bit)
-            });
-            commands.insert((button, flags), id.clone());
+            commands.insert(chord, id.clone());
         }
         MouseShortcutTable { commands }
+    }
+
+    pub fn binds(&self, stored: &[String]) -> bool {
+        mouse_chord(stored).is_some_and(|chord| self.commands.contains_key(&chord))
     }
 
     pub fn of(state: &BrowserState) -> Self {
@@ -300,6 +311,15 @@ pub fn fixed_bindings() -> Vec<KeyBinding> {
     list.push(KeyBinding::new("escape", Dismiss, Some(BROWSER_CONTEXT)));
     list.push(KeyBinding::new("escape", Dismiss, Some(LITTLE_CONTEXT)));
     list.push(KeyBinding::new("escape", Dismiss, Some(APP_CONTEXT)));
+    list.extend(SWITCHER_KEYS.iter().map(|keys| {
+        KeyBinding::new(
+            keys,
+            RunReservedCommand {
+                id: SharedString::new_static(crate::sidebar::tab_switcher::KEY_ID),
+            },
+            Some(SWITCHER_CONTEXT),
+        )
+    }));
     list.push(KeyBinding::new(
         if cfg!(target_os = "macos") {
             "cmd-f"
@@ -522,6 +542,22 @@ mod tests {
             gpui::Keystroke::parse(Box::leak(keys.clone().into_boxed_str())).expect("gpui parses");
         assert_eq!(parsed.key, "\\", "{keys}");
         assert!(parsed.modifiers.platform);
+    }
+
+    #[test]
+    fn an_open_switcher_reserves_its_keys_from_the_page() {
+        let reserved: Vec<String> = fixed_bindings()
+            .iter()
+            .filter(|binding| {
+                binding
+                    .action()
+                    .as_any()
+                    .downcast_ref::<RunReservedCommand>()
+                    .is_some_and(|action| action.id == crate::sidebar::tab_switcher::KEY_ID)
+            })
+            .map(|binding| format!("{:?}", binding.keystrokes()))
+            .collect();
+        assert_eq!(reserved.len(), SWITCHER_KEYS.len(), "{reserved:?}");
     }
 
     #[test]

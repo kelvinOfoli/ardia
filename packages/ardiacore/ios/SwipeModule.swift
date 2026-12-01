@@ -53,6 +53,7 @@ public class SwipeModule: Module {
       Prop("tracksUnavailableDirections") { (view: SwipeArea, value: Bool?) in view.tracksUnavailableDirections = value ?? false }
       Prop("allowsVerticalMotion") { (view: SwipeArea, value: Bool?) in view.allowsVerticalMotion = value ?? false }
       Prop("isPager") { (view: SwipeArea, value: Bool?) in view.isPager = value ?? false }
+      Prop("mouseSideButtons") { (view: SwipeArea, value: Bool?) in view.mouseSideButtons = value ?? false }
       Prop("nativePager") { (view: SwipeArea, config: PagerConfig?) in view.configurePager(config) }
       AsyncFunction("devLocate") { (view: SwipeArea) -> [String: Any]? in
         guard let window = view.window, let root = InterfaceScale.root(of: window) ?? window.contentView else { return nil }

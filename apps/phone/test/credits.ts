@@ -42,8 +42,12 @@ export function gradleArtifacts(gradle: string): string[] {
 }
 
 export function creditInputs(): string {
-  const lockfile = readFileSync(LOCKFILE, "utf8");
-  const inputs = [importerBlock(projectDocument(lockfile), "."), gradleArtifacts(readFileSync(MODULE_GRADLE, "utf8")).join("\n")];
+  return creditInputsOf(readFileSync(LOCKFILE, "utf8"), readFileSync(MODULE_GRADLE, "utf8"));
+}
+
+export function creditInputsOf(lockfile: string, gradle: string): string {
+  const packages = importerBlock(projectDocument(lockfile), ".").replace(/\(patch_hash=[0-9a-f]+\)/g, "");
+  const inputs = [packages, gradleArtifacts(gradle).join("\n")];
   return createHash("sha256").update(inputs.join("\n---\n")).digest("hex");
 }
 

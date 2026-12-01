@@ -70,6 +70,7 @@ echo "bots: ${free} GB free, no other Gradle build"
 mkdir -p "$base" "$out"
 exec 9> "$base/clone.lock"
 flock -w "${ARDIA_BUILD_WAIT:-1800}" 9 || { echo "the build clone stayed busy (corex-test?)" >&2; exit 75; }
+[ -e "$src/.git/index.lock" ] && { echo "clearing a stale git index lock a killed run left in the build clone" >&2; rm -f "$src/.git/index.lock"; }
 cat > "$base/README.md" <<'README'
 # Build-only clone for corex-build
 

@@ -77,8 +77,13 @@ How to read the numbers:
 - **Start times**: Android's `am start -W` TotalTime in ms, and on both platforms the per-input response and settle
   from the launch or resume. Warm start sends the app to the background behind another app and brings the same
   process back.
+- **Host conditions**: `summary.md` names the capture host. A scenario whose note says "host under load" ran while
+  that host's load was over its core count or its swap was growing, so its timings may be slower than the app is;
+  say so where it matters rather than counting it either way.
 - **Resource use**: app CPU over each window as a percentage of one core (with its scope), the idle-baseline window
-  for the cost of doing nothing, and memory in MB for the app and its web content processes, each process listed
+  for the cost of doing nothing, and memory in MB for the app and its web content processes (on the iPhone
+  simulator as phys_footprint, with RSS beside it as a secondary figure that the Mac's memory pressure moves), each
+  process listed
   (on the iPhone simulator the test runner and the app's extensions are listed apart and not counted; on a physical
   iPhone it is the Ardia process alone, without its WebKit processes, so its totals aren't comparable with the
   simulator's), at the end of the run and after each scenario, with the app's process id so a relaunch is visible.

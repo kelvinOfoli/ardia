@@ -933,7 +933,20 @@ pub fn report_native_crashes() {
         return;
     }
     let consent = crate::counted::token();
-    ardia_telemetry::native_crash::report_new(&client, &owner, &dir, consent.as_ref());
+    ardia_telemetry::native_crash::report_new(
+        &client,
+        &owner,
+        &dir,
+        consent.as_ref(),
+        &crash_context,
+    );
+}
+
+pub fn crash_context(report: &ardia_telemetry::native_crash::Report) -> Map<String, Value> {
+    Map::from_iter([(
+        crate::webui_pages::CRASH_FIELD.to_owned(),
+        json!(crate::webui_pages::crash_pages(report.time.round() as i64)),
+    )])
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1407,6 +1420,10 @@ fn close_hang(tab: &str, exited: bool, consent: Option<&Consent>) {
 pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
     STARTED_AT.store(now_ms(), Ordering::Relaxed);
     *COORDINATOR.lock() = Some(Arc::downgrade(coordinator));
+    crate::webui_pages::start(
+        coordinator.store(),
+        process_start_ms().unwrap_or_else(|| STARTED_AT.load(Ordering::Relaxed)),
+    );
     send_top_apps_at_launch(coordinator);
     ardia_telemetry::consent::on_period_change(|| {
         let mut hangs = HANGS.lock();

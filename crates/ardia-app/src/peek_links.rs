@@ -1,4 +1,3 @@
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ardia_engine::{EngineTabId, PageMessage};
@@ -27,38 +26,32 @@ pub struct MouseUp {
     pub pressed_since: bool,
 }
 
-static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp {
-    at: None,
-    keys: 0,
-    seq: 0,
-    used: 0,
-    pressed_since: false,
-});
+static MOUSE: crate::control_scope::PerScope<MouseUp> = crate::control_scope::PerScope::new();
 
 pub fn note_mouse_down() {
-    if let Ok(mut mouse) = MOUSE.lock() {
-        mouse.pressed_since = true;
-    }
+    crate::link_clicks::note_input(Instant::now());
+    MOUSE.with(|mouse| mouse.pressed_since = true);
 }
 
 pub fn last_mouse_up() -> MouseUp {
-    MOUSE.lock().map(|m| *m).unwrap_or_default()
+    MOUSE.with(|mouse| *mouse)
 }
 
 pub fn spend_mouse_up() {
-    if let Ok(mut mouse) = MOUSE.lock() {
+    MOUSE.with(|mouse| {
         mouse.used = mouse.seq;
         mouse.at = None;
-    }
+    });
 }
 
 pub fn note_mouse_up(keys: u8, at: Instant) {
-    if let Ok(mut mouse) = MOUSE.lock() {
+    crate::link_clicks::note_input(at);
+    MOUSE.with(|mouse| {
         mouse.at = Some(at);
         mouse.keys = keys;
         mouse.seq += 1;
         mouse.pressed_since = false;
-    }
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +218,14 @@ pub fn watch_mouse() {
             match shown.r#type() {
                 NSEventType::LeftMouseDown => {
                     note_mouse_down();
+                    if shown.modifierFlags().contains(NSEventModifierFlags::Control) {
+                        let at = shown.locationInWindow();
+                        crate::content_blocker::menu_pick::note_right_press(
+                            shown.windowNumber(),
+                            [at.x, at.y],
+                            Instant::now(),
+                        );
+                    }
                     if ardia_ui::press_telemetry::awaits_page_press()
                         && let Some(tab) = crate::scroll_zoom::page_tab_under(shown)
                     {
@@ -248,11 +249,26 @@ pub fn watch_mouse() {
                     }
                     note_mouse_up(keys, Instant::now());
                 }
-                _ => {}
+                NSEventType::RightMouseDown => {
+                    let now = Instant::now();
+                    crate::link_clicks::note_input(now);
+                    let at = shown.locationInWindow();
+                    crate::content_blocker::menu_pick::note_right_press(
+                        shown.windowNumber(),
+                        [at.x, at.y],
+                        now,
+                    );
+                }
+                _ => crate::link_clicks::note_input(Instant::now()),
             }
             event.as_ptr()
         });
-        let mask: u64 = (1 << NSEventType::LeftMouseDown.0) | (1 << NSEventType::LeftMouseUp.0);
+        let mask: u64 = (1 << NSEventType::LeftMouseDown.0)
+            | (1 << NSEventType::LeftMouseUp.0)
+            | (1 << NSEventType::RightMouseDown.0)
+            | (1 << NSEventType::OtherMouseDown.0)
+            | (1 << NSEventType::OtherMouseUp.0)
+            | (1 << NSEventType::KeyDown.0);
         let monitor: Option<Retained<AnyObject>> = unsafe {
             msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: mask, handler: &*handler]
         };
@@ -311,7 +327,7 @@ impl AppCoordinator {
             return;
         };
         let state = self.store.snapshot();
-        let mouse = MOUSE.lock().map(|m| *m).unwrap_or_default();
+        let mouse = MOUSE.with(|mouse| *mouse);
         let (action, url) = match decide(
             &state,
             &tab,
@@ -326,10 +342,8 @@ impl AppCoordinator {
                 return;
             }
         };
-        if data.get("key").and_then(Value::as_str) != Some("site")
-            && let Ok(mut held) = MOUSE.lock()
-        {
-            held.used = held.seq;
+        if data.get("key").and_then(Value::as_str) != Some("site") {
+            MOUSE.with(|held| held.used = held.seq);
         }
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
@@ -377,6 +391,33 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_noted_in_one_test_scope_is_not_spent_by_another() {
+        let mine = crate::control_scope::ControlScope::fresh();
+        let theirs = crate::control_scope::ControlScope::fresh();
+        let at = Instant::now();
+        mine.run(|| note_mouse_up(0, at));
+        theirs.run(|| {
+            note_mouse_up(KEY_COMMAND, at);
+            spend_mouse_up();
+            note_mouse_down();
+        });
+        let seen = mine.run(last_mouse_up);
+        assert_eq!(
+            seen.at,
+            Some(at),
+            "another scope's spend left this click alone"
+        );
+        assert_eq!(seen.keys, 0);
+        assert!(!seen.pressed_since);
+        let untouched = crate::control_scope::ControlScope::fresh();
+        assert!(mine.run(|| crate::link_clicks::may_hold_activation(at)));
+        assert!(
+            !untouched.run(|| crate::link_clicks::may_hold_activation(at)),
+            "input noted in one scope isn't seen in another"
+        );
+    }
 
     #[test]
     fn page_presses_are_watched_from_start_without_waiting_for_a_chromium_page() {

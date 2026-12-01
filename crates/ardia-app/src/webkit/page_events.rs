@@ -47,6 +47,11 @@ impl AppCoordinator {
         let chromium = self.config().data_dir.as_ref().map(|d| d.join("Chromium"));
         certs::configure(chromium.clone(), resources_dir());
         page::set_history_dir(chromium);
+        super::context_menu::set_test_file(super::context_menu::test_file_for(
+            self.config().scratch,
+            self.config().data_dir.as_deref(),
+            std::env::var(crate::control_peer::TEST_ENV).ok().as_deref(),
+        ));
         self.install_webkit_notifications();
         let me = self.weak();
         let report: downloads::Reporter = Arc::new(move |profile: String, item: Value| {
@@ -82,16 +87,20 @@ impl AppCoordinator {
         let dir = self.service_dir_for_engine_profile(engine_profile);
         let mut download = crate::events_pump::state_download(dir, &item);
         self.open_if_done(&download);
-        let shown = self
-            .store()
-            .snapshot()
-            .downloads
-            .get(download.id.as_str())
-            .cloned();
+        let before = self.store().snapshot();
+        let shown = before.downloads.get(download.id.as_str()).cloned();
+        let seen_before = shown.is_some() || before.downloads.has_ended(download.id.as_str());
         self.note_downloaded_file(shown.as_ref(), &mut download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });
+        if let Some(counter) = crate::download_watch::unreached_new_download(
+            seen_before,
+            &download,
+            &self.store().snapshot(),
+        ) {
+            ardia_telemetry::counts::count(counter);
+        }
         self.open_downloads_panel_for(shown.as_ref(), &download);
         self.note_download_for_hooks(&download);
     }

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { drawAround, drawDom } from "../../../../../third_party/liquid-glass/dom-snapshot";
 import { DESIGN_HEIGHT, MIRROR, clamp, getGlassEngine, onGlassEngineChange, rgbCss, surfaceColorOf, type GlassEngine, type GlassLens, type GlassView, type Rgb } from "../../../../../third_party/liquid-glass/engine";
 import { GLASS_OPTICS, RIM_MIRROR, rgb, tintedGlass, type GlassOptics, type LiquidGlassStyle, type LiquidGlassTheme } from "./liquidGlassOptics";
-import { fixedBehind, ownControl, ownOpacity } from "./liquidGlassPlace";
+import { inFrontOf, ownControl, ownOpacity } from "./liquidGlassPlace";
 
 const PAD_SIDE = 8;
 const PAD_TOP = 10;
@@ -83,7 +83,10 @@ export function mountGlass(host: HTMLDivElement, canvas: HTMLCanvasElement, ctx:
   let drawnAt: DOMRect | null = null;
   let settling = 0;
   const page = { canvas: document.createElement("canvas"), ctx: null as CanvasRenderingContext2D | null, key: "", at: 0, stale: true, fill: "" };
-  const skip = (el: Element) => el === own || el === host || el.hasAttribute("data-glass-skip") || fixedBehind(el, own);
+  const skipping = () => {
+    const inFront = inFrontOf(own);
+    return (el: Element) => el === host || el.hasAttribute("data-glass-skip") || inFront(el);
+  };
   const dirty = () => {
     view.dirty = true;
     engine.wake();
@@ -144,7 +147,7 @@ export function mountGlass(host: HTMLDivElement, canvas: HTMLCanvasElement, ctx:
       drawDom(pc, document.body, {
         origin: { left: lx, top: ly },
         region: { left: lx - PAD_SIDE, top: ly - PAD_TOP, right: lx + w + PAD_SIDE, bottom: ly + h + PAD_TOP },
-        skip,
+        skip: skipping(),
         onStale: stale,
       });
     }
@@ -195,7 +198,7 @@ export function mountGlass(host: HTMLDivElement, canvas: HTMLCanvasElement, ctx:
         height: h,
         paint: (around, reach) => {
           const r = host.getBoundingClientRect();
-          drawAround(around, document.body, { left: r.left + (r.width - w) / 2 - PAD_SIDE, top: r.top + (r.height - h) / 2 - PAD_TOP, width: w + 2 * PAD_SIDE, height: h + 2 * PAD_TOP }, reach, { skip, onStale: stale });
+          drawAround(around, document.body, { left: r.left + (r.width - w) / 2 - PAD_SIDE, top: r.top + (r.height - h) / 2 - PAD_TOP, width: w + 2 * PAD_SIDE, height: h + 2 * PAD_TOP }, reach, { skip: skipping(), onStale: stale });
         },
       },
       refraction: {

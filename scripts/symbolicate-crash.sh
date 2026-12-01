@@ -47,7 +47,7 @@ for tool in gh atos dwarfdump tar; do
 done
 
 image_row() { awk -F '\t' -v u="$uuid" '$1 == u { print; exit }' "$1"; }
-image_uuid() { dwarfdump --uuid "$1" | awk -v a="($2)" '/^UUID: / && $3 == a { print tolower($2); exit }'; }
+image_uuid() { dwarfdump --uuid "$1" | awk -v a="($2)" '/^UUID: / && $3 == a && !found { print tolower($2); found = 1 }'; }
 
 mkdir -p "$cache"
 run="$(mktemp -d "$cache/.run.XXXXXX")"

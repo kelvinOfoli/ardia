@@ -337,21 +337,35 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
   }
   .hero .cta-row :global(.btn[data-lg-ready]) {
     --btn-bg: transparent;
-    --btn-wipe: rgb(255 255 255 / 0.14);
     background: transparent;
     background-image: none;
     border-radius: 14px;
-    box-shadow: 0 12px 28px rgb(5 8 18 / 0.24);
-  }
-  .hero .cta-row :global(.btn[data-lg-ready][data-lg-tone="dark"]) {
+    box-shadow:
+      0 0 0 1px rgb(239 232 220 / 0.22),
+      0 12px 28px rgb(5 8 18 / 0.34);
     --btn-fg: var(--night-ink);
     color: var(--night-ink);
-    text-shadow: 0 1px 6px rgb(6 10 22 / 0.55);
+    text-shadow: none;
   }
-  .hero .cta-row :global(.btn[data-lg-ready][data-lg-tone="light"]) {
+  .hero .cta-row :global(.btn.nightly-btn[data-lg-ready]) {
     --btn-fg: var(--day-ink);
     color: var(--day-ink);
-    text-shadow: 0 1px 4px rgb(255 253 248 / 0.48);
+    box-shadow:
+      0 0 0 1px rgb(22 19 15 / 0.14),
+      0 12px 28px rgb(5 8 18 / 0.2);
+  }
+  @media (hover: hover) {
+    .hero .cta-row :global(.btn[data-lg-ready]:hover) {
+      transform: translateY(-1px);
+      box-shadow:
+        0 0 0 1.5px rgb(239 232 220 / 0.38),
+        0 16px 32px rgb(5 8 18 / 0.42);
+    }
+    .hero .cta-row :global(.btn.nightly-btn[data-lg-ready]:hover) {
+      box-shadow:
+        0 0 0 1.5px rgb(22 19 15 / 0.26),
+        0 16px 32px rgb(5 8 18 / 0.28);
+    }
   }
   .hero .cta-row :global(.btn[data-lg-ready] .btn-meta) {
     border-left-color: color-mix(in srgb, currentColor 22%, transparent);

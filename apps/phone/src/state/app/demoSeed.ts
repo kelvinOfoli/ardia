@@ -1,5 +1,6 @@
 import type { ImportRows } from "../store/browserDatabase.ts";
 import { POSITION_STEP, type BrowserTab } from "../tabs/tabModels.ts";
+import { DEFAULT_PREFERENCES, PREFERENCE_KEYS, serializePreference, type Preferences } from "../settings/preferences.ts";
 
 type Page = { url: string; title: string; minutesAgo: number };
 
@@ -37,6 +38,10 @@ const DAY_MINUTES = 24 * 60;
 const SCALED_DAYS = 30;
 const VISITS_PER_ARCHIVED = 3;
 
+const SEEN_ONCE = (Object.keys(DEFAULT_PREFERENCES) as (keyof Preferences)[]).filter((name) => name.endsWith("Shown"));
+
+const seenOnce = (): Record<string, string> => Object.fromEntries(SEEN_ONCE.map((name) => [PREFERENCE_KEYS[name], serializePreference(true)!]));
+
 export function demoSeed(now: number, newId: () => string, scale = 0): ImportRows {
   const ago = (minutes: number) => now - Math.round(minutes * 60_000);
   const tab = (page: Page, position: number, lastActive: number, archivedAt: number | null): BrowserTab => ({
@@ -71,5 +76,5 @@ export function demoSeed(now: number, newId: () => string, scale = 0): ImportRow
     const page = DEMO_HISTORY[index % DEMO_HISTORY.length]!;
     return { url: `${page.url}#visit-${index}`, title: `${page.title} ${index + 1}`, visitedAt: ago(spread(index, visitCount)), profileSyncId: null, transition: "typed" as const };
   });
-  return { tabs: [...archived, ...scaledArchived, ...open], states: [], visits: [...visits, ...scaledVisits], preferences: {} };
+  return { tabs: [...archived, ...scaledArchived, ...open], states: [], visits: [...visits, ...scaledVisits], preferences: seenOnce() };
 }

@@ -89,6 +89,7 @@ function AllProfilesSection() {
           />
         </Row>
         <SettingToggle anchor="profiles.showProfileDots" />
+        <SettingToggle anchor="profiles.mouseButtonsSwitchProfiles" />
         <Row
           anchor="profiles.shareTopApps"
           description={shareable.length ? "For profiles that share data: the same Top Apps, one live page each." : "For profiles that share data with another. None do yet."}

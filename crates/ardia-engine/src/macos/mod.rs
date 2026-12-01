@@ -2142,6 +2142,7 @@ mod tests {
                     ContextMenuTarget::Selection(text) => vec![ContextMenuItem {
                         id: "copy".into(),
                         title: format!("Copy {text}"),
+                        replaces: None,
                     }],
                     ContextMenuTarget::Page(_) => Vec::new(),
                 }

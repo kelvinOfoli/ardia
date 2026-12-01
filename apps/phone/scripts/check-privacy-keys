@@ -46,7 +46,7 @@ refusedInBrowser=" NSPhotoLibraryUsageDescription NSBluetoothAlwaysUsageDescript
 
 failures=0
 fail() { echo "error: $*" >&2; failures=$((failures + 1)); }
-isMachO() { file -b "$1" | grep -q Mach-O; }
+isMachO() { file -b "$1" | grep Mach-O >/dev/null; }
 plistHas() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Info.plist" >/dev/null 2>&1; }
 
 checkBundle() {

@@ -186,3 +186,54 @@ fn an_empty_window_floats_the_hidden_sidebar_out_and_holds_it(cx: &mut TestAppCo
         "the peek stayed after the window got a page"
     );
 }
+
+#[gpui::test]
+fn the_revealed_sidebar_sits_above_an_open_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let other = browser.active();
+    let front = browser.new_tab(cx, "https://under-peek.test/");
+    browser.act(cx, Action::ActivateTab { tab: front });
+    hide_sidebar(&browser, cx);
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peek-under-sidebar.test".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(Msg::EdgeHover(false), window, cx);
+            view.handle(Msg::EdgeHover(true), window, cx);
+            view.peek.snap(1.0);
+        })
+        .expect("open");
+    browser.redraw(cx);
+    assert!(peeking(&browser));
+    let row_selector: &'static str = format!("tab-row:{}", other.as_str()).leak();
+    let row = browser
+        .bounds(cx, row_selector)
+        .expect("the other tab's row in the revealed sidebar");
+    let overlay = browser.bounds(cx, "peek-overlay").expect("the Peek");
+    let inside = gpui::point(row.right() - crate::scale::px(12.), row.center().y);
+    assert!(
+        overlay.contains(&inside),
+        "the row lies over the Peek there: {row:?} {overlay:?}"
+    );
+    cx.executor().advance_clock(super::support::CLICK_REACH);
+    browser.redraw(cx);
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_click(inside, gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        browser
+            .state()
+            .active_tab(browser.window.as_str())
+            .map(|t| t.id.clone()),
+        Some(other),
+        "a click on the revealed sidebar's row reaches the row, not the Peek under it"
+    );
+}

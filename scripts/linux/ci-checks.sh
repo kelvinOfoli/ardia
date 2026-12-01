@@ -78,6 +78,7 @@ if [ "$part" != engine ]; then
   start linux-test-host pnpm --filter @ardia/desktop test:host
   start linux-test-symbols pnpm --filter @ardia/desktop test:symbols
   start linux-test-graph pnpm --filter @ardia/desktop test:graph
+  start web-glass-overlays node --test packages/demo/scripts/liquid-glass-overlay.test.mjs
   start linux-acceptance-self-test pnpm --filter @ardia/desktop acceptance:self-test
   start linux-build pnpm --filter @ardia/desktop build
   start desktop-build-win pnpm --filter @ardia/desktop build:win
@@ -105,7 +106,7 @@ if [ "$part" != ui ]; then
     module_failures=$(awk '$1 != 0 { print $2 }' <<<"$results")
     if [ -z "$module_failures" ]; then
       echo "ok    $(( $(date +%s) - started ))s  ardiacore-linux-tests ($(wc -l <<<"$results") modules, shard $shard of $shards)"
-      sort -k3,3nr <<<"$results" | head -5 | awk '{ print "        " $3 "s  " $2 }'
+      sort -k3,3nr <<<"$results" | awk 'NR <= 5 { print "        " $3 "s  " $2 }'
     else
       for module in $module_failures; do
         echo "FAIL  ardiacore-linux-tests $module ($logs/ardiacore-linux-$module.log)"

@@ -37,7 +37,7 @@ pub struct ProfilePager {
     settle: Option<Motion>,
     previous: Option<ProfileId>,
     next: Option<ProfileId>,
-    neighbour: Option<(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)>,
+    page_looks: Vec<(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)>,
     wheel: WheelBurst,
 }
 
@@ -116,17 +116,31 @@ impl ProfilePager {
         }
     }
 
-    pub fn neighbour_spec(
+    pub fn page_look(
         &self,
-    ) -> Option<&(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)> {
-        self.neighbour.as_ref()
+        profile: &ProfileId,
+    ) -> Option<(BackdropLayerSpec, gpui::BackdropGradients)> {
+        self.page_looks
+            .iter()
+            .find(|(id, _, _)| id == profile)
+            .map(|(_, spec, gradients)| (*spec, *gradients))
     }
 
-    pub fn set_neighbour_spec(
+    pub fn keep_page_look(
         &mut self,
-        spec: Option<(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)>,
+        profile: ProfileId,
+        look: (BackdropLayerSpec, gpui::BackdropGradients),
     ) {
-        self.neighbour = spec;
+        self.page_looks.retain(|(id, _, _)| *id != profile);
+        self.page_looks.push((profile, look.0, look.1));
+    }
+
+    pub fn tinting(&self) -> bool {
+        !self.page_looks.is_empty()
+    }
+
+    pub fn forget_page_looks(&mut self) {
+        self.page_looks.clear();
     }
 
     pub fn begin(&mut self, state: &BrowserState, current: &ProfileId) {
@@ -138,7 +152,7 @@ impl ProfilePager {
         self.travel = 0.0;
         self.offset = 0.0;
         self.settle = None;
-        self.neighbour = None;
+        self.page_looks.clear();
     }
 
     pub fn precise(
@@ -233,7 +247,7 @@ impl ProfilePager {
         if self.settle.is_some_and(|settle| !settle.running(now)) {
             self.settle = None;
             self.offset = 0.0;
-            self.neighbour = None;
+            self.page_looks.clear();
         }
     }
 }

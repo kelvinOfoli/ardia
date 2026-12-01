@@ -26,6 +26,8 @@ impl HostTopics {
     pub const PAGE: HostTopics = HostTopics(1 << 7);
     pub const FILE_ICONS: HostTopics = HostTopics(1 << 8);
     pub const UPDATES: HostTopics = HostTopics(1 << 9);
+    pub const PICTURES: HostTopics = HostTopics(1 << 10);
+    pub const MENU_CLOSED: HostTopics = HostTopics(1 << 11);
     pub const ALL: HostTopics = HostTopics(u16::MAX);
 
     pub fn contains(self, other: HostTopics) -> bool {
@@ -38,6 +40,10 @@ impl HostTopics {
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    pub fn without(self, other: HostTopics) -> HostTopics {
+        HostTopics(self.0 & !other.0)
     }
 }
 

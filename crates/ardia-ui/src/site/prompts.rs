@@ -149,6 +149,7 @@ pub fn password_prompt(
         .unwrap_or_else(|| ask.username.clone());
     let resolve = |action: &str| Msg::Password {
         tab: tab.clone(),
+        generation: ask.generation,
         action: action.to_owned(),
         username: Some(username.clone()),
     };

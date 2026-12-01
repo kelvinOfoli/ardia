@@ -1,7 +1,7 @@
 import { actionWords, listWords } from "../../lib/sharedWords";
 import { useEffect, useRef } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type ViewInstance } from "react-native";
-import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { withAlpha } from "../../lib/color";
 import type { MaterialScheme } from "../../lib/material/schemes";
 import { menuOpenedHaptic } from "../../state/browse/tabMenus";
@@ -30,6 +30,7 @@ type AnimatedOpacityStyle = ReturnType<typeof useAnimatedStyle>;
 type ChromeProps = Menus & {
   shown: boolean;
   barBlocked?: boolean;
+  inputFenced?: SharedValue<boolean>;
   safeTop: number;
   safeSide: number;
   safeBottom: number;
@@ -44,11 +45,11 @@ type ChromeProps = Menus & {
 
 const ripple = (scheme: MaterialScheme, on: string = scheme.onSurface) => ({ color: withAlpha(on, MATERIAL_STATE.pressed), foreground: true });
 
-export function MaterialDeckChrome({ shown, barBlocked, safeTop, safeSide, safeBottom, deckHeight, incognito, privateCount, chromeStyle, onQuery, onCloseIncognito, onCloseAll, menusShown, onMenu }: ChromeProps) {
+export function MaterialDeckChrome({ shown, barBlocked, inputFenced, safeTop, safeSide, safeBottom, deckHeight, incognito, privateCount, chromeStyle, onQuery, onCloseIncognito, onCloseAll, menusShown, onMenu }: ChromeProps) {
   return (
     <>
       <MaterialDeckTopBar safeTop={safeTop} safeSide={safeSide} incognito={incognito} chromeStyle={chromeStyle} menusShown={menusShown} onMenu={onMenu} />
-      <MaterialDeckBottomRow shown={shown} barBlocked={barBlocked} safeSide={safeSide} safeBottom={safeBottom} deckHeight={deckHeight} incognito={incognito} privateCount={privateCount} onCloseIncognito={onCloseIncognito} onCloseAll={onCloseAll} chromeStyle={chromeStyle} onQuery={onQuery} menusShown={menusShown} onMenu={onMenu} />
+      <MaterialDeckBottomRow shown={shown} barBlocked={barBlocked} inputFenced={inputFenced} safeSide={safeSide} safeBottom={safeBottom} deckHeight={deckHeight} incognito={incognito} privateCount={privateCount} onCloseIncognito={onCloseIncognito} onCloseAll={onCloseAll} chromeStyle={chromeStyle} onQuery={onQuery} menusShown={menusShown} onMenu={onMenu} />
     </>
   );
 }
@@ -109,11 +110,11 @@ export function MaterialDeckTopBar({ safeTop, safeSide, incognito, chromeStyle, 
   );
 }
 
-type BottomProps = Menus & { barBlocked?: boolean; shown: boolean; safeSide: number; safeBottom: number; deckHeight: number; incognito: boolean; privateCount?: number; onCloseIncognito?: () => void; onCloseAll?: () => void; chromeStyle?: AnimatedOpacityStyle; onQuery: (needle: string) => void };
+type BottomProps = Menus & { barBlocked?: boolean; inputFenced?: SharedValue<boolean>; shown: boolean; safeSide: number; safeBottom: number; deckHeight: number; incognito: boolean; privateCount?: number; onCloseIncognito?: () => void; onCloseAll?: () => void; chromeStyle?: AnimatedOpacityStyle; onQuery: (needle: string) => void };
 
 export const materialKeyboardLift = (keyboard: number, safeBottom: number, os: string) => Math.max(0, keyboard + MATERIAL_DECK.keyboardGap - (os === "android" ? 0 : safeBottom) - materialBottomBar.inset);
 
-export function MaterialDeckBottomRow({ shown, barBlocked = false, safeSide, safeBottom, incognito, privateCount = 0, onCloseIncognito, onCloseAll, chromeStyle, onQuery, menusShown, onMenu }: BottomProps) {
+export function MaterialDeckBottomRow({ shown, barBlocked = false, inputFenced, safeSide, safeBottom, incognito, privateCount = 0, onCloseIncognito, onCloseAll, chromeStyle, onQuery, menusShown, onMenu }: BottomProps) {
   const scheme = useDeckScheme(incognito);
   const canReopen = useCanReopen();
   const search = useSearchTabs(shown, incognito, onQuery);
@@ -134,6 +135,7 @@ export function MaterialDeckBottomRow({ shown, barBlocked = false, safeSide, saf
     bar: { isTabOverview: true, scheme, search, incognito, privateCount, onCloseIncognito, onCloseAll, canReopen, menusShown, onMenu, container: { ref: row, onLayout: measure, style: riseStyle } },
     hidden: !shown,
     blocked: !menusShown || barBlocked,
+    fenced: inputFenced,
     measure,
   });
   useEffect(() => {

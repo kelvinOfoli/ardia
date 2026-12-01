@@ -14,7 +14,7 @@ open -g -n "${envs[@]}" "$app" --args --ardia-shell=webui --user-data-dir="$data
   --ardia-background --use-mock-keychain --remote-debugging-port="$port" --remote-allow-origins='*' --enable-logging --v=0 \
   --disable-backgrounding-occluded-windows --mute-audio --profile-directory=Default "$@"
 for _ in $(seq 1 200); do
-  pid=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
+  pid=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | awk 'NR == 1' || true)
   [[ -n "$pid" ]] && { echo "$pid"; exit 0; }
   sleep 0.05
 done

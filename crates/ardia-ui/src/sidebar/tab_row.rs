@@ -1406,9 +1406,13 @@ fn split_pane(
         .when_some(shown, |this, color| this.bg(color))
         .when(fading, |this| this.child(frame_pump()))
         .active(move |style| style.bg(pressed))
-        .on_hover(move |hovered, window, cx| {
-            row_look::set_hovered(&hover_key, &item, *hovered, redraw, window, cx)
-        })
+        .on_hover(crate::sidebar::scroll_hold::held_hover(
+            c.window.id.as_str().to_owned(),
+            format!("split-half:{item}"),
+            move |hovered, window, cx| {
+                row_look::set_hovered(&hover_key, &item, *hovered, redraw, window, cx)
+            },
+        ))
         .on_mouse_down(MouseButton::Left, pick(c, tab, false))
         .on_mouse_up(MouseButton::Left, |_, _, _| {
             crate::press_telemetry::note_press_released()

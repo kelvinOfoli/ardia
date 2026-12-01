@@ -26,4 +26,4 @@ trap 'rm -rf "$keys"' EXIT
 "$tools/apksigner" sign --ks "$keys/release.p12" --ks-type PKCS12 --ks-key-alias "$ANDROID_RELEASE_KEY_ALIAS" \
   --ks-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD --key-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
   --v4-signing-enabled false --out "$signed" "$unsigned"
-"$tools/apksigner" verify --print-certs "$signed" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1
+"$tools/apksigner" verify --print-certs "$signed" | sed -n 's/.*certificate SHA-256 digest: //p' | awk 'NR == 1'

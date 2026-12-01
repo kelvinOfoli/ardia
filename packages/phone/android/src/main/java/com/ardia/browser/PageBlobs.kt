@@ -141,16 +141,26 @@ class PageBlobs(
         synchronized(lock) {
             frames.clear()
             names.clear()
-            for (request in requests.values) request.finish(Piece.Closed)
+            for (request in requests.values) {
+                request.finish(Piece.Closed)
+                if (!request.ended) {
+                    request.ended = true
+                    WebViewTimerHolds.release()
+                }
+            }
             requests.clear()
         }
     }
 
     private fun open(url: String, origin: String, call: DownloadCall): DownloadResponse {
         val token = PageMadeDownloads.newToken()
+        WebViewTimerHolds.hold()
         val request = synchronized(lock) {
             val targets = frames.filterValues { it.origin == origin }
-            if (targets.isEmpty()) throw DownloadRefused(DownloadFailure.Server)
+            if (targets.isEmpty()) {
+                WebViewTimerHolds.release()
+                throw DownloadRefused(DownloadFailure.Server)
+            }
             Request(token, url, origin, targets).also { requests[token] = it }
         }
         try {
@@ -201,6 +211,7 @@ class PageBlobs(
             request.asked.filterKeys { it !== bound }.values.map { it.send to "cancel" } +
                 listOfNotNull(request.boundSend?.let { it to verb })
         }
+        WebViewTimerHolds.release()
         onMain(Runnable { for ((send, said) in sends) runCatching { send("${PageMadeDownloads.PREFIX}$said ${request.token}") } })
     }
 

@@ -36,8 +36,9 @@ export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geo
   const headerStyle = useAnimatedStyle(() => {
     const { pose: p, top } = placed.value;
     const left = p.x - (g.cardWidth * p.scale) / 2;
-    return { zIndex: placed.value.z + 1, opacity: p.header, transform: [{ translateX: left + shownWidth.value - g.cardWidth }, { translateY: top }] };
+    return { opacity: p.header, transform: [{ translateX: left + shownWidth.value - g.cardWidth }, { translateY: top }] };
   });
+  const headerLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z + 1 }));
   const rowStyle = useAnimatedStyle(() => {
     const room = shownWidth.value - materialSize.touchTarget;
     return { opacity: deckHeaderIconReveal(room, tabsLayout.faviconSize), transform: [{ translateX: g.cardWidth - shownWidth.value + MATERIAL_DECK.headerInset }] };
@@ -58,7 +59,7 @@ export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geo
         <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={roles} paintedAs={`deck:${tab.id}`} />
       </Animated.View>
       <Animated.View testID="deckCardBarBand" pointerEvents="none" style={[deckCardStyles.band, { height: bar.height, backgroundColor: tone.bottom ?? theme.canvas }, bandStyle]} />
-      {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+      {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={materialShape.large} /> : null}
     </>
   );
   const shadowStyle = useAnimatedStyle(() => ({ elevation: placed.value.growing ? 0 : MATERIAL_DECK.cardElevation }));
@@ -92,7 +93,7 @@ export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geo
         pointerEvents="none"
         style={[deckCardStyles.reach, { width: g.cardWidth, height: g.cardHeight }, reachStyle]}
       />
-      <Animated.View style={[styles.header, { width: g.cardWidth }, headerStyle]} pointerEvents="box-none">
+      <Animated.View style={[styles.header, { width: g.cardWidth }, headerLayer, headerStyle]} pointerEvents="box-none">
         <FadeView testID="deckHeaderFade" trailing={{ length: DECK_HEADER.trailingFade }} pointerEvents="none" style={[styles.titleArea, { right: materialSize.touchTarget }]}>
           <Animated.View style={[styles.headerRow, rowStyle]}>
             <MaterialCardIcon tab={tab} />

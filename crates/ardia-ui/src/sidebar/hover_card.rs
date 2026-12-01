@@ -54,6 +54,11 @@ pub struct CardState {
     pub leaving: Option<Shown>,
     pub card_hovered: bool,
     pub anchors: HashMap<TabId, Bounds<Pixels>>,
+    pub card: Option<Bounds<Pixels>>,
+    pub exit: Option<Point<Pixels>>,
+    pub aim_generation: u64,
+    pub aiming: bool,
+    pub aim_row: Option<TabId>,
 }
 
 thread_local! {
@@ -157,6 +162,9 @@ pub fn dismiss(window_key: &str, window: &mut Window, cx: &mut App) {
         s.pending = None;
         s.card_hovered = false;
         s.generation += 1;
+        s.aim_generation += 1;
+        s.aiming = false;
+        s.aim_row = None;
         let shown = s.shown.take()?;
         s.leaving = Some(shown);
         s.leave_generation += 1;
@@ -207,7 +215,22 @@ pub fn row_hovered(
         {
             return;
         }
+        let mouse = window.mouse_position();
+        let aiming = with_state(window_key, |s| {
+            let other = s.shown.as_ref().is_some_and(|shown| &shown.tab != tab);
+            let from = s.exit.unwrap_or(mouse);
+            other
+                && s.card
+                    .is_some_and(|card| card_reach(card, from, mouse) == CardReach::Aiming)
+        });
+        if aiming {
+            hold_for_aim(window_key, tab, side, window, cx);
+            return;
+        }
         let showing_other = with_state(window_key, |s| {
+            s.aim_generation += 1;
+            s.aiming = false;
+            s.aim_row = None;
             s.shown.as_ref().is_some_and(|shown| &shown.tab != tab)
         });
         if showing_other {
@@ -216,7 +239,7 @@ pub fn row_hovered(
         let generation = with_state(window_key, |s| {
             s.generation += 1;
             s.pending = Some(tab.clone());
-            s.pointer_moved = false;
+            s.pointer_moved = crate::sidebar::scroll_hold::replaying();
             s.generation
         });
         let key = window_key.to_owned();
@@ -241,6 +264,8 @@ pub fn row_hovered(
                     };
                     s.pending = None;
                     s.leaving = None;
+                    s.exit = None;
+                    s.aiming = false;
                     s.shown = Some(Shown {
                         tab: target.clone(),
                         anchor,
@@ -254,6 +279,9 @@ pub fn row_hovered(
         return;
     }
     let shown = with_state(window_key, |s| {
+        if s.aim_row.as_ref() == Some(tab) {
+            s.aim_row = None;
+        }
         if s.pending.as_ref() == Some(tab) {
             s.pending = None;
             s.generation += 1;
@@ -264,11 +292,11 @@ pub fn row_hovered(
         return;
     };
     let mouse = window.mouse_position();
-    let toward = match side {
-        SidebarSide::Right => mouse.x <= shown.anchor.origin.x,
-        SidebarSide::Left => mouse.x >= shown.anchor.right(),
-    };
-    if !toward {
+    let card = with_state(window_key, |s| {
+        s.exit = Some(mouse);
+        s.card
+    });
+    if left_away_from_card(shown.anchor, card, mouse, side) {
         dismiss(window_key, window, cx);
         return;
     }
@@ -280,7 +308,9 @@ pub fn row_hovered(
             cx.background_executor().timer(wait).await;
             let _ = cx.update(|window, cx| {
                 let stale = with_state(&key, |s| {
-                    !s.card_hovered && s.shown.as_ref().is_some_and(|x| x.generation == generation)
+                    !s.card_hovered
+                        && !s.aiming
+                        && s.shown.as_ref().is_some_and(|x| x.generation == generation)
                 });
                 if stale {
                     dismiss(&key, window, cx);
@@ -288,6 +318,121 @@ pub fn row_hovered(
             });
         })
         .detach();
+}
+
+pub const AIM_HOLD_MS: u64 = 200;
+const EXIT_SLOP: f32 = 1.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardReach {
+    Covered,
+    Aiming,
+    Away,
+}
+
+fn side_of(a: Point<Pixels>, b: Point<Pixels>, p: Point<Pixels>) -> f32 {
+    f32::from(b.x - a.x) * f32::from(p.y - a.y) - f32::from(b.y - a.y) * f32::from(p.x - a.x)
+}
+
+pub fn card_reach(card: Bounds<Pixels>, from: Point<Pixels>, p: Point<Pixels>) -> CardReach {
+    if card.contains(&p) {
+        return CardReach::Covered;
+    }
+    if card.contains(&from) {
+        return CardReach::Away;
+    }
+    let rightward = from.x <= card.origin.x;
+    let near = if rightward {
+        card.origin.x
+    } else {
+        card.right()
+    };
+    if (rightward && p.x < from.x) || (!rightward && p.x > from.x) {
+        return CardReach::Away;
+    }
+    let top = gpui::point(near, card.origin.y);
+    let bottom = gpui::point(near, card.bottom());
+    let a = side_of(from, top, p);
+    let b = side_of(top, bottom, p);
+    let c = side_of(bottom, from, p);
+    if (a < 0.0 || b < 0.0 || c < 0.0) && (a > 0.0 || b > 0.0 || c > 0.0) {
+        CardReach::Away
+    } else {
+        CardReach::Aiming
+    }
+}
+
+pub fn left_away_from_card(
+    anchor: Bounds<Pixels>,
+    card: Option<Bounds<Pixels>>,
+    exit: Point<Pixels>,
+    side: SidebarSide,
+) -> bool {
+    let card_on_right = card.map_or(side == SidebarSide::Left, |card| {
+        card.origin.x >= anchor.right()
+    });
+    let slop = crate::scale::px(EXIT_SLOP);
+    let behind = if card_on_right {
+        exit.x <= anchor.origin.x + slop
+    } else {
+        exit.x >= anchor.right() - slop
+    };
+    behind || exit.y <= anchor.origin.y + slop
+}
+
+fn hold_for_aim(
+    window_key: &str,
+    tab: &TabId,
+    side: SidebarSide,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let aim = with_state(window_key, |s| {
+        s.aim_generation += 1;
+        s.aiming = true;
+        s.aim_row = Some(tab.clone());
+        s.aim_generation
+    });
+    ardia_telemetry::counts::count("hover_card_aim_holds");
+    let key = window_key.to_owned();
+    let tab = tab.clone();
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(AIM_HOLD_MS))
+                .await;
+            let _ = cx.update(|window, cx| {
+                let (current, on_card) = with_state(&key, |s| {
+                    let current = s.aim_generation == aim;
+                    if current {
+                        s.aiming = false;
+                    }
+                    (current, s.card_hovered)
+                });
+                if !current || on_card {
+                    return;
+                }
+                ardia_telemetry::counts::count("hover_card_aim_holds_ended");
+                let still_on_row = with_state(&key, |s| s.aim_row.take().as_ref() == Some(&tab));
+                dismiss(&key, window, cx);
+                if still_on_row {
+                    row_hovered(&key, &tab, true, side, window, cx);
+                    with_state(&key, |s| s.pointer_moved = true);
+                }
+            });
+        })
+        .detach();
+}
+
+pub fn card_probe(window_key: &str) -> AnyElement {
+    let key = window_key.to_owned();
+    canvas(
+        move |bounds, _, _| with_state(&key, |s| s.card = Some(bounds)),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 fn note_anchor(key: &str, tab: &TabId, bounds: Bounds<Pixels>) {
@@ -348,14 +493,19 @@ pub fn attach(
     let redraw = crate::window::panes::redraw_part();
     let host = Arc::clone(c.host);
     if !c.state.settings.show_tab_hover_menu {
+        let row_key = id.as_str().to_owned();
         return row
-            .on_hover(move |hovered, window, cx| {
-                if *hovered {
-                    note_skipped_hover_player(&key, host.as_ref(), &id);
-                }
-                crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
-                row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx)
-            })
+            .on_hover(crate::sidebar::scroll_hold::held_hover(
+                key.clone(),
+                row_key,
+                move |hovered, window, cx| {
+                    if *hovered {
+                        note_skipped_hover_player(&key, host.as_ref(), &id);
+                    }
+                    crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
+                    row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx)
+                },
+            ))
             .tooltip(crate::primitives::controls::tooltip(
                 row_look::plain_tooltip(tab).into(),
                 c.p,
@@ -364,14 +514,18 @@ pub fn attach(
     }
     let side = c.state.settings.sidebar_side;
     let card = card_for(c, tab);
-    row.on_hover(move |hovered, window, cx| {
-        if *hovered {
-            note_skipped_hover_player(&key, host.as_ref(), &id);
-        }
-        crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
-        row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx);
-        row_hovered(&key, &id, *hovered, side, window, cx)
-    })
+    row.on_hover(crate::sidebar::scroll_hold::held_hover(
+        key.clone(),
+        id.as_str().to_owned(),
+        move |hovered, window, cx| {
+            if *hovered {
+                note_skipped_hover_player(&key, host.as_ref(), &id);
+            }
+            crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
+            row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx);
+            row_hovered(&key, &id, *hovered, side, window, cx)
+        },
+    ))
     .on_mouse_move({
         let key = c.window.id.as_str().to_owned();
         let id = tab.id.clone();
@@ -427,6 +581,7 @@ fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
             }
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(card_probe(key))
         .child(body);
     let animated = if entering {
         panel
@@ -466,17 +621,25 @@ pub fn attach_card(
     also: impl Fn(&bool, &mut Window, &mut App) + 'static,
     body: impl FnOnce() -> AnyElement,
 ) -> gpui::Stateful<gpui::Div> {
-    if !c.state.settings.show_tab_hover_menu {
-        return row.on_hover(also);
-    }
     let window_key = c.window.id.as_str().to_owned();
+    if !c.state.settings.show_tab_hover_menu {
+        return row.on_hover(crate::sidebar::scroll_hold::held_hover(
+            window_key,
+            key.as_str().to_owned(),
+            also,
+        ));
+    }
     let side = c.state.settings.sidebar_side;
     let id = key.clone();
     let card = card_shell(c, key, width, body);
-    row.on_hover(move |hovered, window, cx| {
-        also(hovered, window, cx);
-        row_hovered(&window_key, &id, *hovered, side, window, cx)
-    })
+    row.on_hover(crate::sidebar::scroll_hold::held_hover(
+        window_key.clone(),
+        key.as_str().to_owned(),
+        move |hovered, window, cx| {
+            also(hovered, window, cx);
+            row_hovered(&window_key, &id, *hovered, side, window, cx)
+        },
+    ))
     .on_mouse_move({
         let window_key = c.window.id.as_str().to_owned();
         let id = key.clone();
@@ -524,6 +687,7 @@ fn card_shell(
             }
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(card_probe(window_key))
         .child(body());
     let animated = panel
         .with_animation(

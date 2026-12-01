@@ -31,6 +31,32 @@ pub fn page_anchor(c: &Chrome, sidebar_toggle: bool) -> PageAnchor {
     }
 }
 
+fn popover_page(c: &Chrome, page: Rect) -> Rect {
+    if !c.layout.sidebar_shows_address() {
+        return page;
+    }
+    beside_peek(page, c.layout.peek, c.layout.trailing)
+}
+
+pub fn beside_peek(page: Rect, peek: Option<Rect>, trailing: bool) -> Rect {
+    let Some(peek) = peek.filter(|peek| peek.w > 0.0 && peek.h > 0.0) else {
+        return page;
+    };
+    let beside = if trailing {
+        let right = page.right().min(peek.x).max(page.x);
+        Rect::new(page.x, page.y, right - page.x, page.h)
+    } else {
+        let left = page.x.max(peek.right()).min(page.right());
+        Rect::new(left, page.y, page.right() - left, page.h)
+    };
+    if beside.w < WIDEST_PAGE_PANEL + 2.0 * ardia_theme::layout::panel::POPOVER_MARGIN {
+        return page;
+    }
+    beside
+}
+
+const WIDEST_PAGE_PANEL: f32 = HIDDEN_ELEMENTS_WIDTH;
+
 pub fn site_page_of(c: &Chrome, tab: &Tab) -> SitePage {
     c.host
         .site_page(&tab.id)
@@ -46,7 +72,7 @@ pub fn page_layer(
     new_tab_shown: bool,
 ) -> Option<AnyElement> {
     let place = PromptPlace {
-        page,
+        page: popover_page(c, page),
         anchor: page_anchor(c, sidebar_toggle),
         new_tab_shown,
     };
@@ -83,7 +109,7 @@ pub fn popover_layer(
     exit: f32,
 ) -> Option<AnyElement> {
     let place = PromptPlace {
-        page,
+        page: popover_page(c, page),
         anchor: page_anchor(c, sidebar_toggle),
         new_tab_shown: false,
     };
@@ -168,5 +194,36 @@ pub fn closes_on_outside_press(popover: &Popover, zoom_bubble: bool) -> bool {
         Popover::Zoom => !zoom_bubble,
         Popover::Custom(name) => name == HIDDEN_ELEMENTS_POPOVER,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_panels_open_beside_a_peeking_sidebar_like_the_old_app() {
+        let page = Rect::new(0.0, 0.0, 1360.0, 860.0);
+        assert_eq!(beside_peek(page, None, false), page);
+        let peek = Rect::new(8.0, 8.0, 190.0, 844.0);
+        let beside = beside_peek(page, Some(peek), false);
+        assert_eq!((beside.x, beside.w), (198.0, 1162.0));
+        let trailing = Rect::new(1162.0, 8.0, 190.0, 844.0);
+        let beside = beside_peek(page, Some(trailing), true);
+        assert_eq!((beside.x, beside.w), (0.0, 1162.0));
+        let docked_page = Rect::new(200.0, 0.0, 1160.0, 860.0);
+        assert_eq!(beside_peek(docked_page, Some(peek), false), docked_page);
+    }
+
+    #[test]
+    fn a_window_too_narrow_beside_the_peek_keeps_the_panels_inside_it() {
+        let narrow = Rect::new(0.0, 0.0, 500.0, 700.0);
+        let peek = Rect::new(9.0, 9.0, 190.0, 682.0);
+        let placed = beside_peek(narrow, Some(peek), false);
+        assert_eq!(placed, narrow);
+        assert!(
+            placed.right() - placed.x
+                >= HIDDEN_ELEMENTS_WIDTH + 2.0 * ardia_theme::layout::panel::POPOVER_MARGIN
+        );
     }
 }

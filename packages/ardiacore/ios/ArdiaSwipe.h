@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL allowsVerticalMotion;
 @property (nonatomic, readonly) BOOL isPager;
 @property (nonatomic, readonly) BOOL hasNativePager;
+@property (nonatomic, readonly) BOOL mouseSideButtons;
 - (void)pagerInput:(NSString *)phase distance:(CGFloat)distance direction:(int)direction timestamp:(NSTimeInterval)timestamp;
 - (void)swipeEvent:(NSDictionary<NSString *, id> *)event;
 @end
@@ -19,6 +20,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (void)addTarget:(NSView<ArdiaSwipeTarget> *)target;
 + (void)removeTarget:(NSView<ArdiaSwipeTarget> *)target;
+
++ (void)yieldMouseSideButtonsWhen:(nullable BOOL (^)(NSEvent *event))claimedElsewhere;
 
 @end
 

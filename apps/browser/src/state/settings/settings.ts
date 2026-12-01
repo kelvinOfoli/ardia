@@ -164,7 +164,7 @@ export const SETTING_SPECS = {
   spacesFollowAppearance: flag(true),
   adaptTextToColor: flag(true, SYNCED),
   defaultProfileId: text(DEFAULT_PROFILE_ID),
-  showProfileDots: flag(true, SYNCED),
+  showProfileDots: flag(true, SYNCED), mouseButtonsSwitchProfiles: flag(true, SYNCED),
   shortcuts: shaped<Record<string, string[]>>({}, (v) => isRecordOf(v, isStringList), recordOf(STRING_LIST), SYNCED),
   mouseShortcuts: shaped<Record<string, string[]>>({}, (v) => isRecordOf(v, isStringList), recordOf(STRING_LIST), SYNCED),
   openLinksInLittleArdia: flag(true),

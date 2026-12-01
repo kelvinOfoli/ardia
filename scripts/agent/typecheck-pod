@@ -67,7 +67,7 @@ schemes=$pods/xcuserdata/$(id -un).xcuserdatad/xcschemes
 if [[ ! -f "$schemes/$pod.xcscheme" && ! -f "$pods/xcshareddata/xcschemes/$pod.xcscheme" ]]; then
   echo "typecheck-pod: writing the missing scheme $schemes/$pod.xcscheme" >&2
   mkdir -p "$schemes"
-  product=$(grep -oE "productReference = [0-9A-F]+ /\\* $pod \\*/" "$pods/project.pbxproj" | head -1 | awk '{print $3}')
+  product=$(grep -oE "productReference = [0-9A-F]+ /\\* $pod \\*/" "$pods/project.pbxproj" | awk 'NR == 1 { print $3 }')
   file=$(grep -E "^[[:space:]]*$product /\\* $pod \\*/ = \\{isa = PBXFileReference;" "$pods/project.pbxproj" |
     sed -nE 's/.* path = ([^;]+);.*/\1/p' | tr -d '"')
   cat >"$schemes/$pod.xcscheme" <<EOF

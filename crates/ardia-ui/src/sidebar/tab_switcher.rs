@@ -9,8 +9,8 @@ use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, Millis, TabId};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, ModifiersChangedEvent, MouseButton,
-    ParentElement, Pixels, SharedString, Styled, Window, div, prelude::*, rgba,
+    InspectorElementId, IntoElement, LayoutId, MouseButton, ParentElement, Pixels, ScrollEvent,
+    SharedString, Styled, Window, div, prelude::*, rgba,
 };
 
 use crate::msg::{Emit, Msg};
@@ -19,6 +19,8 @@ use crate::primitives::icons::{Icon, icon};
 use crate::window::chrome::Chrome;
 
 pub const COMMIT_ID: &str = "tabSwitcherCommit";
+pub const CLOSE_ROW_ID: &str = "tabSwitcherCloseRow";
+pub const KEY_ID: &str = "tabSwitcherKey";
 pub const MOUNT_AFTER: Duration = Duration::from_millis(70);
 pub const SHOW_AFTER: Duration = Duration::from_millis(140);
 pub const CARD: f32 = 168.0;
@@ -368,6 +370,10 @@ pub struct Switcher {
     pub hovered: Option<usize>,
     pub pointer_moved: bool,
     pub shown_counted: bool,
+    pub revealed: Option<(usize, f32)>,
+    pub wheeled: bool,
+    pub pictured: Option<HashSet<TabId>>,
+    pub late: HashSet<TabId>,
 }
 
 pub fn shown_field(view: TabSwitcherView) -> Option<&'static str> {
@@ -391,15 +397,177 @@ impl Switcher {
             .filter(|i| *i < self.ids.len());
         self.ids.get(pointed.unwrap_or(self.index))
     }
+
+    pub fn content(&self) -> f32 {
+        let n = self.ids.len() as f32;
+        if self.view == TabSwitcherView::CompactList {
+            n * LIST_ROW
+        } else {
+            n * CARD + (n - 1.0).max(0.0) * GAP
+        }
+    }
 }
 
+pub fn scrolled_offset(offset: f32, delta: f32, content: f32, viewport: f32) -> f32 {
+    (offset + delta).clamp(0.0, (content - viewport).max(0.0))
+}
+
+struct SwitcherKeys {
+    _intercept: gpui::Subscription,
+}
+
+impl gpui::Global for SwitcherKeys {}
+
+fn listen_for_keys(cx: &mut App) {
+    if cx.has_global::<SwitcherKeys>() {
+        return;
+    }
+    let intercept = cx.intercept_keystrokes(|event, window, cx| {
+        let target = KEY_TARGETS.with(|targets| {
+            targets
+                .borrow()
+                .get(&window.window_handle().window_id())
+                .cloned()
+        });
+        let Some((key, emit)) = target.filter(|(key, _)| is_open(key)) else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                cancel(&key);
+                window.refresh();
+            }
+            "enter" => {
+                cx.stop_propagation();
+                emit.send(Msg::command(COMMIT_ID), window, cx);
+            }
+            "right" | "left" => {
+                cx.stop_propagation();
+                move_focus(&key, if keystroke.key == "right" { 1 } else { -1 });
+                window.refresh();
+            }
+            "w" if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                cx.stop_propagation();
+                if take_close_press(&key) {
+                    emit.send(Msg::command(CLOSE_ROW_ID), window, cx);
+                }
+            }
+            _ => {}
+        }
+    });
+    cx.set_global(SwitcherKeys {
+        _intercept: intercept,
+    });
+}
+
+pub fn take_close_press(window: &str) -> bool {
+    CLOSE_KEY_DOWN.with(|down| down.borrow_mut().insert(window.to_owned()))
+}
+
+pub fn close_key_up(window: &str) {
+    CLOSE_KEY_DOWN.with(|down| down.borrow_mut().remove(window));
+}
+
+pub fn row_to_close(window: &str, now: Instant) -> Option<TabId> {
+    SWITCHERS.with(|s| {
+        let s = s.borrow();
+        let open = s.get(window)?;
+        if !open.visible(now) {
+            return None;
+        }
+        open.chosen(now).cloned()
+    })
+}
+
+pub fn note_row_closed(state: &BrowserState, window: &str, tab: &TabId) {
+    sync_tabs(state, window);
+    let still_listed = SWITCHERS.with(|s| {
+        s.borrow()
+            .get(window)
+            .is_some_and(|open| open.ids.contains(tab))
+    });
+    if still_listed {
+        CLOSING_ROWS.with(|rows| {
+            rows.borrow_mut()
+                .entry(window.to_owned())
+                .or_default()
+                .insert(tab.clone());
+        });
+    } else {
+        ardia_telemetry::counts::count("tab_switcher_row_closes");
+    }
+}
+
+pub fn note_closed_after_asking(state: &BrowserState, window: &str) {
+    CLOSING_ROWS.with(|rows| {
+        let mut rows = rows.borrow_mut();
+        let Some(waiting) = rows.get_mut(window) else {
+            return;
+        };
+        let before = waiting.len();
+        waiting.retain(|tab| state.tab(tab.as_str()).is_some());
+        for _ in waiting.len()..before {
+            ardia_telemetry::counts::count("tab_switcher_row_closes");
+        }
+        if waiting.is_empty() {
+            rows.remove(window);
+        }
+    });
+}
+
+pub fn note_late_pictures(window: &str, pictured: impl Iterator<Item = TabId>) {
+    SWITCHERS.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(open) = s.get_mut(window) else {
+            return;
+        };
+        let pictured: HashSet<TabId> = pictured.collect();
+        let Some(at_show) = open.pictured.as_ref() else {
+            open.pictured = Some(pictured);
+            return;
+        };
+        let late: Vec<TabId> = pictured
+            .iter()
+            .filter(|id| !at_show.contains(*id) && !open.late.contains(*id))
+            .cloned()
+            .collect();
+        for id in late {
+            ardia_telemetry::counts::count("tab_switcher_pictures_late");
+            open.late.insert(id);
+        }
+    });
+}
+
+pub const PICTURE_SETTLE: Duration = Duration::from_millis(1500);
+
+type Watched = (Option<(TabId, String, bool)>, u64);
+
 thread_local! {
+    static PICTURE_WATCH: RefCell<HashMap<String, Watched>> = RefCell::new(HashMap::new());
+    static CLOSE_KEY_DOWN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static CLOSING_ROWS: RefCell<HashMap<String, HashSet<TabId>>> = RefCell::new(HashMap::new());
+    static KEY_TARGETS: RefCell<HashMap<gpui::WindowId, (String, Emit)>> = RefCell::new(HashMap::new());
     static SWITCHERS: RefCell<HashMap<String, Switcher>> = RefCell::new(HashMap::new());
     static SESSION_START: Millis = ardia_state::store::now_ms();
 }
 
+#[cfg(test)]
+pub(crate) fn peek(window: &str) -> Option<Switcher> {
+    SWITCHERS.with(|s| s.borrow().get(window).cloned())
+}
+
 pub fn is_open(window: &str) -> bool {
     SWITCHERS.with(|s| s.borrow().contains_key(window))
+}
+
+pub fn panel_showing(window: &str) -> bool {
+    SWITCHERS.with(|s| {
+        s.borrow()
+            .get(window)
+            .is_some_and(|open| open.visible(Instant::now()))
+    })
 }
 
 pub enum Step {
@@ -409,17 +577,22 @@ pub enum Step {
     Nothing,
 }
 
-pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) -> Step {
-    let delta = if backward { -1 } else { 1 };
-    let moved = SWITCHERS.with(|s| {
+pub fn move_focus(window: &str, delta: i32) -> bool {
+    SWITCHERS.with(|s| {
         let mut s = s.borrow_mut();
-        let open = s.get_mut(window)?;
+        let Some(open) = s.get_mut(window) else {
+            return false;
+        };
         let n = open.ids.len().max(1) as i64;
         open.index = (open.index as i64 + i64::from(delta)).rem_euclid(n) as usize;
         open.pointer_moved = false;
-        Some(())
-    });
-    if moved.is_some() {
+        true
+    })
+}
+
+pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) -> Step {
+    let delta = if backward { -1 } else { 1 };
+    if move_focus(window, delta) {
         return Step::Moved;
     }
     let order = state.settings.tab_switcher_order;
@@ -456,6 +629,7 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
         return Step::Nothing;
     }
     note_opened(state, window, &ids);
+    CLOSING_ROWS.with(|rows| rows.borrow_mut().remove(window));
     let index = if order == TabSwitcherOrder::Recent {
         if backward { ids.len() - 1 } else { 1 }
     } else {
@@ -473,6 +647,10 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
                 hovered: None,
                 pointer_moved: false,
                 shown_counted: false,
+                revealed: None,
+                wheeled: false,
+                pictured: None,
+                late: HashSet::new(),
             },
         )
     });
@@ -506,6 +684,7 @@ fn note_opened(state: &BrowserState, window: &str, ids: &[TabId]) {
 pub fn commit(state: &BrowserState, window: &str, index: Option<usize>) -> Option<TabId> {
     let now = Instant::now();
     let open = SWITCHERS.with(|s| s.borrow_mut().remove(window))?;
+    close_key_up(window);
     if !open.visible(now) && open.view != TabSwitcherView::None {
         ardia_telemetry::counts::count("tab_switcher_quick_switches");
     }
@@ -523,11 +702,57 @@ pub fn commit(state: &BrowserState, window: &str, index: Option<usize>) -> Optio
 
 pub fn cancel(window: &str) {
     SWITCHERS.with(|s| s.borrow_mut().remove(window));
+    close_key_up(window);
+}
+
+pub fn forget_window(window: &str) {
+    cancel(window);
+    CLOSING_ROWS.with(|rows| rows.borrow_mut().remove(window));
+    KEY_TARGETS.with(|targets| targets.borrow_mut().retain(|_, (key, _)| key != window));
+    PICTURE_WATCH.with(|m| m.borrow_mut().remove(window));
+}
+
+pub fn settle_target(state: &BrowserState, window: &str) -> Option<(u64, TabId)> {
+    let tab = state.active_tab(window)?;
+    let loading = tab.live.loading;
+    let seen = (tab.id.clone(), tab.url.clone(), loading);
+    PICTURE_WATCH.with(|m| {
+        let mut m = m.borrow_mut();
+        let entry = m.entry(window.to_owned()).or_insert((None, 0));
+        if entry.0.as_ref() == Some(&seen) {
+            return None;
+        }
+        entry.0 = Some(seen);
+        entry.1 += 1;
+        (!loading).then(|| (entry.1, tab.id.clone()))
+    })
+}
+
+pub fn settle_current(window: &str, generation: u64) -> bool {
+    PICTURE_WATCH.with(|m| m.borrow().get(window).is_some_and(|w| w.1 == generation))
 }
 
 #[cfg(test)]
 pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![("tab_switcher::SWITCHERS", usize::from(is_open(window)))]
+    vec![
+        ("tab_switcher::SWITCHERS", usize::from(is_open(window))),
+        (
+            "tab_switcher::PICTURE_WATCH",
+            PICTURE_WATCH.with(|m| usize::from(m.borrow().contains_key(window))),
+        ),
+        (
+            "tab_switcher::KEY_TARGETS",
+            KEY_TARGETS.with(|m| m.borrow().values().filter(|(key, _)| key == window).count()),
+        ),
+        (
+            "tab_switcher::CLOSING_ROWS",
+            CLOSING_ROWS.with(|m| usize::from(m.borrow().contains_key(window))),
+        ),
+        (
+            "tab_switcher::CLOSE_KEY_DOWN",
+            CLOSE_KEY_DOWN.with(|m| usize::from(m.borrow().contains(window))),
+        ),
+    ]
 }
 
 fn sync_tabs(state: &BrowserState, window: &str) {
@@ -536,9 +761,11 @@ fn sync_tabs(state: &BrowserState, window: &str) {
         let Some(open) = s.get_mut(window) else {
             return;
         };
+        let active = state.active_tab(window).map(|t| t.id.clone());
         let present: HashSet<TabId> = state
             .view_tabs(window, None)
             .into_iter()
+            .filter(|t| switchable(t) || Some(&t.id) == active.as_ref())
             .map(|t| t.id.clone())
             .collect();
         if open.ids.iter().all(|id| present.contains(id)) {
@@ -613,32 +840,17 @@ impl Element for Watcher {
         window: &mut Window,
         _cx: &mut App,
     ) {
-        let key = self.window.clone();
-        let emit = self.emit.clone();
-        window.on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
-            let held = event.modifiers.control || event.modifiers.platform;
-            if held || !is_open(&key) {
-                return;
-            }
-            emit.send(Msg::command(COMMIT_ID), window, cx);
+        KEY_TARGETS.with(|targets| {
+            targets.borrow_mut().insert(
+                window.window_handle().window_id(),
+                (self.window.clone(), self.emit.clone()),
+            )
         });
+        listen_for_keys(_cx);
         let key = self.window.clone();
-        let emit = self.emit.clone();
-        window.on_key_event(move |event: &KeyDownEvent, phase, window, cx| {
-            if phase != gpui::DispatchPhase::Capture || !is_open(&key) {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "escape" => {
-                    cancel(&key);
-                    cx.stop_propagation();
-                    window.refresh();
-                }
-                "enter" => {
-                    cx.stop_propagation();
-                    emit.send(Msg::command(COMMIT_ID), window, cx);
-                }
-                _ => {}
+        window.on_key_event(move |event: &gpui::KeyUpEvent, _, _, _| {
+            if event.keystroke.key == "w" {
+                close_key_up(&key);
             }
         });
     }
@@ -719,7 +931,55 @@ fn note_pick(overflows: bool) {
     }
 }
 
-fn card(c: &Chrome, tab: &Tab, pick: Pick, colors: &SwitcherColors) -> AnyElement {
+fn wheel(
+    key: String,
+    list: bool,
+    content: f32,
+    viewport: f32,
+) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        let delta = event.delta.pixel_delta(px(LIST_ROW));
+        let along = if list {
+            delta.y
+        } else if delta.x != gpui::Pixels::ZERO {
+            delta.x
+        } else {
+            delta.y
+        };
+        let moved = -crate::scale::points(along);
+        if moved == 0.0 {
+            return;
+        }
+        cx.stop_propagation();
+        let now = Instant::now();
+        let first = SWITCHERS.with(|s| {
+            let mut s = s.borrow_mut();
+            let open = s.get_mut(&key)?;
+            let start = if open.offset.is_nan() {
+                0.0
+            } else {
+                open.offset
+            };
+            open.offset = scrolled_offset(start, moved, content, viewport);
+            open.revealed = Some((open.index, viewport));
+            let first = open.visible(now) && !open.wheeled;
+            open.wheeled |= first;
+            Some(first)
+        });
+        if first == Some(true) {
+            ardia_telemetry::counts::count("tab_switcher_wheel_scrolls");
+        }
+        window.refresh();
+    }
+}
+
+fn card(
+    c: &Chrome,
+    tab: &Tab,
+    pick: Pick,
+    colors: &SwitcherColors,
+    picture: Option<std::sync::Arc<gpui::RenderImage>>,
+) -> AnyElement {
     let Pick {
         index,
         focused,
@@ -765,7 +1025,17 @@ fn card(c: &Chrome, tab: &Tab, pick: Pick, colors: &SwitcherColors) -> AnyElemen
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(tab_glyph(c, tab, ICON_PREVIEW, glyph_color))
+                .map(|this| match picture {
+                    Some(picture) => this.child(
+                        gpui::img(gpui::ImageSource::Render(picture))
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .rounded(px(PREVIEW_RADIUS))
+                            .object_fit(gpui::ObjectFit::Cover),
+                    ),
+                    None => this.child(tab_glyph(c, tab, ICON_PREVIEW, glyph_color)),
+                })
                 .child(
                     div()
                         .absolute()
@@ -904,14 +1174,30 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
     } else {
         open.offset
     };
-    let offset = revealed_offset(open.index, start, size.viewport, item, stride);
-    if (offset - start).abs() > f32::EPSILON || open.offset.is_nan() {
+    let content = open.content();
+    let shown = Some((open.index, size.viewport));
+    let offset = if open.revealed == shown {
+        scrolled_offset(start, 0.0, content, size.viewport)
+    } else {
+        revealed_offset(open.index, start, size.viewport, item, stride)
+    };
+    if (offset - start).abs() > f32::EPSILON || open.offset.is_nan() || open.revealed != shown {
         SWITCHERS.with(|s| {
             if let Some(o) = s.borrow_mut().get_mut(&key) {
                 o.offset = offset;
+                o.revealed = Some((o.index, size.viewport));
             }
         });
     }
+    let pictures: HashMap<TabId, std::sync::Arc<gpui::RenderImage>> = if list {
+        HashMap::new()
+    } else {
+        open.ids
+            .iter()
+            .filter_map(|id| c.host.tab_picture(id).map(|picture| (id.clone(), picture)))
+            .collect()
+    };
+    note_late_pictures(&key, pictures.keys().cloned());
     let items: Vec<AnyElement> = open
         .ids
         .iter()
@@ -927,7 +1213,7 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             Some(if list {
                 list_row(c, tab, pick, &colors)
             } else {
-                card(c, tab, pick, &colors)
+                card(c, tab, pick, &colors, pictures.get(id).cloned())
             })
         })
         .collect();
@@ -954,6 +1240,16 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             .border_color(c.p.popover_border)
             .shadow(vec![shadow(gpui::black().opacity(0.45), 14.0, 32.0)])
             .occlude()
+            .on_mouse_down_out({
+                let key = key.clone();
+                move |_, window, _| {
+                    if is_open(&key) {
+                        cancel(&key);
+                        ardia_telemetry::counts::count("tab_switcher_dismissed_by_click");
+                        window.refresh();
+                    }
+                }
+            })
             .child(watcher)
             .child(
                 div()
@@ -967,6 +1263,9 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
                     }))
                     .h(px(if list { size.viewport } else { row_height() }))
                     .overflow_hidden()
+                    .when(overflows, |this| {
+                        this.on_scroll(wheel(key.clone(), list, content, size.viewport))
+                    })
                     .child(strip),
             )
             .into_any_element(),

@@ -115,6 +115,7 @@ fi
 
 exec 9> "$base/clone.lock"
 flock -w "${ARDIA_BUILD_WAIT:-1800}" 9 || { echo "the build clone stayed busy" >&2; exit 75; }
+[ -e "$src/.git/index.lock" ] && { echo "clearing a stale git index lock a killed run left in the build clone" >&2; rm -f "$src/.git/index.lock"; }
 cpuTicks() { local total=0 pid; for pid in "$@"; do [ -r "/proc/$pid/stat" ] && total=$(( total + $(awk '{ print $14 + $15 }' "/proc/$pid/stat" 2>/dev/null || echo 0) )); done; echo "$total"; }
 others() {
   local pids before
@@ -191,10 +192,10 @@ print(f"{total - failed} of {total} passed")
 SUMMARY
 echo "tests took $(( $(date +%s) - started )) s"
 if [ "$device" = "build" ] && [ "$status" = "0" ]; then
-  built="$(find "$src/packages/phone/android/build/outputs/apk/androidTest" -name "*.apk" | head -1)"
+  built="$(find "$src/packages/phone/android/build/outputs/apk/androidTest" -name "*.apk" | awk 'NR == 1')"
   [ -n "$built" ] && cp "$built" "$testApp" && echo "test app: $testApp ($(sha256sum "$testApp" | cut -c1-12))"
 fi
 if [ "$status" != "0" ]; then
-  grep -E "^e: |What went wrong|error:" "$base/test.log" | head -20 >&2 || true
+  grep -E "^e: |What went wrong|error:" "$base/test.log" | awk 'NR <= 20' >&2 || true
   exit 1
 fi

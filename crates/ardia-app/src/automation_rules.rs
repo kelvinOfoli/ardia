@@ -37,6 +37,7 @@ struct Loaded {
 struct RuleSlot {
     loaded: Mutex<Option<Loaded>>,
     refreshing: AtomicBool,
+    notices: Mutex<crate::approval_notices::Notices>,
 }
 
 type RuleSlots = std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<RuleSlot>>;
@@ -53,7 +54,19 @@ fn slot_for(config: &Path, data: &Path) -> std::sync::Arc<RuleSlot> {
 }
 
 fn refresh_in_background(slot: std::sync::Arc<RuleSlot>, config: PathBuf, data: PathBuf) {
+    refresh_in_background_then(slot, config, data, None);
+}
+
+fn refresh_in_background_then(
+    slot: std::sync::Arc<RuleSlot>,
+    config: PathBuf,
+    data: PathBuf,
+    then: Option<Box<dyn FnOnce() + Send>>,
+) {
     if slot.refreshing.swap(true, Ordering::AcqRel) {
+        if let Some(then) = then {
+            then();
+        }
         return;
     }
     let running = slot.clone();
@@ -66,6 +79,9 @@ fn refresh_in_background(slot: std::sync::Arc<RuleSlot>, config: PathBuf, data: 
             let _scope = scope.enter();
             refresh_detached(&running.loaded, &config, &data);
             running.refreshing.store(false, Ordering::Release);
+            if let Some(then) = then {
+                then();
+            }
         });
     if spawned.is_err() {
         slot.refreshing.store(false, Ordering::Release);
@@ -242,7 +258,7 @@ fn now_ms() -> f64 {
 }
 
 impl AppCoordinator {
-    fn rule_dirs(&self) -> Option<(PathBuf, PathBuf)> {
+    pub(crate) fn rule_dirs(&self) -> Option<(PathBuf, PathBuf)> {
         let data = self.config.data_dir.clone()?;
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let config =
@@ -299,9 +315,34 @@ impl AppCoordinator {
             return;
         };
         let slot = slot_for(&config, &data);
+        let weak = self.weak();
+        let notice: Box<dyn FnOnce() + Send> = Box::new(move || {
+            if let Some(c) = weak.upgrade() {
+                c.post(|c| c.check_approval_notices(true));
+            }
+        });
         if slot.loaded.lock().is_none() {
-            refresh_in_background(slot, config, data);
+            refresh_in_background_then(slot, config, data, Some(notice));
+        } else {
+            notice();
         }
+    }
+
+    pub(crate) fn with_rule_notices<R>(
+        &self,
+        run: impl FnOnce(&[HookSpec], &Approvals, &mut crate::approval_notices::Notices) -> R,
+    ) -> Option<R> {
+        let (config, data) = self.rule_dirs()?;
+        let (hooks, approvals) =
+            self.with_rules(|loaded| (loaded.hooks.clone(), loaded.approvals.clone()))?;
+        let slot = slot_for(&config, &data);
+        let mut notices = slot.notices.lock();
+        Some(run(&hooks, &approvals, &mut notices))
+    }
+
+    pub(crate) fn rule_notices_waiting(&self) -> bool {
+        self.rule_dirs()
+            .is_some_and(|(config, data)| slot_for(&config, &data).notices.lock().waiting_release())
     }
 
     fn offered_rules(&self, loaded: &Loaded) -> Vec<ApprovalRule> {

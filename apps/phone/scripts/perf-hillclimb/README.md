@@ -1,8 +1,9 @@
 perf-hillclimb: the measuring stick for the phone app's motion, speed and resource use
 
-  apps/phone/scripts/perf-hillclimb/hillclimb android <label> [--commit SHA] [--apk PATH] [--only a,b]
+  apps/phone/scripts/perf-hillclimb/hillclimb android <label> [--commit SHA] [--apk PATH] [--only a,b] [--require-calm]
   apps/phone/scripts/perf-hillclimb/hillclimb android-window <label> <scenario> <part> <seconds> [--fresh]
   apps/phone/scripts/perf-hillclimb/hillclimb ios <label> [--commit SHA] [--app PATH-ON-MAC] [--only a,b] [--device UDID]
+                                                  [--require-calm] [--calm-wait SECS] [--calm-load FACTOR]
   apps/phone/scripts/perf-hillclimb/hillclimb bundle <android|ios> <label>
   apps/phone/scripts/perf-hillclimb/hillclimb scenarios
 
@@ -53,6 +54,8 @@ Every scenario's window is checked against a PAGELAB line its inputs should caus
 a tab swipe accepted, the tray opening, the sheet dragged, the deck pulled, the launch probe); a window that falls
 short is marked invalid in summary.md, and the run exits non-zero naming it (a physical iPhone's windows skip this
 check, since its PAGELAB log isn't read). A partial `--only` run on another device than the label's is refused.
+An Android window is also marked invalid when its MIUIInput touch downs come from more than one input device (another
+process, such as a second agent's touch jar, drove the phone during it) or don't match the touches its schedule sent.
 A window whose log shows the app's build line (`PAGELAB build` on Android, `ARDIA build` on iPhone, logged at each
 launch) for another commit than the bundle's is marked invalid the same way. Every capture starts with a warm-up: the
 app launched onto the long page, then a wait so one-time hints (Android's "Swipe the bar sideways" toast after a
@@ -75,8 +78,19 @@ end is used as the end of the last stillness only when the recorder was still ru
 150 s against screenrecord's 170 s limit). A failed analysis is reported on its part and retried on the next
 `bundle` run; a recording that never started or failed to transfer is reported on its part and can't be retried,
 so recapture that scenario or window under the same build; and a partial `--only` run of another build into an existing label is refused. Memory is taken after the warm-up, after each scenario (with the app's pid) and at the end. It is in MB for the process tree: the
-app plus every WebView renderer on Android (PSS), the app and the simulator's WebKit processes on iPhone (RSS), with
-agent-device's runner, test runners and the app's extensions (widgets) listed as excluded. A physical iPhone's
+app plus every WebView renderer on Android (PSS), and the app and the simulator's WebKit processes on iPhone as
+phys_footprint (`footprint` on the Mac: what iOS's memory limit counts, compressed and swapped pages included, so the
+Mac's own memory pressure doesn't move it; RSS is kept beside it as a secondary figure, since it falls when the Mac
+compresses or swaps), with agent-device's runner, test runners and the app's extensions (widgets) listed as excluded.
+The capture host (the Mac running the simulator, or corex on Android's adb side) is sampled before and after every
+scenario: load average, swap used and memory free. A scenario's timings are marked "host under load" in summary.md
+when the 1-minute load is over --calm-load (default 1) times the host's cores, or swap grows more than 128 MB during
+it. --require-calm waits up to --calm-wait seconds (default 180) before each scenario for two samples 10 s apart
+showing load under that line, at least 20% memory free and swap growing under 64 MB (a busy or unread sample starts
+the count again, so --calm-wait under 10 s always refuses), then refuses to go on. The agentos windows
+(`android-window`: typing and pinch) don't sample the host, so their notes carry no host mark either way. corex
+usually runs at 17 to 24 load on 16 cores from other work, so an Android run there needs --calm-load raised or will
+carry the mark. A physical iPhone's
 memory is agent-device's sample of the Ardia process alone, without WebKit's processes. rater-brief.md is the brief every rater gets, unchanged
 every round, with only the bundle path added. The harness changes no app code and finds nothing by text that a
 redesign moves, apart from the coordinates listed under "When the layout moves".
@@ -102,6 +116,9 @@ launch uses the demo data (ArdiaDemo), so tabs and settings are the same each ru
 Android (POCO F4, serial c39d2814, on corex)
 
   The phone with serial g6vcdmxgydjbrga6 is refused. Run on corex, where adb sees the phones.
+  On a phone other agents share through a turn queue, set PERF_ADB to its wrapper (on the F4:
+  PERF_ADB=/tmp/phone-perf/f4-adb F4_AREA=<your area>): every adb call, screenrecord included, goes through it, and the
+  run stops the moment the wrapper says it isn't your turn.
 
   1. Lease the phone through agentos: install the build with the agentos install tool (phone f4, the APK path
      below). That lease is what keeps other agents off the phone during the run.

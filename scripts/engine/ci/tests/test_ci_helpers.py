@@ -213,6 +213,149 @@ class ArtifactTrustTest(unittest.TestCase):
             self.assertFalse(artifact_store.trusted(self.run_record(**bad), "main"), bad)
 
 
+class RangedDownloadTest(Scratch):
+    def serve(self, body, refuse_first):
+        import http.server
+        import threading
+        seen = {"refused": 0}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/old") and seen["refused"] < refuse_first:
+                    seen["refused"] += 1
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                start, end = 0, len(body) - 1
+                ranged = self.headers.get("Range")
+                if ranged:
+                    first, last = ranged.split("=")[1].split("-")
+                    start, end = int(first), min(int(last), len(body) - 1)
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+                else:
+                    self.send_response(200)
+                self.send_header("Content-Length", str(end - start + 1))
+                self.end_headers()
+                self.wfile.write(body[start:end + 1])
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}", seen
+
+    def test_ranges_assemble_the_whole_file_and_a_refused_url_is_signed_again(self):
+        import artifact_store
+        body = os.urandom(300_000)
+        base, seen = self.serve(body, refuse_first=3)
+        locations = iter([f"{base}/old", f"{base}/new", f"{base}/new", f"{base}/new"])
+        original = (artifact_store.redirect_location, artifact_store.CHUNK)
+        artifact_store.redirect_location = lambda artifact: next(locations)
+        artifact_store.CHUNK = 64_000
+        try:
+            with open(self.tmp / "out.zip", "w+b") as tmp:
+                artifact_store.ranged_download(artifact_store.SignedUrl({"id": 1, "name": "x"}), tmp)
+        finally:
+            artifact_store.redirect_location, artifact_store.CHUNK = original
+        self.assertEqual((self.tmp / "out.zip").read_bytes(), body)
+        self.assertGreaterEqual(seen["refused"], 1)
+
+
+class PublishReuseTest(Scratch):
+    DIGEST = "b" * 64
+
+    def run_published_row(self, status, body="", marker=None):
+        reply = self.tmp / "reply"
+        reply.write_text(f"HTTP/2.0 {status} X\r\nContent-Type: application/json\r\n\r\n{body}")
+        (self.tmp / "marker").write_text(json.dumps({"sha256": marker}) if marker else "")
+        write(self.tmp / "bin" / "gh", "#!/bin/bash\n"
+              f"case \"$1 $2\" in\n  'api -i') cat {reply} ;;\n  'release download') cat {self.tmp / 'marker'} ;;\n"
+              "  *) exit 9 ;;\nesac\n", 0o755)
+        source = (CI / "publish.sh").read_text()
+        functions = source[source.index("release_json() {"):source.index("mark_published() {")]
+        script = ("set -euo pipefail\nsleep() { :; }\n" + functions +
+                  "published_row K windows-engine-x64-k a.zip a.zip.sha256 || true\necho fell-through\n")
+        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", platform="win-x64",
+                   dest=str(self.tmp))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+
+    def asset(self, name, digest=True, size=10, state="uploaded"):
+        entry = {"name": name, "size": size, "state": state}
+        if digest:
+            entry["digest"] = "sha256:" + self.DIGEST
+        return entry
+
+    def release(self, *assets, prerelease=True, draft=False):
+        return json.dumps({"prerelease": prerelease, "draft": draft, "assets": list(assets)})
+
+    def finished(self, **changes):
+        return self.release(self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("a.zip.published.json"), **changes)
+
+    def test_a_finished_publish_gives_the_row_of_its_asset(self):
+        r = self.run_published_row(200, self.finished(), marker=self.DIGEST)
+        self.assertIn(f"row-win-x64=K\twindows-engine-x64-k\t{self.DIGEST}", r.stdout)
+        self.assertNotIn("fell-through", r.stdout)
+        self.assertEqual(r.returncode, 0)
+
+    def test_a_missing_release_or_archive_falls_through_to_publishing(self):
+        self.assertIn("fell-through", self.run_published_row(404, '{"message": "Not Found"}').stdout)
+        self.assertIn("fell-through", self.run_published_row(200, self.release(self.asset("other"))).stdout)
+
+    def test_anything_else_stops_the_publish_without_a_row(self):
+        cases = {
+            "server error": (502, "", self.DIGEST),
+            "unparseable": (200, '{"prerelease": true, "assets": null}', self.DIGEST),
+            "asset not an object": (200, '{"prerelease": true, "draft": false, "assets": [42]}', self.DIGEST),
+            "draft": (200, self.finished(draft=True), self.DIGEST),
+            "final release": (200, self.finished(prerelease=False), self.DIGEST),
+            "no digest": (200, self.release(self.asset("a.zip", digest=False), self.asset("a.zip.sha256"),
+                                            self.asset("a.zip.published.json")), self.DIGEST),
+            "upload not finished": (200, self.release(self.asset("a.zip", state="starter"), self.asset("a.zip.sha256"),
+                                                      self.asset("a.zip.published.json")), self.DIGEST),
+            "companion missing": (200, self.release(self.asset("a.zip"), self.asset("a.zip.published.json")), self.DIGEST),
+            "no marker": (200, self.release(self.asset("a.zip"), self.asset("a.zip.sha256")), self.DIGEST),
+            "marker for other bytes": (200, self.finished(), "c" * 64),
+        }
+        for name, (status, body, marker) in cases.items():
+            r = self.run_published_row(status, body, marker)
+            self.assertNotIn("fell-through", r.stdout, name)
+            self.assertNotIn("row-", r.stdout, name)
+            self.assertNotEqual(r.returncode, 0, name)
+
+
+class PublishMarkTest(Scratch):
+    DIGEST = "b" * 64
+
+    def run_mark(self, assets):
+        reply = self.tmp / "reply"
+        reply.write_text("HTTP/2.0 200 OK\r\n\r\n" + json.dumps({"prerelease": True, "draft": False, "assets": assets}))
+        write(self.tmp / "bin" / "gh", "#!/bin/bash\n"
+              f"case \"$1 $2\" in\n  'api -i') cat {reply} ;;\n  'release upload') echo uploaded:$5 ;;\n  *) exit 9 ;;\nesac\n", 0o755)
+        source = (CI / "publish.sh").read_text()
+        functions = source[source.index("release_json() {"):source.index("\ncase \"$platform\" in")]
+        script = "set -euo pipefail\nsleep() { :; }\nkey=K\n" + functions + f"mark_published t a.zip {self.DIGEST} a.zip.sha256 sym.tar.xz\n"
+        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", dest=str(self.tmp))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+
+    def asset(self, name, size=10, state="uploaded", digest=None):
+        return {"name": name, "size": size, "state": state, "digest": "sha256:" + (digest or self.DIGEST)}
+
+    def test_the_marker_goes_up_only_over_a_complete_release_of_these_bytes(self):
+        good = [self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("sym.tar.xz")]
+        self.assertIn("uploaded:", self.run_mark(good).stderr)
+        for name, assets in {
+            "starter companion": [self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("sym.tar.xz", size=0, state="starter")],
+            "missing companion": [self.asset("a.zip"), self.asset("a.zip.sha256")],
+            "other bytes": [self.asset("a.zip", digest="c" * 64), self.asset("a.zip.sha256"), self.asset("sym.tar.xz")],
+        }.items():
+            r = self.run_mark(assets)
+            self.assertNotIn("uploaded:", r.stderr, name)
+            self.assertNotEqual(r.returncode, 0, name)
+
+
 class SnapshotIndexTest(Scratch):
     def listing(self, root, *exclude):
         args = [CI / "snapshot_index.py", "list", "--root", root]
@@ -534,11 +677,11 @@ class PlanTest(Scratch):
             seeded = git("rev-parse", "HEAD")
             icon = next(source for source in plan.resource_sources((repo / "engine/patches/build/ardia_resources.txt").read_bytes())
                         if source.endswith(".png"))
-            for path, moved in [(icon, {"linux-x64", "mac-arm64", "win-x64"}),
-                                ("engine/patches/build/domsub-keep-store.txt", {"linux-x64", "mac-arm64", "win-x64"}),
-                                ("engine/patches/build/ardia_namesub.py", {"linux-x64", "mac-arm64", "win-x64"}),
-                                ("scripts/windows/engine/03-helium.py", {"win-x64"}),
-                                ("apps/browser/windows/Ardia/Ardia.ico", {"win-x64"})]:
+            for path, moved in [(icon, {"linux-x64", "mac-arm64", "win-x64", "win-arm64"}),
+                                ("engine/patches/build/domsub-keep-store.txt", {"linux-x64", "mac-arm64", "win-x64", "win-arm64"}),
+                                ("engine/patches/build/ardia_namesub.py", {"linux-x64", "mac-arm64", "win-x64", "win-arm64"}),
+                                ("scripts/windows/engine/03-helium.py", {"win-x64", "win-arm64"}),
+                                ("apps/browser/windows/Ardia/Ardia.ico", {"win-x64", "win-arm64"})]:
                 with open(repo / path, "ab") as f:
                     f.write(b"\n")
                 after = {name: plan.generation(name) for name in plan.SEED_INPUTS}

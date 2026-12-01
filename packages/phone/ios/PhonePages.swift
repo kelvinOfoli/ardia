@@ -31,6 +31,7 @@ final class PhonePages {
   var shareGeneration = 0
   private(set) var media: WebMedia?
   private var shownPageID: String?
+  private var leaveObservers: [NSObjectProtocol] = []
 
   private struct PendingPopup {
     var tabID: UUID?
@@ -63,6 +64,7 @@ final class PhonePages {
     engine = WebEngine(tabs: tabs, blocker: blocker, preferences: BrowsingPreferences(defaults: defaults, sitePermissions: permissions))
     engine.openExternalURL = { url in UIApplication.shared.open(url) }
     engine.onPageDarkChange = { [weak self] dark in self?.pageSink?(["name": "pages.dark", "dark": dark]) }
+    tabs.onWritesFailing = { [weak self] in self?.pageSink?(["name": "pages.tabWritesFailed"]) }
     blocker.onScriptletPage = { [weak self] isPrivate in self?.pageSink?(["name": "pages.scriptlets", "isPrivate": isPrivate]) }
     engine.openUniversalLink = { url in await UIApplication.shared.open(url, options: [.universalLinksOnly: true]) }
     engine.onVisit = { [weak self] tabID, visit in
@@ -90,10 +92,19 @@ final class PhonePages {
     engine.downloads.onOutcome = { [weak self] outcome, id in self?.downloadFinished(outcome, id: id) }
     watchBlocking(generation: 0)
     watchShareRequests(generation: 0)
+    saveWaitingTabsOnLeave(tabs)
     PageSnapshots.sweepPrivateLeftovers()
     Task {
       await blocker.prepare()
       await blocker.refreshIfDue()
+    }
+  }
+
+  private func saveWaitingTabsOnLeave(_ tabs: TabStore) {
+    leaveObservers = [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification].map { name in
+      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak tabs] _ in
+        MainActor.assumeIsolated { tabs?.saveWaitingChanges() }
+      }
     }
   }
 

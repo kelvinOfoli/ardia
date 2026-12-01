@@ -609,6 +609,17 @@ fn opened_tab_as(
         .expect("an engine window");
     let from = lab.app.engine_tab(opener).expect("the opener's page");
     let before: Vec<TabId> = lab.state().tabs.keys().cloned().collect();
+    if disposition == "foreground_tab" {
+        lab.engine
+            .simulate_page_message(
+                from,
+                "newTabLink",
+                &serde_json::json!({ "url": url }).to_string(),
+                "",
+                true,
+            )
+            .expect("the page notes the clicked link");
+    }
     let made = lab
         .engine
         .simulate_link_tab(window, from, disposition)

@@ -1,6 +1,6 @@
 id: flex-text-without-min-width
 language: rust
-severity: warning
+severity: error
 message: "a flex_1 text column without min_w_0 grows to its text's width and pushes neighbours out"
 note: "Add .min_w_0() so the column can shrink and the text wraps or truncates (the consent card and settings overlap bugs). Heuristic: flags flex_1 chains that hold text directly."
 ignores:

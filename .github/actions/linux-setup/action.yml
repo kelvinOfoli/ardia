@@ -9,6 +9,13 @@ inputs:
     description: Part of the apt cache's key, for a job whose later steps install more with scripts/linux/apt-install.sh only on some runs
     required: false
     default: ""
+outputs:
+  apt-cache-key:
+    description: The apt cache's key; the calling job saves ~/.cache/ardia-apt under it after its last apt-install.sh, from trusted events only
+    value: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.week }}
+  apt-cache-hit:
+    description: Whether that key was restored exactly, so there is nothing new to save
+    value: ${{ steps.apt-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -25,7 +32,8 @@ runs:
         list=$(tr ' ' '\n' <<<"$packages" | sed '/^$/d' | sort -u | sha256sum | cut -c1-16)
         { echo "prefix=apt-v1-$ID-$VERSION_ID-$(uname -m)-$GITHUB_JOB${CACHE_KEY:+-$CACHE_KEY}-$list-"; echo "week=$(date -u +%G-%V)"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
         echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+    - id: apt-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ~/.cache/ardia-apt
         key: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.week }}

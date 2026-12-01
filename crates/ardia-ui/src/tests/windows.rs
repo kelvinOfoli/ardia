@@ -768,6 +768,115 @@ fn little_ardia_shows_its_page_and_promotes_to_the_main_window(cx: &mut TestAppC
     assert!(host.calls().contains(&HostCall::LittleToMain(little)));
 }
 
+struct SwitchedLittle {
+    host: Arc<MockUiHost>,
+    main: ardia_state::WindowId,
+    little: ardia_state::WindowId,
+    work: ardia_state::ProfileId,
+    handle: WindowHandle<LittleArdiaWindowView>,
+}
+
+fn little_ardia_beside_a_work_profile(cx: &mut TestAppContext) -> SwitchedLittle {
+    let host = host(cx);
+    let main = host.store().snapshot().window_order[0].clone();
+    let work = host
+        .store()
+        .dispatch(ardia_state::Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("a profile")
+        .profile
+        .expect("a profile id");
+    let state = host.store().snapshot();
+    cx.update(|cx| crate::keybindings::sync(&state, cx));
+    let little = host
+        .open_window(WindowKind::LittleArdia, Some("https://news.example"))
+        .expect("a little window");
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| {
+            open_little_ardia_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: little.clone(),
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("little ardia opens")
+        .downcast::<LittleArdiaWindowView>()
+        .expect("a little ardia window");
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("open");
+    cx.run_until_parked();
+    SwitchedLittle {
+        host,
+        main,
+        little,
+        work,
+        handle,
+    }
+}
+
+impl SwitchedLittle {
+    fn press(&self, cx: &mut TestAppContext, command: &str) {
+        let state = self.host.store().snapshot();
+        let map = state.shortcut_map(ardia_state::shortcuts::Platform::current());
+        let keys =
+            crate::keybindings::keystroke(map.primary(command).expect("bound")).expect("typeable");
+        cx.simulate_keystrokes(self.handle.into(), &keys);
+        cx.run_until_parked();
+    }
+
+    fn shows_the_page_in_work(&self) -> ardia_state::TabId {
+        let state = self.host.store().snapshot();
+        let page = state.active_tab(self.little.as_str()).expect("a page");
+        assert_eq!(page.profile_id, self.work);
+        assert_eq!(page.url, "https://news.example");
+        assert_eq!(state.windows[&self.little].tab_ids, vec![page.id.clone()]);
+        page.id.clone()
+    }
+
+    fn opened_in_work(&self, page: &ardia_state::TabId) {
+        assert!(
+            self.host
+                .calls()
+                .contains(&HostCall::LittleToMain(self.little.clone()))
+        );
+        let state = self.host.store().snapshot();
+        assert!(!state.windows.contains_key(&self.little));
+        assert_eq!(state.tabs[page].window_id, self.main);
+        assert_eq!(state.windows[&self.main].profile_id, self.work);
+        assert_eq!(
+            state.active_tab(self.main.as_str()).map(|t| t.id.clone()),
+            Some(page.clone())
+        );
+    }
+}
+
+#[gpui::test]
+fn little_ardia_opens_in_ardia_in_the_profile_its_keys_switched_to(cx: &mut TestAppContext) {
+    let little = little_ardia_beside_a_work_profile(cx);
+    little.press(cx, "nextProfile");
+    let page = little.shows_the_page_in_work();
+    little.press(cx, "openFile");
+    little.opened_in_work(&page);
+}
+
+#[gpui::test]
+fn little_ardia_open_button_follows_a_profile_picked_by_its_number_key(cx: &mut TestAppContext) {
+    let little = little_ardia_beside_a_work_profile(cx);
+    let pick = format!("switchProfile:{}", little.work);
+    little.press(cx, &pick);
+    let page = little.shows_the_page_in_work();
+    click(cx, little.handle.into(), "little-open");
+    little.opened_in_work(&page);
+}
+
 #[gpui::test]
 fn import_walks_the_old_choose_and_profiles_steps(cx: &mut TestAppContext) {
     use crate::host_data::{ImportBrowser, ImportBrowserProfile};

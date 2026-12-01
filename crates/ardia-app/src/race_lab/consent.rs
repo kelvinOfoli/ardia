@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 
-use ardia_state::TabId;
 use ardia_state::actions::Action;
 use ardia_state::settings::SettingsPatch;
+use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_telemetry::Consent;
 use serde_json::json;
 
@@ -273,4 +273,258 @@ fn unloading_a_top_app_asks_the_page_before_it_leaves_like_a_close() {
             .is_some_and(|t| t.page.has_page()),
         "staying keeps the page"
     );
+}
+
+fn little_ardia_beside_a_work_profile(lab: &Lab, path: &str) -> (WindowId, ProfileId, TabId) {
+    let work = lab
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("a profile")
+        .profile
+        .expect("a profile id");
+    let little = lab
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::LittleArdia,
+            profile: None,
+            url: Some(format!("{}/{path}", lab.origin("little"))),
+            frame: None,
+        })
+        .expect("a Little Ardia")
+        .window
+        .expect("its window");
+    lab.settle();
+    let page = lab
+        .state()
+        .active_tab(little.as_str())
+        .map(|t| t.id.clone())
+        .expect("a page");
+    (little, work, page)
+}
+
+fn switch_profile(lab: &Lab, window: &WindowId, profile: &ProfileId) {
+    let _ = lab.app.dispatch_action(Action::SwitchProfile {
+        window: window.clone(),
+        profile: profile.clone(),
+    });
+    lab.settle();
+}
+
+#[test]
+fn switching_little_ardia_to_another_profile_asks_the_page_before_it_leaves() {
+    let lab = Lab::new(LabOptions::default());
+    let (little, work, page) = little_ardia_beside_a_work_profile(&lab, "form");
+    let url = lab.url_of(&page).expect("a url");
+    let engine_tab = lab.app.engine_tab(&page).expect("the page is live");
+    lab.engine
+        .set_asks_before_leaving(engine_tab, true)
+        .expect("the page can ask");
+    switch_profile(&lab, &little, &work);
+    assert_eq!(
+        lab.engine.leave_prompts(),
+        vec![engine_tab],
+        "the page asks first"
+    );
+    assert!(lab.engine.answer_leave_prompt(engine_tab, false));
+    lab.settle();
+    let state = lab.state();
+    assert_eq!(
+        state.windows[&little].tab_ids,
+        vec![page.clone()],
+        "staying keeps the page"
+    );
+    assert_ne!(state.windows[&little].profile_id, work);
+    assert_eq!(lab.app.engine_tab(&page), Some(engine_tab));
+    switch_profile(&lab, &little, &work);
+    assert_eq!(lab.engine.leave_prompts(), vec![engine_tab]);
+    assert!(lab.engine.answer_leave_prompt(engine_tab, true));
+    lab.settle();
+    let state = lab.state();
+    let shown = state.active_tab(little.as_str()).expect("a page");
+    assert_eq!(shown.profile_id, work);
+    assert_eq!(shown.url, url);
+    assert!(
+        state.tab(page.as_str()).is_none(),
+        "leaving closes the old page"
+    );
+}
+
+#[test]
+fn a_hidden_little_ardia_page_that_asks_never_changes_which_page_the_switch_reopens() {
+    let lab = Lab::new(LabOptions::default());
+    let (little, work, page) = little_ardia_beside_a_work_profile(&lab, "shown");
+    let url = lab.url_of(&page).expect("a url");
+    let form = lab
+        .app
+        .dispatch_action(Action::NewTab {
+            window: little.clone(),
+            tab: ardia_state::NewTab {
+                url: Some(format!("{}/form", lab.origin("little"))),
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("a second page")
+        .tab
+        .expect("its id");
+    lab.settle();
+    lab.activate(&page);
+    let engine_tab = lab.app.engine_tab(&form).expect("the form is live");
+    lab.engine
+        .set_asks_before_leaving(engine_tab, true)
+        .expect("the form can ask");
+    switch_profile(&lab, &little, &work);
+    assert_eq!(lab.engine.leave_prompts(), vec![engine_tab]);
+    assert!(lab.engine.answer_leave_prompt(engine_tab, false));
+    lab.settle();
+    let state = lab.state();
+    assert_eq!(
+        state.windows[&little].tab_ids.len(),
+        2,
+        "staying cancels the whole switch"
+    );
+    assert_ne!(state.windows[&little].profile_id, work);
+    assert_eq!(
+        state.active_tab(little.as_str()).map(|t| t.id.clone()),
+        Some(page),
+        "a cancelled switch shows the page it showed before"
+    );
+    switch_profile(&lab, &little, &work);
+    assert_eq!(lab.engine.leave_prompts(), vec![engine_tab]);
+    assert!(lab.engine.answer_leave_prompt(engine_tab, true));
+    lab.settle();
+    let state = lab.state();
+    let shown = state.active_tab(little.as_str()).expect("a page");
+    assert_eq!(shown.profile_id, work);
+    assert_eq!(shown.url, url, "the page that was shown reopens");
+    assert_eq!(state.windows[&little].tab_ids, vec![shown.id.clone()]);
+}
+
+#[test]
+fn a_little_ardia_switch_one_page_refuses_keeps_every_page_it_asked_alive() {
+    let lab = Lab::new(LabOptions::default());
+    let (little, work, page) = little_ardia_beside_a_work_profile(&lab, "shown");
+    let form = lab
+        .app
+        .dispatch_action(Action::NewTab {
+            window: little.clone(),
+            tab: ardia_state::NewTab {
+                url: Some(format!("{}/form", lab.origin("little"))),
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("a second page")
+        .tab
+        .expect("its id");
+    lab.settle();
+    lab.activate(&page);
+    let live: Vec<_> = [&page, &form]
+        .into_iter()
+        .map(|tab| lab.app.engine_tab(tab).expect("live"))
+        .collect();
+    for engine_tab in &live {
+        lab.engine
+            .set_asks_before_leaving(*engine_tab, true)
+            .expect("it can ask");
+    }
+    switch_profile(&lab, &little, &work);
+    let first = lab.engine.leave_prompts();
+    assert_eq!(first.len(), 1, "one page asks at a time");
+    assert!(lab.engine.answer_leave_prompt(first[0], true));
+    lab.settle();
+    let second = lab.engine.leave_prompts();
+    assert_eq!(second.len(), 1);
+    assert_ne!(second[0], first[0]);
+    assert!(lab.engine.answer_leave_prompt(second[0], false));
+    lab.settle();
+    let state = lab.state();
+    assert_ne!(state.windows[&little].profile_id, work);
+    assert_eq!(state.windows[&little].tab_ids.len(), 2);
+    assert_eq!(
+        [&page, &form].map(|tab| lab.app.engine_tab(tab)),
+        [Some(live[0]), Some(live[1])],
+        "a page that said Leave stays live when another page cancels the switch"
+    );
+    switch_profile(&lab, &little, &work);
+    assert_eq!(
+        lab.engine.leave_prompts().len(),
+        1,
+        "the cancelled switch asks again"
+    );
+}
+
+#[test]
+fn a_little_ardia_switch_whose_profile_went_away_while_asking_keeps_the_page_alive() {
+    let lab = Lab::new(LabOptions::default());
+    let (little, work, page) = little_ardia_beside_a_work_profile(&lab, "form");
+    let engine_tab = lab.app.engine_tab(&page).expect("the page is live");
+    lab.engine
+        .set_asks_before_leaving(engine_tab, true)
+        .expect("the page can ask");
+    switch_profile(&lab, &little, &work);
+    assert_eq!(lab.engine.leave_prompts(), vec![engine_tab]);
+    lab.app
+        .dispatch_action(Action::DeleteProfile { profile: work })
+        .expect("Work is deleted while the page asks");
+    assert!(lab.engine.answer_leave_prompt(engine_tab, true));
+    lab.settle();
+    let state = lab.state();
+    assert_eq!(state.windows[&little].tab_ids, vec![page.clone()]);
+    assert_eq!(
+        lab.app.engine_tab(&page),
+        Some(engine_tab),
+        "a switch that can't happen any more leaves the page alive"
+    );
+}
+
+#[test]
+fn a_hidden_little_ardia_page_of_the_target_profile_asks_once_and_the_switch_goes_through() {
+    let lab = Lab::new(LabOptions::default());
+    let (little, work, page) = little_ardia_beside_a_work_profile(&lab, "shown");
+    let url = lab.url_of(&page).expect("a url");
+    let form = lab
+        .app
+        .dispatch_action(Action::NewTab {
+            window: little.clone(),
+            tab: ardia_state::NewTab {
+                url: Some(format!("{}/form", lab.origin("little"))),
+                profile: Some(work.clone()),
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("a page of Work")
+        .tab
+        .expect("its id");
+    lab.settle();
+    lab.activate(&page);
+    let engine_tab = lab.app.engine_tab(&form).expect("the form is live");
+    lab.engine
+        .set_asks_before_leaving(engine_tab, true)
+        .expect("the form can ask");
+    switch_profile(&lab, &little, &work);
+    assert_eq!(lab.engine.leave_prompts(), vec![engine_tab]);
+    assert!(lab.engine.answer_leave_prompt(engine_tab, false));
+    lab.settle();
+    let state = lab.state();
+    assert_ne!(
+        state.windows[&little].profile_id, work,
+        "staying on a Work page doesn't leave the window in Work"
+    );
+    assert_eq!(
+        state.active_tab(little.as_str()).map(|t| t.id.clone()),
+        Some(page)
+    );
+    switch_profile(&lab, &little, &work);
+    assert_eq!(lab.engine.leave_prompts(), vec![engine_tab]);
+    assert!(lab.engine.answer_leave_prompt(engine_tab, true));
+    lab.settle();
+    assert!(lab.engine.leave_prompts().is_empty(), "one Leave is enough");
+    let state = lab.state();
+    let shown = state.active_tab(little.as_str()).expect("a page");
+    assert_eq!(shown.profile_id, work);
+    assert_eq!(shown.url, url, "the page that was shown reopens");
+    assert_eq!(state.windows[&little].tab_ids, vec![shown.id.clone()]);
 }

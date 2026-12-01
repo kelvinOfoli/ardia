@@ -8,6 +8,7 @@ pub const OLD_APP_FIELDS: &str = include_str!("../old-app-fields.json");
 pub const PORT_FIELDS: &str = include_str!("../port-fields.json");
 pub const ANY_KEY: &str = "*";
 pub const ZERO_FILLED_EVENTS: [&str; 1] = ["usage_counts"];
+pub const SENT_ONLY_WHEN_SET: [&str; 1] = ["usage_counts.menu_sleep_kept_reason"];
 
 #[derive(Debug, Deserialize)]
 pub struct OldEvent {
@@ -96,6 +97,9 @@ pub fn fill_zeros(event: &str, properties: &mut Map<String, Value>) {
         return;
     }
     for field in sent_fields(event) {
+        if SENT_ONLY_WHEN_SET.contains(&format!("{event}.{field}").as_str()) {
+            continue;
+        }
         if !properties.contains_key(*field) {
             properties.insert((*field).to_owned(), json!(0));
         }
@@ -105,6 +109,18 @@ pub fn fill_zeros(event: &str, properties: &mut Map<String, Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_sent_only_when_set_is_never_filled_with_zero() {
+        let mut usage = Map::new();
+        fill_zeros("usage_counts", &mut usage);
+        assert!(!usage.contains_key("menu_sleep_kept_reason"));
+        assert_eq!(usage.get("menu_sleeps_kept_awake"), Some(&json!(0)));
+        for key in SENT_ONLY_WHEN_SET {
+            let (event, field) = key.split_once('.').expect("event.field");
+            assert_eq!(status(event, field), Status::Sent, "{key}");
+        }
+    }
 
     #[test]
     fn both_lists_parse_and_name_only_old_events() {

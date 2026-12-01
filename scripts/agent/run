@@ -16,7 +16,8 @@
 #   --ci             go straight to CI.
 #   --artifact PATH  a repository-relative file or folder the command makes; a CI run sends it back to the same path.
 #   --timeout SECS   how long to wait for the CI run (default 5400). Run this with run_in_background.
-# The run is checked once after 60 s and then every 30 s (AC_RUN_FIRST_POLL, AC_RUN_POLL), 60 s after an API error:
+# The wait reads this Mac's shared CI status cache (scripts/agent/ci-status), so it costs no GitHub calls of its own;
+# only when the cache can't answer does it ask GitHub, after 60 s and then every 30 s (AC_RUN_FIRST_POLL, AC_RUN_POLL):
 # every agent shares one GitHub API budget of 5,000 calls an hour.
 # A passing `scripts/gpui-checks.sh` run on CI that includes fmt and clippy is recorded in the git dir's
 # gpui-checks-ci; scripts/agent/guard-git checks that record against GitHub (the run, its workflow, its commit's Rust
@@ -35,6 +36,8 @@ usage() {
 say() { printf 'run: %s\n' "$*" >&2; }
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
+. "$here/../lib/current-copy.sh"
+refuse_old_copy "$0"
 check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos timeout=5400
 while [[ $# -gt 0 && "$1" != "--" ]]; do
   case "$1" in
@@ -126,7 +129,26 @@ trap cleanup_index EXIT
 cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
 GIT_INDEX_FILE="$index" git add -u >/dev/null 2>&1
 skipped=()
-while IFS= read -r -d '' path; do
+untracked=()
+while IFS= read -r -d '' path; do untracked+=("$path"); done < <(git ls-files -z -o --exclude-standard)
+cache_dirs=()
+for path in ${untracked[@]+"${untracked[@]}"}; do
+  case "$path" in
+    CACHEDIR.TAG) cache_dirs+=("") ;;
+    */CACHEDIR.TAG) cache_dirs+=("${path%/CACHEDIR.TAG}/") ;;
+  esac
+done
+for dir in ${cache_dirs[@]+"${cache_dirs[@]}"}; do skipped+=("${dir:-./} (a build cache, CACHEDIR.TAG)"); done
+in_cache_dir() {
+  local dir
+  for dir in ${cache_dirs[@]+"${cache_dirs[@]}"}; do
+    [ -z "$dir" ] && return 0
+    case "$1" in "$dir"*) return 0 ;; esac
+  done
+  return 1
+}
+for path in ${untracked[@]+"${untracked[@]}"}; do
+  in_cache_dir "$path" && continue
   name=${path##*/}
   if [[ -L "$path" ]]; then
     target=$(readlink -- "$path")
@@ -147,7 +169,7 @@ while IFS= read -r -d '' path; do
     continue
   fi
   GIT_INDEX_FILE="$index" git add -- "$path" >/dev/null 2>&1
-done < <(git ls-files -z -o --exclude-standard)
+done
 for path in ${skipped[@]+"${skipped[@]}"}; do say "left out of the snapshot: $path"; done
 tree=$(GIT_INDEX_FILE="$index" git write-tree) || { say "couldn't snapshot the working tree"; exit 75; }
 head=$(git rev-parse HEAD)
@@ -188,19 +210,43 @@ url=$(printf '%s' "$dispatch" | sed -n 's/.*"html_url":[[:space:]]*"\(https:[^"]
 say "CI run $url (commit ${commit:0:12}, $command_line)"
 
 deadline=$(($(date +%s) + timeout))
-state=""
-pause=${AC_RUN_FIRST_POLL:-60}
-while :; do
-  sleep "$pause"
-  pause=${AC_RUN_POLL:-30}
-  state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=60; }
-  [[ "$state" == completed* ]] && break
-  if (($(date +%s) >= deadline)); then
-    say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"
-    exit 75
-  fi
-done
-conclusion=${state#completed }
+conclusion=""
+if [[ -x "$here/ci-status" ]]; then
+  waited=$(mktemp "${TMPDIR:-/tmp}/agent-run-wait.XXXXXX") || exit 1
+  "$here/ci-status" --run "$run_id" --wait --deadline "$timeout" --json >"$waited" 2>/dev/null
+  case $? in
+    0 | 1) conclusion=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("conclusion") or "")' "$waited" 2>/dev/null) ;;
+    124)
+      rm -f "$waited"
+      say "the CI run is still going after ${timeout}s; it keeps going at $url"
+      exit 75
+      ;;
+  esac
+  rm -f "$waited"
+fi
+limit_pause() {
+  local reset now_s
+  reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql] | map(select(.remaining == 0) | .reset) | max // 0' 2>/dev/null)
+  now_s=$(date +%s)
+  if [[ "$reset" =~ ^[0-9]+$ ]] && ((reset > now_s)); then echo $((reset - now_s + 5)); else echo 60; fi
+}
+if [[ -z "$conclusion" ]]; then
+  state=""
+  pause=${AC_RUN_FIRST_POLL:-60}
+  while :; do
+    sleep "$pause"
+    pause=${AC_RUN_POLL:-30}
+    state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=$(limit_pause); }
+    left=$((deadline - $(date +%s)))
+    ((pause > left)) && pause=$((left > 1 ? left : 1))
+    [[ "$state" == completed* ]] && break
+    if (($(date +%s) >= deadline)); then
+      say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"
+      exit 75
+    fi
+  done
+  conclusion=${state#completed }
+fi
 delete_branch
 
 gh run view "$run_id" --log 2>/dev/null |

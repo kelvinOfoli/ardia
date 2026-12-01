@@ -110,13 +110,14 @@ pub fn report_json(
     speed: f64,
     mime_type: &str,
     profile: &str,
+    private: bool,
     staging: Option<&str>,
     start_time: f64,
 ) -> Value {
     json!({
         "id": id, "url": url, "filename": filename, "path": path, "state": phase.state(),
         "paused": phase.is_paused(), "received": received as f64, "total": total as f64,
-        "speed": speed, "mimeType": mime_type, "profile": profile, "offTheRecord": false,
+        "speed": speed, "mimeType": mime_type, "profile": profile, "offTheRecord": private,
         "staging": staging, "startTime": start_time,
     })
 }
@@ -400,6 +401,7 @@ mod mac {
                     item.speed,
                     &item.mime_type,
                     &item.profile,
+                    item.private,
                     item.staging.as_ref().and_then(|s| s.to_str()),
                     item.started,
                 ),
@@ -1165,11 +1167,32 @@ mod tests {
             1.0,
             "application/zip",
             "",
+            false,
             None,
             0.0,
         );
         assert_eq!(value["state"], "downloading");
         assert_eq!(value["paused"], true);
+        assert_eq!(value["offTheRecord"], false);
+        let private = report_json(
+            "wk-download-2",
+            "https://a.com/g.zip",
+            "g.zip",
+            "/tmp/g.zip",
+            Phase::Paused,
+            5,
+            10,
+            1.0,
+            "application/zip",
+            "work@private-1",
+            true,
+            None,
+            0.0,
+        );
+        assert_eq!(
+            private["offTheRecord"], true,
+            "a private WebKit download says so, so it never lists in a regular window"
+        );
         assert!(handles("wk-download-x"));
         let names: Vec<PathBuf> = placed_candidates(std::path::Path::new("/d/a.txt"))
             .take(3)

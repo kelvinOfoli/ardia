@@ -18,6 +18,7 @@ import com.ardia.browser.BrowserUserAgent
 import com.ardia.browser.PageFilter
 import com.ardia.browser.PageScripts
 import com.ardia.browser.ReadableContent
+import com.ardia.browser.WebViewTimerHolds
 import com.ardia.research.ResearchLink
 import com.ardia.research.ResearchSearch
 import java.io.ByteArrayInputStream
@@ -144,11 +145,12 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
         web.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         web.layout(0, 0, width, height)
         live += web
+        WebViewTimerHolds.hold()
         return web
     }
 
     private fun release(web: WebView) {
-        live -= web
+        if (live.remove(web)) WebViewTimerHolds.release()
         web.stopLoading()
         web.webViewClient = WebViewClient()
         web.destroy()

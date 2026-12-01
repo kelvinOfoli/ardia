@@ -601,6 +601,7 @@ fn observe(
     profile: &str,
     bounds: Bounds<Pixels>,
     animate: bool,
+    still: bool,
 ) -> Option<f32> {
     let top = f32::from(bounds.origin.y);
     let left = f32::from(bounds.origin.x);
@@ -627,11 +628,16 @@ fn observe(
         place.width = f32::from(bounds.size.width);
         place.pass = pass(&key.0);
         place.frame = frame;
-        if busy {
+        if busy || still {
             place.since = None;
-        } else if animate && moved && list_changed(&key.0) && !jumping(key) {
-            place.slide_from = slide_from(current, delta);
-            place.since = Some(motion_clock::now());
+        }
+        if !busy && animate && moved && list_changed(&key.0) && !jumping(key) {
+            if still {
+                ardia_telemetry::counts::count("reduced_motion_still_rows");
+            } else {
+                place.slide_from = slide_from(current, delta);
+                place.since = Some(motion_clock::now());
+            }
         }
         offset_of(place)
     })
@@ -700,7 +706,8 @@ impl Element for Sliding {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let shift = observe(&self.key, &self.profile, bounds, self.animate);
+        let still = cx.reduce_motion();
+        let shift = observe(&self.key, &self.profile, bounds, self.animate, still);
         crate::window::parts::on_reuse(|| {
             let key = self.key.clone();
             let profile = self.profile.clone();
@@ -930,12 +937,14 @@ mod tests {
             "p",
             bounds(0.),
             false,
+            false,
         );
         std::thread::sleep(Duration::from_millis(80));
         observe(
             &(window.to_owned(), TabId::from("last")),
             "p",
             bounds(30.),
+            false,
             false,
         );
         let mut rows: Vec<TabId> = row_frames(window).into_iter().map(|r| r.0).collect();
@@ -946,6 +955,7 @@ mod tests {
             &(window.to_owned(), TabId::from("last")),
             "p",
             bounds(30.),
+            false,
             false,
         );
         let rows: Vec<TabId> = row_frames(window).into_iter().map(|r| r.0).collect();

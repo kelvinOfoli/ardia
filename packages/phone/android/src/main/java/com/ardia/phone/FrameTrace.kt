@@ -29,6 +29,8 @@ internal object FrameTrace {
         return view.isDirty || childDirty
     }
 
+    fun drawnSince(dirtyBefore: List<View>): List<View> = dirtyBefore.filter { !it.isDirty }
+
     fun label(view: View): String {
         val name = view.javaClass.simpleName.ifEmpty { view.javaClass.name.substringAfterLast('.') }
         val described = view.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { " \"${it.take(32)}\"" } ?: ""
@@ -50,20 +52,22 @@ internal object FrameTrace {
         val observer = decor.viewTreeObserver
         val counts = HashMap<String, Int>()
         val lookCounts = HashMap<String, Int>()
-        val lookViews = ArrayList<View>()
         var passes = 0
         var layouts = 0
         var nothing = 0
-        val leaves = ArrayList<View>()
+        val main = Handler(Looper.getMainLooper())
         val predraw = ViewTreeObserver.OnPreDrawListener {
             passes += 1
-            leaves.clear()
+            val leaves = ArrayList<View>()
             dirtyLeaves(decor, leaves)
-            if (leaves.isEmpty()) nothing += 1
-            for (view in leaves) counts.merge(label(view), 1, Int::plus)
-            lookViews.clear()
-            dirtyLook(decor, lookViews)
-            for (view in lookViews) lookCounts.merge(label(view), 1, Int::plus)
+            val looks = ArrayList<View>()
+            dirtyLook(decor, looks)
+            main.post {
+                val drawn = drawnSince(leaves)
+                if (drawn.isEmpty()) nothing += 1
+                for (view in drawn) counts.merge(label(view), 1, Int::plus)
+                for (view in drawnSince(looks)) lookCounts.merge(label(view), 1, Int::plus)
+            }
             true
         }
         val laidOut = ViewTreeObserver.OnGlobalLayoutListener { layouts += 1 }

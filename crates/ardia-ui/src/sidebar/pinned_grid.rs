@@ -725,16 +725,20 @@ fn folder_tile(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32
             this.border(px(1.)).border_color(tokens.drag_border)
         })
         .active(move |style| style.bg(pressed))
-        .on_hover(move |hovered, window, cx| {
-            row_look::set_hovered(
-                &hover_window,
-                &hover_key,
-                *hovered,
-                hover_redraw,
-                window,
-                cx,
-            )
-        })
+        .on_hover(crate::sidebar::scroll_hold::held_hover(
+            hover_window.clone(),
+            format!("folder-tile:{hover_key}"),
+            move |hovered, window, cx| {
+                row_look::set_hovered(
+                    &hover_window,
+                    &hover_key,
+                    *hovered,
+                    hover_redraw,
+                    window,
+                    cx,
+                )
+            },
+        ))
         .on_mouse_down(MouseButton::Left, folders::folder_press(c, folder))
         .on_mouse_down(MouseButton::Right, {
             let emit = c.emit.clone();
@@ -959,7 +963,7 @@ pub fn pinned_grid(c: &Chrome, tiles: &[Arc<Tab>], inner_width: f32, floor: f32)
     let target = GridTarget {
         window: c.window.id.as_str().to_owned(),
         emit: c.emit.clone(),
-        sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+        sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
         cells: cells.len(),
         home,
         inner: inner_width,

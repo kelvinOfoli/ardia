@@ -69,6 +69,13 @@ impl DesktopTransport for LinuxTransport {
             api.abandon_host_calls();
         }
     }
+
+    fn cancel_service_calls(&self) {
+        match self {
+            Self::Api(api) => api.cancel_service_calls(),
+            Self::Services(services) => services.cancel_service_calls(),
+        }
+    }
 }
 
 pub type LinuxEngine = DesktopEngine<LinuxTransport>;

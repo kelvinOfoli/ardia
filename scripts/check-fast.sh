@@ -91,7 +91,7 @@ fi
 
 if [ "$clippy" -eq 1 ]; then
   packages=()
-  for crate in "${crates[@]}"; do packages+=(-p "$crate"); done
+  for crate in "${crates[@]}"; do [ -d "crates/$crate" ] && packages+=(-p "$crate"); done
   step clippy cargo clippy "${packages[@]}" --no-deps --all-targets --message-format=short -- -D warnings
 fi
 wait
@@ -104,7 +104,7 @@ for name in patterns reach fmt clippy; do
     FAIL*)
       failed+=("$name")
       case "$name" in
-        clippy) grep -E '^(crates|error|warning)' "$scratch/$name.log" | grep -v '^warning: build failed' | head -60 ;;
+        clippy) grep -E '^(crates|error|warning)' "$scratch/$name.log" | grep -v '^warning: build failed' | awk 'NR <= 60' ;;
         fmt) head -80 "$scratch/$name.log" ;;
         *) tail -60 "$scratch/$name.log" ;;
       esac

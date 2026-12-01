@@ -739,6 +739,9 @@ pub const ROWS: &[Row] = &[
     row("profiles.showProfileDots", Profiles, "All profiles", "Show the profile switcher in the sidebar", Toggle("showProfileDots"))
         .explains("A dot for each profile, or its icon if you gave it one.")
         .keys("dots pager profile switcher page dots sidebar footer hide show profile dots spaces space icons profile dots switcher emoji symbol arc profile icons"),
+    row("profiles.mouseButtonsSwitchProfiles", Profiles, "All profiles", "Switch profiles with the mouse's back and forward buttons", Toggle("mouseButtonsSwitchProfiles"))
+        .explains("Over the sidebar. Over the page they still go back and forward.")
+        .keys("mouse mouse buttons side buttons back button forward button button 4 button 5 thumb buttons next profile previous profile spaces switch spaces arc logitech mx master"),
     row("profiles.shareTopApps", Profiles, "All profiles", "Share Top Apps", Note)
         .keys("pinned tabs favorites essentials spaces shared"),
     row("profiles.spacesFollowAppearance", Profiles, "All profiles", "Profile colors follow the theme", Toggle("spacesFollowAppearance"))

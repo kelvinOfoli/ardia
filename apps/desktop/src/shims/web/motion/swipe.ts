@@ -20,6 +20,8 @@ const RESUME_JUMP = 1.35;
 const OWNED_MOMENTUM_WAIT = 0.1;
 const MAX_NATIVE_DELTA = 10_000;
 const MAX_NATIVE_POINT = 1_000_000;
+const MOUSE_BACK_BUTTON = 3;
+const MOUSE_FORWARD_BUTTON = 4;
 
 export const SCROLL_GESTURES_CAPABILITY = "shell.scrollGestures";
 export const SCROLL_GESTURE_EVENT = "onScrollGesture";
@@ -36,6 +38,7 @@ export type SwipeTarget = {
   pager: () => { pager: Pager; area: PagerArea } | null;
   onSwipe: (event: SwipeEvent) => void;
   tabId?: () => string | null;
+  mouseSideButtons?: () => boolean;
 };
 
 type State = "idle" | "pending" | "tracking" | "ignored";
@@ -67,6 +70,7 @@ let hostClockOffset = Infinity;
 let ownedMomentum = { armed: false, flowing: false, endedAt: 0, armedAt: 0 };
 let pageGesture: { tabId: string; gesture: number | null; claimed: boolean } | null = null;
 let gestureHost: ArdiaHost | undefined;
+const claimedMouseSideButtons = new Set<number>();
 
 const SEED_FRAME = 1 / 60;
 
@@ -96,12 +100,13 @@ function visible(node: HTMLElement) {
   return true;
 }
 
-function targetAt(x: number, y: number, hit: Element | null, tabId?: string): SwipeTarget | null {
+function targetAt(x: number, y: number, hit: Element | null, tabId?: string, mouseSideButtonsOnly = false): SwipeTarget | null {
   if (!hit) return null;
   let best: SwipeTarget | null = null;
   let bestContainer: HTMLElement | null = null;
   for (const target of targets) {
     if (tabId !== undefined && target.tabId?.() !== tabId) continue;
+    if (mouseSideButtonsOnly && !target.mouseSideButtons?.()) continue;
     const node = target.node();
     const container = node?.parentElement;
     if (!node || !container || !visible(node) || !container.contains(hit)) continue;
@@ -283,6 +288,27 @@ function wheelStep(target: SwipeTarget | null, hit: Element | null, dx: number) 
     width: target.node()?.getBoundingClientRect().width ?? 0,
   });
   return true;
+}
+
+export function onMouseSideButton(e: MouseEvent) {
+  const button = e.button;
+  if (button !== MOUSE_BACK_BUTTON && button !== MOUSE_FORWARD_BUTTON) return;
+  if (e.type !== "mousedown") {
+    if (!claimedMouseSideButtons.has(button)) return;
+    if (e.type === "auxclick") claimedMouseSideButtons.delete(button);
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  claimedMouseSideButtons.delete(button);
+  const target = targetAt(e.clientX, e.clientY, e.target instanceof Element ? e.target : null, undefined, true);
+  if (!target) return;
+  claimedMouseSideButtons.add(button);
+  e.preventDefault();
+  e.stopPropagation();
+  const back = button === MOUSE_BACK_BUTTON;
+  if (!(back ? target.canSwipeBack() : target.canSwipeForward())) return;
+  target.onSwipe({ phase: "swipe", direction: back ? "back" : "forward", distance: 0, dy: 0, velocity: 0, available: true, width: target.node()?.getBoundingClientRect().width ?? 0, mouseButton: true });
 }
 
 function isPrecise(e: WheelEvent) {
@@ -527,6 +553,7 @@ function install() {
   if (installed || typeof window === "undefined") return;
   installed = true;
   window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+  for (const type of ["mousedown", "mouseup", "auxclick"] as const) window.addEventListener(type, onMouseSideButton, { capture: true });
   listenForPageSwipes();
 }
 

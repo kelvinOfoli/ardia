@@ -431,13 +431,17 @@ fn scope_pulse(c: &Chrome, scope: &SearchScope, radius: f32) -> AnyElement {
     };
     let total = RISE_MS + SETTLE_MS;
     let rise_share = RISE_MS as f32 / total as f32;
-    div()
+    let plate = div()
         .absolute()
         .inset_0()
         .rounded(px(radius))
         .bg(ink.alpha(fill))
         .border(px(RING_WIDTH))
-        .border_color(ink.alpha(ring))
+        .border_color(ink.alpha(ring));
+    if crate::sidebar::motion_clock::still() {
+        return plate.opacity(REST).into_any_element();
+    }
+    plate
         .with_animation(
             SharedString::from(format!("scope-pulse:{}:{}", scope.name, scope.host)),
             Animation::new(Duration::from_millis(total)),

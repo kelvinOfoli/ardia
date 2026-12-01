@@ -56,6 +56,14 @@ int gGestureSeq;
 
 id gMonitor;
 
+constexpr NSInteger kMouseBackButton = 3;
+
+constexpr NSInteger kMouseForwardButton = 4;
+
+NSUInteger gHeldMouseSideButtons;
+
+BOOL (^gMouseSideButtonsClaimedElsewhere)(NSEvent *);
+
 __weak NSView<ArdiaSwipeTarget> *gPrepared;
 
 struct OwnedMomentum {
@@ -380,14 +388,49 @@ BOOL HandleDiscreteSwipe(NSWindow *window, NSPoint location, CGFloat deltaX) {
   return YES;
 }
 
+NSEvent *HandleMouseSideButton(NSEvent *event) {
+  const NSInteger button = event.buttonNumber;
+  if (button != kMouseBackButton && button != kMouseForwardButton) return event;
+  const NSUInteger bit = (NSUInteger)1 << button;
+  if (event.type != NSEventTypeOtherMouseDown) {
+    if (!(gHeldMouseSideButtons & bit)) return event;
+    if (event.type == NSEventTypeOtherMouseUp) gHeldMouseSideButtons &= ~bit;
+    return nil;
+  }
+  gHeldMouseSideButtons &= ~bit;
+  NSWindow *window = event.window;
+  if (!window || (gMouseSideButtonsClaimedElsewhere && gMouseSideButtonsClaimedElsewhere(event))) return event;
+  NSView<ArdiaSwipeTarget> *target = nil;
+  BOOL fallback = NO;
+  ResolveHit(window, event.locationInWindow, &target, &fallback, YES);
+  Diag(@{@"diag" : @"mouseSideButton", @"button" : @(button), @"target" : @(target != nil), @"fallback" : @(fallback)});
+  if (!target) return event;
+  gHeldMouseSideButtons |= bit;
+  const BOOL back = button == kMouseBackButton;
+  if (!(back ? target.canSwipeBack : target.canSwipeForward)) return nil;
+  [target swipeEvent:@{
+    @"phase" : @"swipe",
+    @"direction" : back ? @"back" : @"forward",
+    @"distance" : @0,
+    @"dy" : @0,
+    @"velocity" : @0,
+    @"available" : @YES,
+    @"width" : @(NSWidth(target.bounds)),
+    @"mouseButton" : @YES,
+  }];
+  return nil;
+}
+
 }
 
 namespace {
 
 void InstallMonitor() {
   if (gMonitor) return;
-  gMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel | NSEventMaskSwipe
+  gMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel | NSEventMaskSwipe | NSEventMaskOtherMouseDown |
+                                                           NSEventMaskOtherMouseDragged | NSEventMaskOtherMouseUp
                                                    handler:^NSEvent *(NSEvent *event) {
+                                                     if (event.type != NSEventTypeScrollWheel && event.type != NSEventTypeSwipe) return HandleMouseSideButton(event);
                                                      Diag(@{
                                                        @"diag" : @"monitorEntry",
                                                        @"type" : @(event.type),
@@ -424,6 +467,10 @@ void InstallMonitor() {
 
 + (void)removeTarget:(NSView<ArdiaSwipeTarget> *)target {
   [Targets() removeObject:target];
+}
+
++ (void)yieldMouseSideButtonsWhen:(BOOL (^)(NSEvent *))claimedElsewhere {
+  gMouseSideButtonsClaimedElsewhere = [claimedElsewhere copy];
 }
 
 @end

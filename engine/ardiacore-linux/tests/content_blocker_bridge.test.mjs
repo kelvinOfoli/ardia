@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { FILTER_SYNTAX, HOSTILE_STRINGS, LINE_BREAKS, LINE_TERMINATORS, embedded } from "../../../scripts/security/hostile-inputs.mjs";
 
 const bridge = readFileSync(new URL("../content-blocker/ardia-linux-bridge.js", import.meta.url), "utf8");
 const page = readFileSync(new URL("../content-blocker/ardia-linux-bridge.html", import.meta.url), "utf8");
 const EXTENSION = "fajbdaomknpkicfjcpipdmcpoamdmilh";
 const OFF = "/^(?:ardia-blocking-off|)/";
+const MAC_BLOCKER = readFileSync(new URL("../../../packages/ardiacore/ios/ArdiaContentBlocker.mm", import.meta.url), "utf8");
+const MAC_WRITE_RULE = new RegExp(/const savedHidingRule = \/(.+?)\/;/.exec(MAC_BLOCKER)[1].replace(/\\\\/g, "\\"));
 
 function fakeUblock({ ready = true, invalidated = false, stalled = false, silent = [], remote = {}, refused = [] } = {}) {
   const state = {
@@ -407,6 +410,34 @@ test("hiding refuses anything that isn't a plain hiding rule and writes nothing"
   assert.match((await call("hideElements", { filters: ["a.test##.fine", "a.test##div[[x"] })).error, /not a valid selector/);
   assert.equal(ublock.state.userFilters, before);
   assert.deepEqual(ublock.state.core, []);
+});
+
+test("hiding takes exactly the rules the Mac write guard takes, for every shared hostile input", async () => {
+  const { call, ublock } = load();
+  const before = ublock.state.userFilters;
+  let taken = 0;
+  for (const { value } of HOSTILE_STRINGS)
+    for (const selector of [value, ...embedded(value, "div", "p"), `[data-testid="${value}"]`]) {
+      const filter = `a.test##${selector}`;
+      const reply = await call("hideElements", { filters: [filter] });
+      const macTakes = filter.length <= 1024 && MAC_WRITE_RULE.test(filter);
+      if (macTakes && reply.error === undefined) taken++;
+      if (!macTakes) assert.match(reply.error ?? "", /not a hiding rule/, JSON.stringify(filter));
+      else assert.ok(reply.error === undefined || /not a valid selector/.test(reply.error), JSON.stringify(filter));
+    }
+  assert.ok(taken > 0);
+  for (const line of ublock.state.userFilters.slice(before.length).split("\n").filter(Boolean)) {
+    assert.doesNotMatch(line, LINE_TERMINATORS, JSON.stringify(line));
+    assert.ok(MAC_WRITE_RULE.test(line), JSON.stringify(line));
+  }
+});
+
+test("hiding refuses every line terminator and comment opener the Mac refuses", async () => {
+  const { call, ublock } = load();
+  const before = ublock.state.userFilters;
+  for (const smuggled of [...Object.values(LINE_BREAKS).map((b) => `.a${b}${FILTER_SYNTAX.scriptlet}`), `.a/*${FILTER_SYNTAX.scriptlet}*/`, ".a\0", ".a\x7f"])
+    assert.match((await call("hideElements", { filters: [`a.test##${smuggled}`] })).error, /not a hiding rule/, JSON.stringify(smuggled));
+  assert.equal(ublock.state.userFilters, before);
 });
 
 test("restoring drops every trimmed line that matches, then saves and reloads; nothing to drop writes nothing", async () => {

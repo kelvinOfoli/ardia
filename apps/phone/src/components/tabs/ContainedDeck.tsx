@@ -201,10 +201,8 @@ export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, g
     const m = move.value;
     return { transform: [{ translateX: m.x }, { translateY: m.y }, { scale: m.scale }] };
   });
-  const lookStyle = useAnimatedStyle(() => {
-    const l = look.value;
-    return { opacity: l.opacity, borderRadius: l.corner };
-  });
+  const lookStyle = useAnimatedStyle(() => ({ opacity: look.value.opacity }));
+  const lookCorner = useAnimatedStyle(() => ({ borderRadius: look.value.corner }));
   const reachStyle = useAnimatedStyle(() => {
     const r = reach.value;
     return { transform: [{ translateX: r.x }, { translateY: r.y }, { scaleX: r.scaleX }, { scaleY: r.scaleY }] };
@@ -235,7 +233,7 @@ export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, g
       <Animated.View testID="deckCardBarBand" pointerEvents="none" style={[deckCardStyles.band, { height: bar.height, backgroundColor: tone.bottom ?? theme.canvas }, bandStyle]}>
         {design === "original" ? <View testID="deckCardBarShade" style={[StyleSheet.absoluteFill, { backgroundColor: isDarkColor(tone.bottom ?? theme.canvas) ? tabsInk.barShadeOnDark : tabsInk.barShadeOnLight }]} /> : null}
       </Animated.View>
-      {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+      {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={g.cardCorner} /> : null}
     </>
   );
   return (
@@ -245,7 +243,7 @@ export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, g
         needsOffscreenAlphaCompositing
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        style={[deckCardStyles.card, { width: g.cardWidth, height: g.cardHeight, borderColor: theme.cardEdge, backgroundColor: tone.top ?? theme.canvas }, cardZ, lookStyle, moveStyle]}
+        style={[deckCardStyles.card, { width: g.cardWidth, height: g.cardHeight, borderColor: theme.cardEdge, backgroundColor: tone.top ?? theme.canvas }, cardZ, lookCorner, lookStyle, moveStyle]}
       >
         {nativeMenus() ? (
           <DeckCardMenu tab={tab} index={index} onClose={onClose} fill={tone.top ?? theme.canvas} corner={g.cardCorner}>

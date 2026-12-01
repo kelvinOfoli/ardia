@@ -154,21 +154,37 @@ pub struct Landing {
     pub index: Option<usize>,
 }
 
-pub fn finish(window: &WindowId) -> Option<Landing> {
+pub enum Release {
+    Across(Landing),
+    Outside { tab: TabId, at: (f32, f32) },
+}
+
+pub fn release(window: &WindowId) -> Option<Release> {
     with(|c| {
         if c.from.as_ref() != Some(window) {
             return None;
         }
-        let tab = c.tab.take();
+        let tab = c.tab.take()?;
         let point = c.point.take();
         c.from = None;
         let target = point.and_then(|p| over(c, p)).filter(|w| w != window);
         let index = target.as_ref().and_then(|w| c.inserts.get(w).copied());
         c.inserts.clear();
-        Some(Landing {
-            tab: tab?,
-            window: target?,
-            index,
+        if let Some(target) = target {
+            return Some(Release::Across(Landing {
+                tab,
+                window: target,
+                index,
+            }));
+        }
+        let point = point?;
+        let source = c.windows.get(window)?;
+        if source.contains(point) || over(c, point).is_some() {
+            return None;
+        }
+        Some(Release::Outside {
+            tab,
+            at: (point.0 - source.x, point.1 - source.y),
         })
     })
 }
@@ -223,9 +239,52 @@ mod tests {
         assert_eq!(incoming(&b), Some((100.0, 20.0)));
         assert_eq!(incoming(&a), None);
         set_insert(&b, Some(2));
-        let landing = finish(&a).and_then(|l| Some((l.tab, l.window, l.index?)));
+        let landing = match release(&a) {
+            Some(Release::Across(l)) => l.index.map(|i| (l.tab, l.window, i)),
+            _ => None,
+        };
         assert_eq!(landing, Some((tab, b.clone(), 2)));
         assert_eq!(incoming(&b), None);
+    }
+
+    #[test]
+    fn a_drag_released_outside_every_window_tears_off_at_the_pointer() {
+        let a = WindowId::new("tear-a");
+        let b = WindowId::new("tear-b");
+        let rect = |x: f32| ScreenRect {
+            x,
+            y: 100.0,
+            w: 500.0,
+            h: 400.0,
+        };
+        note_bounds(&a, rect(0.0));
+        note_bounds(&b, rect(600.0));
+        let tab = TabId::new("t");
+        moved(&a, &tab, (100.0, 120.0));
+        moved(&a, &tab, (550.0, 160.0));
+        match release(&a) {
+            Some(Release::Outside { tab: torn, at }) => {
+                assert_eq!(torn, tab);
+                assert_eq!(
+                    at,
+                    (550.0, 60.0),
+                    "the point in the source window's own points"
+                );
+            }
+            _ => panic!("released between the windows, the tab tears off"),
+        }
+        moved(&a, &tab, (200.0, 150.0));
+        assert!(
+            release(&a).is_none(),
+            "released inside its own window, nothing tears off"
+        );
+        moved(&a, &tab, (700.0, 150.0));
+        assert!(
+            matches!(release(&a), Some(Release::Across(_))),
+            "over another window, it moves there"
+        );
+        forget_window(&a);
+        forget_window(&b);
     }
 
     #[test]

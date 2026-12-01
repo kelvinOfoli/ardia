@@ -1,4 +1,4 @@
-name: Engine seed (Mac chunk)
+name: Engine seed (Mac runner chunk)
 
 on:
   workflow_call:
@@ -8,6 +8,7 @@ on:
       first: { type: boolean, default: false }
       chunk: { type: number, required: true }
       from: { type: string, required: true }
+      platform: { type: string, default: mac-arm64 }
     outputs:
       done:
         value: ${{ jobs.chunk.outputs.done }}
@@ -42,12 +43,12 @@ jobs:
           fetch-depth: 0
       - name: The checkout is the generation the plan named
         run: |
-          [ "$(python3 -I scripts/engine/ci/plan.py --generation-only --only mac-arm64)" = "value=${{ inputs.generation }}" ] ||
+          [ "$(python3 -I scripts/engine/ci/plan.py --generation-only --only "${{ inputs.platform }}")" = "value=${{ inputs.generation }}" ] ||
             { echo "::error::${{ inputs.sha }} isn't generation ${{ inputs.generation }}"; exit 1; }
       - name: zstd before any cache step, so saves and restores agree on the cache version
         run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
-        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"
+        run: scripts/engine/ci/mac_tree.sh prefix --platform "${{ inputs.platform }}" --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"
       - id: restore
         if: ${{ !inputs.first }}
         env:
@@ -62,13 +63,13 @@ jobs:
           python3 -I scripts/engine/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json" --prefix "$PREFIX"
           python3 -I scripts/engine/ci/artifact_store.py fetch-parts --index "$MAC_PARTS/index.json" --parts "$MAC_PARTS"
       - if: ${{ !inputs.first }}
-        run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
+        run: scripts/engine/ci/mac_tree.sh unpack --platform "${{ inputs.platform }}" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
       - if: inputs.first
-        run: scripts/engine/ci/tree.sh seed --platform mac-arm64 --root "$TREE_ROOT_MAC" --generation "${{ inputs.generation }}"
+        run: scripts/engine/ci/tree.sh seed --platform "${{ inputs.platform }}" --root "$TREE_ROOT_MAC" --generation "${{ inputs.generation }}"
       - id: build
         run: |
           code=0
-          scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes "${{ inputs.first && 200 || 290 }}" || code=$?
+          scripts/engine/ci/tree.sh build --platform "${{ inputs.platform }}" --root "$TREE_ROOT_MAC" --budget-minutes "${{ inputs.first && 200 || 290 }}" || code=$?
           case "$code" in
             0) echo "result=built" >> "$GITHUB_OUTPUT" ;;
             3) echo "result=stopped" >> "$GITHUB_OUTPUT" ;;
@@ -77,7 +78,7 @@ jobs:
       - id: pack
         if: ${{ !cancelled() && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
         run: |
-          scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" \
+          scripts/engine/ci/mac_tree.sh pack --platform "${{ inputs.platform }}" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" \
             --run "${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" --commit "${{ inputs.sha }}" \
             ${{ inputs.first && '--base' || '' }} ${{ steps.build.outputs.result == 'built' && '--complete' || '' }}
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
@@ -111,10 +112,10 @@ jobs:
         with: { name: "${{ steps.pack.outputs.listing }}", path: "${{ env.MAC_PARTS }}/listing", retention-days: 30, compression-level: 0, if-no-files-found: error }
       - if: steps.pack.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}", path: "${{ env.MAC_INDEX }}", retention-days: 30, if-no-files-found: error }
+        with: { name: "${{ steps.prefix.outputs.prefix }}-seed-index", path: "${{ env.MAC_INDEX }}", retention-days: 30, overwrite: true, if-no-files-found: error }
       - if: steps.pack.outcome == 'success' && steps.build.outputs.result == 'built'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}", path: "${{ env.MAC_INDEX }}", retention-days: 30, if-no-files-found: error }
+        with: { name: "${{ steps.prefix.outputs.prefix }}-index", path: "${{ env.MAC_INDEX }}", retention-days: 30, overwrite: true, if-no-files-found: error }
       - name: The chunk's verdict
         if: always()
         env:

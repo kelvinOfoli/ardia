@@ -1,4 +1,4 @@
-type GlassMode = "dark" | "light" | "popover" | "popover-light";
+type GlassMode = "dark" | "light" | "dropdown" | "popover" | "popover-light" | "btn-primary" | "btn-secondary";
 
 type GlassPreset = {
   refract: number;
@@ -6,6 +6,8 @@ type GlassPreset = {
   aberr: number;
   rim: number;
   zoom: number;
+  frostLod: number;
+  frostEdgeLod: number;
   faceOpacity: number;
   faceMaxLumaComp: number;
   faceCm: readonly [readonly number[], readonly number[], readonly number[]];
@@ -22,6 +24,8 @@ const CLEAR_PRESET: GlassPreset = {
   aberr: 10,
   rim: 0.0,
   zoom: 1.07,
+  frostLod: 1.85,
+  frostEdgeLod: 1.0,
   faceOpacity: 0.24,
   faceMaxLumaComp: 0.14,
   faceCm: [
@@ -43,9 +47,26 @@ const CLEAR_PRESET: GlassPreset = {
 const PRESETS: Record<GlassMode, GlassPreset> = {
   dark: CLEAR_PRESET,
   light: CLEAR_PRESET,
+  dropdown: {
+    ...CLEAR_PRESET,
+    zoom: 1.05,
+    frostLod: 3.55,
+    frostEdgeLod: 2.15,
+    faceOpacity: 0.34,
+    faceMaxLumaComp: 0.12,
+    faceCm: [
+      [1.02, 0, 0, 0.06],
+      [0, 1.02, 0, 0.06],
+      [0, 0, 1.04, 0.075],
+    ],
+    edgeBleedOpacity: 0.06,
+    ringShadowOpacity: 0.08,
+  },
   popover: {
     ...CLEAR_PRESET,
     zoom: 1.04,
+    frostLod: 3.2,
+    frostEdgeLod: 2.0,
     faceOpacity: 0.68,
     faceMaxLumaComp: 0.35,
     faceCm: [
@@ -59,6 +80,8 @@ const PRESETS: Record<GlassMode, GlassPreset> = {
   "popover-light": {
     ...CLEAR_PRESET,
     zoom: 1.04,
+    frostLod: 3.2,
+    frostEdgeLod: 2.0,
     faceOpacity: 0.72,
     faceMaxLumaComp: 0.04,
     faceCm: [
@@ -67,6 +90,36 @@ const PRESETS: Record<GlassMode, GlassPreset> = {
       [0, 0, 0.32, 0.61],
     ],
     edgeBleedOpacity: 0.04,
+    ringShadowOpacity: 0.08,
+  },
+  "btn-primary": {
+    ...CLEAR_PRESET,
+    zoom: 1.04,
+    frostLod: 2.8,
+    frostEdgeLod: 1.6,
+    faceOpacity: 0.9,
+    faceMaxLumaComp: 0.25,
+    faceCm: [
+      [0.1, 0, 0, 0.065],
+      [0, 0.1, 0, 0.056],
+      [0, 0, 0.1, 0.048],
+    ],
+    edgeBleedOpacity: 0.05,
+    ringShadowOpacity: 0.12,
+  },
+  "btn-secondary": {
+    ...CLEAR_PRESET,
+    zoom: 1.04,
+    frostLod: 2.8,
+    frostEdgeLod: 1.6,
+    faceOpacity: 0.86,
+    faceMaxLumaComp: 0.04,
+    faceCm: [
+      [0.14, 0, 0, 0.85],
+      [0, 0.14, 0, 0.83],
+      [0, 0, 0.14, 0.78],
+    ],
+    edgeBleedOpacity: 0.05,
     ringShadowOpacity: 0.08,
   },
 };
@@ -120,6 +173,8 @@ uniform vec2 uAberrationDir;
 
 uniform float uFaceOpacity;
 uniform float uFaceMaxLumaComp;
+uniform float uFrostLod;
+uniform float uFrostEdgeLod;
 uniform vec4 uFaceCm0;
 uniform vec4 uFaceCm1;
 uniform vec4 uFaceCm2;
@@ -241,12 +296,17 @@ vec3 applyFaceLumaComp(vec3 c, float comp) {
 
 vec4 sampleFrosted(vec2 uv, float lod) {
   if (lod < 0.1) return sampleScene(uv, 0.0);
-  vec2 o = uTexScale * pow(2.0, lod) * 0.65;
-  vec4 acc = sampleScene(uv, lod) * 0.28;
-  acc += sampleScene(uv + vec2(o.x, o.y), lod) * 0.18;
-  acc += sampleScene(uv + vec2(-o.x, o.y), lod) * 0.18;
-  acc += sampleScene(uv + vec2(o.x, -o.y), lod) * 0.18;
-  acc += sampleScene(uv + vec2(-o.x, -o.y), lod) * 0.18;
+  vec2 o = uTexScale * pow(2.0, lod) * 0.72;
+  vec2 od = o * 0.78;
+  vec4 acc = sampleScene(uv, lod) * 0.24;
+  acc += sampleScene(uv + vec2(o.x, 0.0), lod) * 0.11;
+  acc += sampleScene(uv - vec2(o.x, 0.0), lod) * 0.11;
+  acc += sampleScene(uv + vec2(0.0, o.y), lod) * 0.11;
+  acc += sampleScene(uv - vec2(0.0, o.y), lod) * 0.11;
+  acc += sampleScene(uv + vec2(od.x, od.y), lod) * 0.08;
+  acc += sampleScene(uv + vec2(-od.x, od.y), lod) * 0.08;
+  acc += sampleScene(uv + vec2(od.x, -od.y), lod) * 0.08;
+  acc += sampleScene(uv + vec2(-od.x, -od.y), lod) * 0.08;
   return acc;
 }
 
@@ -286,14 +346,14 @@ float computeKeyFillHighlight(float d, float fw, vec2 grad, float height, float 
   return compressed.x + compressed.y;
 }
 
-vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, float bevelH, float aberrAmt, float keyFillH) {
+vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, float bevelH, float aberrAmt, float keyFillH, float innerFrostLod, float edgeFrostLod) {
   vec2 dispVec = grad * uTexScale;
   float negD = -d;
 
   float invInnerH = 1.0 / max(bevelH, 1e-4);
   float innerDisp = glassProfile(negD, invInnerH, refractAmt);
   vec2 refrUv = baseUv + innerDisp * dispVec;
-  float frostLod = mix(1.75, 0.95, sat((d + bevelH) / max(bevelH, 1.0)));
+  float frostLod = mix(innerFrostLod, edgeFrostLod, sat((d + bevelH) / max(bevelH, 1.0)));
 
   vec3 refracted;
   if (aberrAmt > 0.001) {
@@ -370,7 +430,7 @@ void main() {
   }
 
   vec2 grad = evalBoxGrad(px, halfSize, halfSize, uCornerRadius);
-  vec3 col = shadeGlass(baseUv, d, fw, grad, uInnerRefractionAmount, uInnerRefractionHeight, uAberrationAmount, uKeyFillHeight);
+  vec3 col = shadeGlass(baseUv, d, fw, grad, uInnerRefractionAmount, uInnerRefractionHeight, uAberrationAmount, uKeyFillHeight, uFrostLod, uFrostEdgeLod);
 
   if (uRingShadowOpacity > 0.0) {
     float dRing = evalBoxSdf(px + uRingShadowOffset, halfSize, halfSize, uCornerRadius);
@@ -403,7 +463,9 @@ void main() {
         max(8.0 * uDpr, uInnerRefractionAmount * subScale * 0.75),
         max(8.0 * uDpr, uInnerRefractionHeight * subScale * 0.75),
         max(2.0 * uDpr, uAberrationAmount * subScale * 0.7),
-        max(1.5 * uDpr, uKeyFillHeight * subScale)
+        max(1.5 * uDpr, uKeyFillHeight * subScale),
+        uFrostLod * 0.85,
+        uFrostEdgeLod * 0.85
       );
       col = mix(col, scol, scov);
     }
@@ -869,6 +931,8 @@ const UNIFORM_NAMES = [
   "uAberrationDir",
   "uFaceOpacity",
   "uFaceMaxLumaComp",
+  "uFrostLod",
+  "uFrostEdgeLod",
   "uFaceCm0",
   "uFaceCm1",
   "uFaceCm2",
@@ -1144,6 +1208,8 @@ class QuartzGlPipeline {
 
     gl.uniform1f(this.U.uFaceOpacity, p.faceOpacity);
     gl.uniform1f(this.U.uFaceMaxLumaComp, p.faceMaxLumaComp);
+    gl.uniform1f(this.U.uFrostLod, p.frostLod);
+    gl.uniform1f(this.U.uFrostEdgeLod, p.frostEdgeLod);
     gl.uniform4f(this.U.uFaceCm0, p.faceCm[0][0]!, p.faceCm[0][1]!, p.faceCm[0][2]!, p.faceCm[0][3]!);
     gl.uniform4f(this.U.uFaceCm1, p.faceCm[1][0]!, p.faceCm[1][1]!, p.faceCm[1][2]!, p.faceCm[1][3]!);
     gl.uniform4f(this.U.uFaceCm2, p.faceCm[2][0]!, p.faceCm[2][1]!, p.faceCm[2][2]!, p.faceCm[2][3]!);
@@ -1640,7 +1706,15 @@ export function initLiquidGlass() {
     if (!isPopoverRoot && !isInfoCard && host.closest("[popover][data-liquid-glass]")) continue;
 
     const raw = host.dataset.liquidGlass;
-    const mode: GlassMode = raw === "light" ? "light" : raw === "popover" ? "popover" : "dark";
+    const mode: GlassMode =
+      raw === "light" ||
+      raw === "dropdown" ||
+      raw === "popover" ||
+      raw === "popover-light" ||
+      raw === "btn-primary" ||
+      raw === "btn-secondary"
+        ? raw
+        : "dark";
     const mediaQuery = host.dataset.liquidGlassMedia;
     const media = mediaQuery ? matchMedia(mediaQuery) : null;
     const canvas = document.createElement("canvas");

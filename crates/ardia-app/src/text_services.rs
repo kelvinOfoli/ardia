@@ -161,6 +161,36 @@ pub mod mac {
         *TAG.get_or_init(|| unsafe { msg_send![class!(NSSpellChecker), uniqueSpellDocumentTag] })
     }
 
+    fn attributed(text: &str) -> Option<Retained<AnyObject>> {
+        let string = ns(text);
+        unsafe {
+            let allocated: *mut AnyObject = msg_send![class!(NSAttributedString), alloc];
+            let attributed: *mut AnyObject = msg_send![allocated, initWithString: &*string];
+            Retained::from_raw(attributed)
+        }
+    }
+
+    pub fn appkit_word_boundary(text: &str, from: usize, forward: bool) -> Option<usize> {
+        let attributed = attributed(text)?;
+        let length: usize = unsafe { msg_send![&*attributed, length] };
+        let from = utf8_to_utf16(text, from).min(length);
+        let stop: usize = unsafe {
+            msg_send![&*attributed, nextWordFromIndex: from, forward: Bool::new(forward)]
+        };
+        utf16_range_to_utf8(text, stop.min(length), 0).map(|range| range.start)
+    }
+
+    pub fn appkit_word_around(text: &str, at: usize) -> Option<Range<usize>> {
+        let attributed = attributed(text)?;
+        let length: usize = unsafe { msg_send![&*attributed, length] };
+        if length == 0 {
+            return None;
+        }
+        let at = utf8_to_utf16(text, at).min(length - 1);
+        let range: NSRange = unsafe { msg_send![&*attributed, doubleClickAtIndex: at] };
+        utf16_range_to_utf8(text, range.location, range.length)
+    }
+
     pub fn misspellings(text: &str) -> Vec<Range<usize>> {
         let Some(checker) = spell_checker() else {
             return Vec::new();
@@ -357,6 +387,14 @@ pub mod mac {
 
         fn misspelled_ranges(&self, text: &str) -> Vec<Range<usize>> {
             misspellings(text)
+        }
+
+        fn word_boundary(&self, text: &str, from: usize, forward: bool) -> Option<usize> {
+            appkit_word_boundary(text, from, forward)
+        }
+
+        fn word_around(&self, text: &str, at: usize) -> Option<Range<usize>> {
+            appkit_word_around(text, at)
         }
 
         fn guesses(&self, text: &str, word: Range<usize>) -> Vec<String> {
@@ -606,6 +644,72 @@ pub mod mac {
             let found: *mut AnyObject = msg_send![board, availableTypeFromArray: types];
             !found.is_null()
         })
+    }
+
+    #[cfg(test)]
+    mod word_tests {
+        use super::*;
+
+        fn utf16_stops(text: &str, forward: bool) -> Vec<usize> {
+            let mut at = if forward { 0 } else { text.len() };
+            let mut stops = Vec::new();
+            while let Some(next) = appkit_word_boundary(text, at, forward) {
+                if next == at {
+                    break;
+                }
+                stops.push(utf8_to_utf16(text, next));
+                at = next;
+            }
+            stops
+        }
+
+        #[test]
+        fn word_stops_are_ns_text_views_for_every_script() {
+            let measured: &[(&str, &[usize], &[usize])] = &[
+                (
+                    "\u{6211}\u{559C}\u{6B22}\u{6D4F}\u{89C8}\u{5668}",
+                    &[5, 3, 1, 0],
+                    &[1, 3, 5, 6],
+                ),
+                (
+                    "\u{4ECA}\u{65E5}\u{306F}\u{3044}\u{3044}\u{5929}\u{6C17}\u{3067}\u{3059}",
+                    &[7, 5, 3, 2, 0],
+                    &[2, 3, 5, 7, 9],
+                ),
+                (
+                    "\u{C624}\u{B298}\u{C740} \u{B0A0}\u{C528}\u{AC00} \u{C88B}\u{B2E4}",
+                    &[8, 4, 0],
+                    &[3, 7, 10],
+                ),
+                (
+                    "\u{0E20}\u{0E32}\u{0E29}\u{0E32}\u{0E44}\u{0E17}\u{0E22}\u{0E07}\u{0E48}\u{0E32}\u{0E22}\u{0E19}\u{0E34}\u{0E14}\u{0E40}\u{0E14}\u{0E35}\u{0E22}\u{0E27}",
+                    &[14, 11, 7, 4, 0],
+                    &[4, 7, 11, 14, 19],
+                ),
+                ("hello \u{4E16}\u{754C} world", &[9, 6, 0], &[5, 8, 14]),
+                ("https://example.com/path", &[20, 8, 0], &[5, 19, 24]),
+                ("see foo.bar", &[4, 0], &[3, 11]),
+                ("key:value", &[4, 0], &[3, 9]),
+            ];
+            for (text, back, forward) in measured {
+                assert_eq!(utf16_stops(text, false), *back, "backward through {text:?}");
+                assert_eq!(
+                    utf16_stops(text, true),
+                    *forward,
+                    "forward through {text:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn double_click_takes_appkit_s_word() {
+            assert_eq!(appkit_word_around("example.com", 7), Some(0..11));
+            assert_eq!(appkit_word_around("hello brave world", 8), Some(6..11));
+            assert_eq!(appkit_word_around("", 0), None);
+            let text = "\u{6211}\u{559C}\u{6B22}\u{6D4F}\u{89C8}\u{5668}";
+            let word = appkit_word_around(text, 9).expect("a word");
+            assert_eq!(&text[word], "\u{6D4F}\u{89C8}");
+        }
     }
 
     #[cfg(test)]

@@ -15,7 +15,7 @@ extension PageView {
 
   @MainActor
   func reportDrawnSoon() {
-    guard !drawnSent, drawnTask == nil, window != nil, let page, let webView = hostedWebView, webView.superview === self, !webView.bounds.isEmpty else { return }
+    guard !drawnSent, drawnTask == nil, !parked, window != nil, let page, let webView = hostedWebView, webView.superview === self, !webView.bounds.isEmpty else { return }
     startCoverCap()
     let generation = observing
     drawnTask = Task { @MainActor [weak self, weak webView, weak page] in

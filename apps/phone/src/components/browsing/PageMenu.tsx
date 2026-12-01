@@ -49,7 +49,7 @@ import { useSearchFromDockedMenu, useSearchOpen, useSearchSession } from "../../
 import { cancelSearch } from "../../state/browse/store";
 import { useTab } from "../../state/tabs/hooks";
 import type { BrowserTab } from "../../state/tabs/tabModels";
-import { ConfirmDialog, FloatingMenu, font, iconRoles, MaterialIconButton, menuLayout, PressInPlace, shape, Sheet, smoothCorners, space, stroke, Symbol, tabsMotion, ToggleRow as SharedToggleRow, useDesign, usePressStyle, useTheme, type SymbolName } from "../ui";
+import { concentricRadius, ConfirmDialog, FloatingMenu, font, iconRoles, MaterialIconButton, menuLayout, PressInPlace, shape, Sheet, smoothCorners, space, stroke, Symbol, tabsMotion, ToggleRow as SharedToggleRow, useDesign, usePressStyle, useTheme, type SymbolName } from "../ui";
 import { MaterialPageMenu, MaterialPageMenuItems, MaterialSiteSettingsContent, MaterialSiteSettingsHeader } from "./MaterialPageMenu";
 import { countSearchExpansion, MaterialSearchField, MaterialSearchResults, useMaterialSheetSearch } from "../search/MaterialSearchView";
 import { barAddress } from "./FloatingBar";
@@ -145,7 +145,7 @@ function DrawnPageMenu({ tabId, model, open, onHidden }: PageMenuProps & { model
         {confirmation}
         <LayoutAnimationConfig skipEntering>
           <Animated.View key={page} entering={FadeIn.duration(tabsMotion.surfaceFade)} exiting={FadeOut.duration(tabsMotion.surfaceFade)} style={styles.subpageSwap}>
-            {page === "siteSettings" ? <MenuSiteSettings /> : <PageMenuWords tabId={tabId} model={model} onTranslate={translate} showing={opening} />}
+            {page === "siteSettings" ? <MenuSiteSettings /> : <PageMenuWords tabId={tabId} model={model} onTranslate={translate} showing={opening} edges={SHEET_MENU_EDGES} />}
           </Animated.View>
         </LayoutAnimationConfig>
       </Sheet>
@@ -166,6 +166,8 @@ function DrawnPageMenu({ tabId, model, open, onHidden }: PageMenuProps & { model
     </Sheet>
   );
 }
+
+const SHEET_MENU_EDGES = { top: concentricRadius(menuLayout.sheetRadius, pageMenuCards.padding), bottom: pageMenuCards.groupRadius } as const;
 
 function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, children }: { tabId: string; tab: BrowserTab | null; model: MenuModel; page: MenuPage; open: boolean; onHidden: () => void; onTranslate: () => void; children: ReactNode }) {
   const { height } = useWindowDimensions();
@@ -232,8 +234,9 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
   const labelColor = scheme.onSurface;
   const iconColor = scheme.onSurfaceVariant;
   const barStyle = useAnimatedStyle(() => ({ paddingLeft: 4 * spread.value }));
-  const navStyle = useAnimatedStyle(() => ({ width: DOCKED_BUTTON * 2 * spread.value, opacity: Math.max(0, 2 * spread.value - 1) }));
-  const pinStyle = useAnimatedStyle(() => ({ width: DOCKED_BUTTON * spread.value, opacity: Math.max(0, 2 * spread.value - 1) }));
+  const navWidth = useAnimatedStyle(() => ({ width: DOCKED_BUTTON * 2 * spread.value }));
+  const pinWidth = useAnimatedStyle(() => ({ width: DOCKED_BUTTON * spread.value }));
+  const spreadShown = useAnimatedStyle(() => ({ opacity: Math.max(0, 2 * spread.value - 1) }));
   const reloadSlotStyle = useAnimatedStyle(() => ({ width: materialSize.touchTarget - (materialSize.touchTarget - DOCKED_BUTTON) * spread.value }));
   const expandedStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, 2 * spread.value - 1) }));
   const collapsedStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - 2 * spread.value) }));
@@ -244,7 +247,7 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
       <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants" style={[styles.siteAddressContent, collapsedStyle]}>
         <MaterialAddressContent address={address} scheme={scheme} testID="siteSettingsAddressHost" />
       </Animated.View>
-      <Animated.View testID="dockedPageMenuHistory" style={[styles.siteNavGroup, navStyle]}>
+      <Animated.View testID="dockedPageMenuHistory" style={[styles.siteNavGroup, navWidth, spreadShown]}>
         <DockedMenuButton id="siteSettingsBack" label="Back" icon="chevronLeft" scheme={scheme} enabled={model.back} onPress={menuBack} />
         <DockedMenuButton id="siteSettingsForward" label="Forward" icon="chevronRight" scheme={scheme} enabled={model.forward} onPress={menuForward} />
       </Animated.View>
@@ -256,7 +259,7 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
         </Animated.View>
       </View>
       {syncOffered() ? (
-        <Animated.View style={[styles.siteNavSlot, styles.siteHiddenNav, pinStyle]}>
+        <Animated.View style={[styles.siteNavSlot, styles.siteHiddenNav, pinWidth, spreadShown]}>
           <DockedMenuButton id="dockedPageMenuPin" label={pinned ? "Pinned to Mac" : "Pin to Mac"} icon={pinned ? "starFill" : "star"} scheme={scheme} enabled={model.isWebPage && !tab.isPrivate} selected={pinned} onPress={pinCurrentToMac} />
         </Animated.View>
       ) : null}

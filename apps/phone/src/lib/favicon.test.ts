@@ -56,3 +56,15 @@ test("the first candidate that decodes to a visible icon wins, with the backing 
   assert.equal(usableLook({ tone: "opaque", backing: null }), true);
   assert.equal(usableLook(null), false);
 });
+
+test("once the caller stops wanting the answer, no further candidates are looked up", async () => {
+  let wanted = true;
+  const asked: string[] = [];
+  const look = async (url: string) => {
+    asked.push(url);
+    wanted = false;
+    return { tone: "blank" as const, backing: null };
+  };
+  assert.equal(await firstUsable(["https://a.example/icon.png", "https://a.example/favicon.ico", "https://a.example/apple-touch-icon.png"], look, () => wanted), null);
+  assert.deepEqual(asked, ["https://a.example/icon.png"]);
+});

@@ -88,6 +88,16 @@ pub fn merged_history(engine: Vec<HistoryEntry>, kept: &[HistoryEntry]) -> Vec<H
     list
 }
 
+pub(crate) fn event_engine_profile(event: &ServiceEvent) -> &str {
+    let named = event
+        .payload
+        .get("profile")
+        .and_then(Value::as_str)
+        .or(event.profile.as_deref())
+        .unwrap_or_default();
+    ardia_state::downloads::engine_profile_of_folder(named)
+}
+
 fn owner_of(state: &BrowserState, engine_profile: &str) -> Option<ProfileId> {
     state
         .profile_order
@@ -151,12 +161,7 @@ impl AppCoordinator {
 
     pub(crate) fn engine_history_changed(&self, event: &ServiceEvent) {
         let state = self.store.snapshot();
-        let engine_profile = event
-            .payload
-            .get("profile")
-            .and_then(Value::as_str)
-            .or(event.profile.as_deref())
-            .unwrap_or_default();
+        let engine_profile = event_engine_profile(event);
         let Some(profile) = owner_of(&state, engine_profile) else {
             return;
         };
@@ -195,6 +200,29 @@ impl AppCoordinator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_engine_event_names_its_profile_by_folder_and_finds_its_owner() {
+        let state = BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(
+                ardia_state::persistence::session::LoadOptions::default(),
+            ),
+            1_795_000_000_000,
+        );
+        let default = state.profile_order[0].clone();
+        let folder = "/Users/me/Library/Application Support/com.ardia.browser/Chromium/Default";
+        let event = ServiceEvent {
+            topic: "history.changed".into(),
+            profile: Some(folder.into()),
+            off_the_record: false,
+            payload: json!({ "profile": folder, "changes": [] }),
+        };
+        assert_eq!(event_engine_profile(&event), "");
+        assert_eq!(
+            owner_of(&state, event_engine_profile(&event)),
+            Some(default)
+        );
+    }
 
     #[test]
     fn engine_rows_become_history_entries() {

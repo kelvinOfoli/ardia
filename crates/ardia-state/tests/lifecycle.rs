@@ -636,6 +636,135 @@ fn little_ardia_moves_its_page_into_a_main_window() {
 }
 
 #[test]
+fn little_ardia_switched_to_another_profile_opens_in_ardia_in_that_profile() {
+    let mut w = World::new();
+    let main = w.open();
+    let work = w
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .unwrap();
+    let little = w
+        .act(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: Some(w.default_profile()),
+            url: Some("link.com".into()),
+            frame: None,
+        })
+        .window
+        .unwrap();
+    let closed_before = w.state.closed.tabs.len();
+    w.act(Action::SwitchProfile {
+        window: little.clone(),
+        profile: work.clone(),
+    });
+    let page = w.active(&little);
+    assert_eq!(w.state.windows[&little].tab_ids, vec![page.clone()]);
+    assert_eq!(w.state.tabs[&page].profile_id, work);
+    assert_eq!(w.state.tabs[&page].url, "https://link.com");
+    assert_eq!(w.state.closed.tabs.len(), closed_before);
+    w.act(Action::PromoteLittleArdia {
+        window: little.clone(),
+    });
+    assert!(!w.state.windows.contains_key(&little));
+    assert_eq!(w.state.tabs[&page].window_id, main);
+    assert_eq!(w.state.windows[&main].profile_id, work);
+    assert_eq!(w.active(&main), page);
+    assert_eq!(w.state.focus_order[0], main);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn little_ardia_switching_profile_keeps_the_page_as_it_was_and_records_the_tabs_it_hid() {
+    let mut w = World::new();
+    w.open();
+    let work = w
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .unwrap();
+    let little = w
+        .act(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: None,
+            url: Some("link.com".into()),
+            frame: None,
+        })
+        .window
+        .unwrap();
+    w.act(Action::UpdatePage {
+        tab: w.active(&little),
+        update: PageUpdate {
+            url: Some("data:text/html,<h1>hi there</h1>".into()),
+            title: Some("hi there".into()),
+            favicon: Some(Some("https://link.com/favicon.ico".into())),
+            ..PageUpdate::default()
+        },
+    });
+    let before = w.state.tabs[&w.active(&little)].clone();
+    assert_eq!(before.url, "data:text/html,<h1>hi there</h1>");
+    let hidden = w
+        .act(Action::NewTab {
+            window: little.clone(),
+            tab: NewTab {
+                url: Some("hidden.com".into()),
+                background: true,
+                ..NewTab::default()
+            },
+        })
+        .tab
+        .unwrap();
+    let hidden_url = w.state.tabs[&hidden].url.clone();
+    let closed_before = w.state.closed.tabs.len();
+    w.act(Action::SwitchProfile {
+        window: little.clone(),
+        profile: work.clone(),
+    });
+    let page = w.state.tabs[&w.active(&little)].clone();
+    assert_eq!(w.state.windows[&little].tab_ids, vec![page.id.clone()]);
+    assert_eq!(page.profile_id, work);
+    assert_eq!(page.url, before.url);
+    assert_eq!(page.title, before.title);
+    assert_eq!(page.favicon, before.favicon);
+    let recorded: Vec<&str> = w.state.closed.tabs[closed_before..]
+        .iter()
+        .map(|c| c.tab.url.as_str())
+        .collect();
+    assert_eq!(recorded, vec![hidden_url.as_str()]);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn little_ardia_opens_the_page_it_shows_in_ardia_not_its_first_tab() {
+    let mut w = World::new();
+    let main = w.open();
+    let little = w
+        .act(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: None,
+            url: Some("first.com".into()),
+            frame: None,
+        })
+        .window
+        .unwrap();
+    let shown = w.open_tab(&little, "shown.com");
+    assert_eq!(w.active(&little), shown);
+    assert_ne!(w.order(&little)[0], shown);
+    w.act(Action::PromoteLittleArdia {
+        window: little.clone(),
+    });
+    assert_eq!(w.state.tabs[&shown].window_id, main);
+    assert_eq!(w.active(&main), shown);
+    check_invariants(&w.state);
+}
+
+#[test]
 fn closed_little_ardia_tabs_reopen_in_little_ardia() {
     let mut w = World::new();
     w.open();

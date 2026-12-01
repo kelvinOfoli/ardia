@@ -18,42 +18,60 @@ const KEPT_SWITCHER_PRESSES: usize = 4;
 
 pub const HEAVY_DRAG_ROWS: u64 = 120;
 
-pub const TALLY_FIELDS: [&str; 27] = [
-    "presses",
-    "down_switches",
-    "clicks",
-    "drag_clicks",
-    "drags",
-    "drags_without_drop",
-    "drops_gap",
-    "drops_split_left",
-    "drops_split_right",
-    "drops_split_pinned",
-    "drops_split_unpinned",
-    "drops_tile",
-    "drops_other_profile",
-    "drops_profile_icon",
-    "drag_profile_switches",
-    "drag_profile_holds",
-    "drag_profile_edge_holds",
-    "unanswered",
-    "unfocused_presses",
-    "range_selects",
-    "range_from_shown",
-    "tile_double_returns",
-    "tile_double_reloads",
-    "tile_double_fresh",
-    "tile_double_missed",
-    "drag_frames",
-    "drag_frames_heavy",
-];
+macro_rules! tallies {
+    ($($name:ident => $field:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Tally {
+            $($name,)*
+        }
 
-pub const HOVER_FIELDS: [&str; 4] = [
-    "tab_hover_cards_shown",
-    "tab_hover_card_presses",
-    "tab_hover_card_resets",
-    "tab_menu_pinned_resets",
-];
+        impl Tally {
+            pub const ALL: &[Tally] = &[$(Tally::$name,)*];
+
+            pub const fn field(self) -> &'static str {
+                match self {
+                    $(Tally::$name => $field,)*
+                }
+            }
+        }
+    };
+}
+
+tallies! {
+    Presses => "presses",
+    DownSwitches => "down_switches",
+    Clicks => "clicks",
+    DragClicks => "drag_clicks",
+    Drags => "drags",
+    DragsWithoutDrop => "drags_without_drop",
+    DropsGap => "drops_gap",
+    DropsGapPinnedRow => "drops_gap_pinned_row",
+    DropsGapUnderPinnedGroup => "drops_gap_under_pinned_group",
+    DropsSplitLeft => "drops_split_left",
+    DropsSplitRight => "drops_split_right",
+    DropsSplitPinned => "drops_split_pinned",
+    DropsSplitUnpinned => "drops_split_unpinned",
+    DropsTile => "drops_tile",
+    DropsOtherProfile => "drops_other_profile",
+    DropsProfileIcon => "drops_profile_icon",
+    DragProfileSwitches => "drag_profile_switches",
+    DragProfileHolds => "drag_profile_holds",
+    DragProfileEdgeHolds => "drag_profile_edge_holds",
+    Unanswered => "unanswered",
+    UnfocusedPresses => "unfocused_presses",
+    RangeSelects => "range_selects",
+    RangeFromShown => "range_from_shown",
+    TileDoubleReturns => "tile_double_returns",
+    TileDoubleReloads => "tile_double_reloads",
+    TileDoubleFresh => "tile_double_fresh",
+    TileDoubleMissed => "tile_double_missed",
+    DragFrames => "drag_frames",
+    DragFramesHeavy => "drag_frames_heavy",
+    TabHoverCardsShown => "tab_hover_cards_shown",
+    TabHoverCardPresses => "tab_hover_card_presses",
+    TabHoverCardResets => "tab_hover_card_resets",
+    TabMenuPinnedResets => "tab_menu_pinned_resets",
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarDrop {
@@ -66,14 +84,14 @@ pub enum SidebarDrop {
 }
 
 impl SidebarDrop {
-    pub const fn field(self) -> &'static str {
+    pub const fn tally(self) -> Tally {
         match self {
-            SidebarDrop::Gap => "drops_gap",
-            SidebarDrop::SplitLeft => "drops_split_left",
-            SidebarDrop::SplitRight => "drops_split_right",
-            SidebarDrop::Tile => "drops_tile",
-            SidebarDrop::OtherProfile => "drops_other_profile",
-            SidebarDrop::ProfileIcon => "drops_profile_icon",
+            SidebarDrop::Gap => Tally::DropsGap,
+            SidebarDrop::SplitLeft => Tally::DropsSplitLeft,
+            SidebarDrop::SplitRight => Tally::DropsSplitRight,
+            SidebarDrop::Tile => Tally::DropsTile,
+            SidebarDrop::OtherProfile => Tally::DropsOtherProfile,
+            SidebarDrop::ProfileIcon => Tally::DropsProfileIcon,
         }
     }
 }
@@ -93,19 +111,19 @@ pub enum TileDoubleClick {
 }
 
 impl TileDoubleClick {
-    pub const fn field(self) -> &'static str {
+    pub const fn tally(self) -> Tally {
         match self {
-            TileDoubleClick::Return => "tile_double_returns",
-            TileDoubleClick::Reload => "tile_double_reloads",
-            TileDoubleClick::Fresh => "tile_double_fresh",
-            TileDoubleClick::Missed => "tile_double_missed",
+            TileDoubleClick::Return => Tally::TileDoubleReturns,
+            TileDoubleClick::Reload => Tally::TileDoubleReloads,
+            TileDoubleClick::Fresh => Tally::TileDoubleFresh,
+            TileDoubleClick::Missed => Tally::TileDoubleMissed,
         }
     }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Presses {
-    counts: Vec<(&'static str, u64)>,
+    counts: Vec<(Tally, u64)>,
     pending: bool,
     dragging: bool,
     pressed_at: Option<Instant>,
@@ -116,7 +134,7 @@ pub struct Presses {
 }
 
 impl Presses {
-    fn bump(&mut self, field: &'static str, by: u64) {
+    fn bump(&mut self, field: Tally, by: u64) {
         if let Some(slot) = self.counts.iter_mut().find(|(name, _)| *name == field) {
             slot.1 += by;
         } else {
@@ -127,23 +145,23 @@ impl Presses {
     pub fn count(&self, field: &str) -> u64 {
         self.counts
             .iter()
-            .find(|(name, _)| *name == field)
+            .find(|(name, _)| name.field() == field)
             .map_or(0, |(_, n)| *n)
     }
 
     pub fn started(&mut self, tab: &str, switched_on_press: bool, window_key: bool, now: Instant) {
         self.pressed_tab = Some(tab.to_owned());
         if self.pending {
-            self.bump("unanswered", 1);
+            self.bump(Tally::Unanswered, 1);
         }
         self.pending = true;
         self.dragging = false;
-        self.bump("presses", 1);
+        self.bump(Tally::Presses, 1);
         if switched_on_press {
-            self.bump("down_switches", 1);
+            self.bump(Tally::DownSwitches, 1);
         }
         if !window_key {
-            self.bump("unfocused_presses", 1);
+            self.bump(Tally::UnfocusedPresses, 1);
         }
         self.pressed_at = switched_on_press.then_some(now);
     }
@@ -159,7 +177,7 @@ impl Presses {
                 self.held_ms.push(held.as_millis() as u32);
             }
         }
-        self.bump("clicks", 1);
+        self.bump(Tally::Clicks, 1);
         self.shown = self.pressed_tab.take().map(|tab| (tab, now));
     }
 
@@ -179,7 +197,14 @@ impl Presses {
         if self.pending {
             self.pending = false;
             self.pressed_at = None;
-            self.bump(if lifted { "drags" } else { "drag_clicks" }, 1);
+            self.bump(
+                if lifted {
+                    Tally::Drags
+                } else {
+                    Tally::DragClicks
+                },
+                1,
+            );
             let tab = self.pressed_tab.take();
             self.shown = tab.filter(|_| !lifted).map(|tab| (tab, now));
         }
@@ -188,28 +213,35 @@ impl Presses {
             return;
         }
         if !landed {
-            self.bump("drags_without_drop", 1);
+            self.bump(Tally::DragsWithoutDrop, 1);
         } else if let Some(kind) = dropped {
-            self.bump(kind.field(), 1);
+            self.bump(kind.tally(), 1);
+        }
+    }
+
+    pub fn pinned_row_drop(&mut self, under_pinned_group: bool) {
+        self.bump(Tally::DropsGapPinnedRow, 1);
+        if under_pinned_group {
+            self.bump(Tally::DropsGapUnderPinnedGroup, 1);
         }
     }
 
     pub fn split_joined_lane(&mut self, pinned: bool) {
         self.bump(
             if pinned {
-                "drops_split_pinned"
+                Tally::DropsSplitPinned
             } else {
-                "drops_split_unpinned"
+                Tally::DropsSplitUnpinned
             },
             1,
         );
     }
 
     pub fn profile_switched(&mut self, by: Option<DragProfileHold>) {
-        self.bump("drag_profile_switches", 1);
+        self.bump(Tally::DragProfileSwitches, 1);
         match by {
-            Some(DragProfileHold::Icon) => self.bump("drag_profile_holds", 1),
-            Some(DragProfileHold::Edge) => self.bump("drag_profile_edge_holds", 1),
+            Some(DragProfileHold::Icon) => self.bump(Tally::DragProfileHolds, 1),
+            Some(DragProfileHold::Edge) => self.bump(Tally::DragProfileEdgeHolds, 1),
             None => {}
         }
     }
@@ -249,10 +281,8 @@ impl Presses {
         };
         let at = |p: f64| percentile(&held, p);
         let mut props = Map::new();
-        for field in TALLY_FIELDS.iter().chain(HOVER_FIELDS.iter()) {
-            if let Some((_, n)) = counts.iter().find(|(name, _)| name == field) {
-                props.insert((*field).to_owned(), json!(n));
-            }
+        for (tally, n) in &counts {
+            props.insert(tally.field().to_owned(), json!(n));
         }
         props.insert("held_ms_p50".into(), at(0.5));
         props.insert("held_ms_p75".into(), at(0.75));
@@ -274,7 +304,36 @@ struct SwitcherPress {
     matched: bool,
 }
 
-static PRESSES: Mutex<Option<Presses>> = Mutex::new(None);
+struct PressStore(Mutex<Option<Presses>>);
+
+impl PressStore {
+    const fn new() -> Self {
+        PressStore(Mutex::new(None))
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Option<Presses>) -> R) -> R {
+        f(&mut self.0.lock())
+    }
+}
+
+#[cfg(not(test))]
+static PRESSES: PressStore = PressStore::new();
+
+#[cfg(not(test))]
+fn presses<R>(f: impl FnOnce(&mut Option<Presses>) -> R) -> R {
+    PRESSES.with(f)
+}
+
+#[cfg(test)]
+thread_local! {
+    static PRESSES: PressStore = const { PressStore::new() };
+}
+
+#[cfg(test)]
+fn presses<R>(f: impl FnOnce(&mut Option<Presses>) -> R) -> R {
+    PRESSES.with(|store| store.with(f))
+}
+
 static SWITCHER: Mutex<VecDeque<SwitcherPress>> = Mutex::new(VecDeque::new());
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
@@ -286,7 +345,7 @@ fn with_presses(f: impl FnOnce(&mut Presses)) {
     if sharing().is_none() {
         return;
     }
-    f(PRESSES.lock().get_or_insert_with(Presses::default));
+    presses(|p| f(p.get_or_insert_with(Presses::default)));
 }
 
 pub fn start() {
@@ -294,7 +353,7 @@ pub fn start() {
         return;
     }
     consent::on_period_change(|| {
-        *PRESSES.lock() = None;
+        presses(|p| *p = None);
         SWITCHER.lock().clear();
     });
 }
@@ -316,10 +375,7 @@ pub fn note_drag_ended(dropped: Option<SidebarDrop>, landed: bool, lifted: bool)
 }
 
 pub fn awaits_page_press() -> bool {
-    PRESSES
-        .lock()
-        .as_ref()
-        .is_some_and(Presses::awaits_page_press)
+    presses(|p| p.as_ref().is_some_and(Presses::awaits_page_press))
 }
 
 pub fn note_page_press(tab: &str) {
@@ -334,53 +390,53 @@ pub fn note_drag_profile_switch(by: Option<DragProfileHold>) {
     with_presses(|p| p.profile_switched(by));
 }
 
-pub fn note_pinned_row_drop() {
-    with_presses(|p| p.bump("drops_gap_pinned_row", 1));
+pub fn note_pinned_row_drop(under_pinned_group: bool) {
+    with_presses(|p| p.pinned_row_drop(under_pinned_group));
 }
 
 pub fn note_drag_frame(rows: u64) {
     with_presses(|p| {
-        p.bump("drag_frames", 1);
+        p.bump(Tally::DragFrames, 1);
         if rows > HEAVY_DRAG_ROWS {
-            p.bump("drag_frames_heavy", 1);
+            p.bump(Tally::DragFramesHeavy, 1);
         }
     });
 }
 
 pub fn note_range_select(from_shown_tab: bool) {
     with_presses(|p| {
-        p.bump("range_selects", 1);
+        p.bump(Tally::RangeSelects, 1);
         if from_shown_tab {
-            p.bump("range_from_shown", 1);
+            p.bump(Tally::RangeFromShown, 1);
         }
     });
 }
 
 pub fn note_tile_double_click(what: TileDoubleClick) {
-    with_presses(|p| p.bump(what.field(), 1));
+    with_presses(|p| p.bump(what.tally(), 1));
 }
 
 pub fn note_hover_card_shown() {
-    with_presses(|p| p.bump("tab_hover_cards_shown", 1));
+    with_presses(|p| p.bump(Tally::TabHoverCardsShown, 1));
 }
 
 pub fn note_hover_card_press(reset: bool) {
     with_presses(|p| {
-        p.bump("tab_hover_card_presses", 1);
+        p.bump(Tally::TabHoverCardPresses, 1);
         if reset {
-            p.bump("tab_hover_card_resets", 1);
+            p.bump(Tally::TabHoverCardResets, 1);
         }
     });
 }
 
 pub fn note_menu_pick(key: &str) {
     if key.split('#').next() == Some("backToPin") {
-        with_presses(|p| p.bump("tab_menu_pinned_resets", 1));
+        with_presses(|p| p.bump(Tally::TabMenuPinnedResets, 1));
     }
 }
 
 pub fn take_tab_presses() -> Option<Map<String, Value>> {
-    PRESSES.lock().take().and_then(|mut p| p.take())
+    presses(Option::take).and_then(|mut p| p.take())
 }
 
 pub fn emit_tab_presses() {
@@ -511,6 +567,35 @@ mod tests {
         assert_eq!(props["clicks"], 1);
         assert!(!props.contains_key("drops_tile"));
         assert!(p.take().is_none());
+    }
+
+    #[test]
+    fn the_shared_press_store_counts_and_hands_its_tallies_over() {
+        static SHARED: PressStore = PressStore::new();
+        SHARED.with(|p| p.get_or_insert_with(Presses::default).pinned_row_drop(true));
+        let sent = SHARED
+            .with(Option::take)
+            .and_then(|mut p| p.take())
+            .expect("tallies");
+        assert_eq!(sent["drops_gap_under_pinned_group"], 1);
+        assert!(SHARED.with(|p| p.is_none()));
+    }
+
+    #[test]
+    fn every_tally_is_sent_under_a_name_of_its_own() {
+        let names: std::collections::HashSet<&str> = Tally::ALL.iter().map(|t| t.field()).collect();
+        assert_eq!(names.len(), Tally::ALL.len());
+        assert!(names.contains("drops_gap_under_pinned_group"));
+    }
+
+    #[test]
+    fn pinned_row_drops_and_those_under_a_pinned_group_are_sent() {
+        let mut p = Presses::default();
+        p.pinned_row_drop(false);
+        p.pinned_row_drop(true);
+        let props = p.take().expect("props");
+        assert_eq!(props["drops_gap_pinned_row"], 2);
+        assert_eq!(props["drops_gap_under_pinned_group"], 1);
     }
 
     #[test]

@@ -48,22 +48,22 @@ plain() { tr -d ': ' | tr '[:upper:]' '[:lower:]'; }
 
 planned="$(node --no-warnings "$here/android-version.ts" "$release")"
 "$tools/apksigner" verify "$apk" > /dev/null && echo "ok: the signature verifies" || { echo "FAILED: the signature doesn't verify"; failed=1; }
-check "the signer" "$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | plain)" "$(printf '%s' "$signer" | plain)"
+check "the signer" "$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | awk 'NR == 1' | plain)" "$(printf '%s' "$signer" | plain)"
 badging="$("$tools/aapt2" dump badging "$apk")"
 check "the package" "$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$badging")" "com.ardia.browser.android"
-check "versionName" "$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging" | head -1)" "$(sed -n 's/^name=//p' <<<"$planned")"
-check "versionCode" "$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$badging" | head -1)" "$(sed -n 's/^code=//p' <<<"$planned")"
+check "versionName" "$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging" | awk 'NR == 1')" "$(sed -n 's/^name=//p' <<<"$planned")"
+check "versionCode" "$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$badging" | awk 'NR == 1')" "$(sed -n 's/^code=//p' <<<"$planned")"
 check "debuggable" "$(grep -c "^application-debuggable" <<<"$badging" || true)" "0"
 check "the native code" "$(sed -n "s/^native-code: //p" <<<"$badging" | tr -d "'" | tr ' ' ',')" "$abis"
 resources="$("$tools/aapt2" dump resources "$apk")"
-stamp() { printf '%s\n' "$resources" | grep -A1 "$1" | sed -n 's/.*"\(.*\)".*/\1/p' | head -1; }
-boolean() { printf '%s\n' "$resources" | grep -A1 "bool/$1" | tail -1 | sed -n 's/.*(\(true\|false\)).*/\1/p; s/^ *\(true\|false\) *$/\1/p' | head -1; }
+stamp() { printf '%s\n' "$resources" | grep -A1 "$1" | sed -n 's/.*"\(.*\)".*/\1/p' | awk 'NR == 1'; }
+boolean() { printf '%s\n' "$resources" | grep -A1 "bool/$1" | tail -1 | sed -n 's/.*(\(true\|false\)).*/\1/p; s/^ *\(true\|false\) *$/\1/p' | awk 'NR == 1'; }
 check "the commit stamp" "$(stamp string/ardia_build_commit)" "$commit"
 check "the tree" "$(stamp string/ardia_build_dirty)" "no"
 check "the JS source" "$(stamp string/ardia_build_source)" "export of the commit"
 check "the release version stamp" "$(stamp string/ardia_release_version)" "$release"
 offered="$(printf '%s\n' "$resources" | grep -A1 "bool/ardia_sync_offered" | tail -1)"
-check "sync offered" "$(grep -o -E 'true|false|0x[0-9a-f]+' <<<"$offered" | head -1 | sed 's/^0x0*$/false/; s/^0xffffffff$/true/')" "false"
+check "sync offered" "$(grep -o -E 'true|false|0x[0-9a-f]+' <<<"$offered" | awk 'NR == 1' | sed 's/^0x0*$/false/; s/^0xffffffff$/true/')" "false"
 manifest="$("$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk")"
 main_orientation="$(awk '/E: activity /{inside=0} /android:name\(0x01010003\)="com.ardia.browser.android.MainActivity"/{inside=1} inside && /android:screenOrientation/{sub(/.*=/, ""); print; exit}' <<<"$manifest")"
 orientation_named() {
@@ -74,7 +74,7 @@ orientation_named() {
   esac
 }
 check "the main window's orientation" "$(orientation_named "$main_orientation")" "$orientation"
-check "the shell's profiling" "$(grep -A1 -E "E: profileable" <<<"$manifest" | grep -o -E 'shell[^=]*=(true|false|0x[0-9a-f]+)' | head -1 | sed 's/.*=//; s/^0x0*$/false/; s/^0xffffffff$/true/')" "false"
+check "the shell's profiling" "$(grep -A1 -E "E: profileable" <<<"$manifest" | grep -o -E 'shell[^=]*=(true|false|0x[0-9a-f]+)' | awk 'NR == 1' | sed 's/.*=//; s/^0x0*$/false/; s/^0xffffffff$/true/')" "false"
 if names="$(ARDIA_BUILD_ROOT="$root" python3 "$root/apps/phone/test/r8/check-names.py" "$apk" 2>&1)"; then
   echo "ok: check-names.py"
 else

@@ -1,4 +1,5 @@
 pub mod bangs;
+pub mod bar_keywords;
 pub mod calc;
 pub mod engines;
 pub mod providers;

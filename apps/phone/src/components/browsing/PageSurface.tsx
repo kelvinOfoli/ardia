@@ -13,7 +13,7 @@ import { pageSwipe } from "../../state/settings/settingsRules";
 import { nativeLookColors } from "../../lib/profileLook";
 import { PageView, usePageTheme, useProfileLook, useTheme, type PageViewHandle } from "../ui";
 
-export function PageSurface({ tab, toneBottom, obscured, summaryBottomInset, topClearance, pinsSafeArea, testID }: { tab: BrowserTab; toneBottom: number; obscured?: { top: number; bottom: number }; summaryBottomInset?: number; topClearance?: number; pinsSafeArea?: boolean; testID?: string }) {
+export function PageSurface({ tab, toneBottom, obscured, summaryBottomInset, topClearance, pinsSafeArea, parked, onLaidOut, testID }: { tab: BrowserTab; toneBottom: number; obscured?: { top: number; bottom: number }; summaryBottomInset?: number; topClearance?: number; pinsSafeArea?: boolean; parked?: boolean; onLaidOut?: () => void; testID?: string }) {
   const handle = useRef<PageViewHandle>(null);
   const theme = useTheme();
   const pageTheme = usePageTheme();
@@ -74,6 +74,7 @@ export function PageSurface({ tab, toneBottom, obscured, summaryBottomInset, top
       ref={handle}
       testID={testID}
       style={veiled ? [StyleSheet.absoluteFill, styles.veiled] : StyleSheet.absoluteFill}
+      onLayout={onLaidOut}
       pageId={id}
       initialUrl={setup.url}
       title={setup.title}
@@ -86,6 +87,7 @@ export function PageSurface({ tab, toneBottom, obscured, summaryBottomInset, top
       obscuredColors={obscuredColors}
       topClearance={topClearance}
       pinsSafeArea={pinsSafeArea}
+      parked={parked}
       swipeNavigation={pageSwipe(swipe)}
       closesOnSwipeBack
       reopensOnSwipeForward={canReopen}

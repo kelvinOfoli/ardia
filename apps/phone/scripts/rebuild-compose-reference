@@ -43,7 +43,7 @@ sed -i 's/^networkTimeout=.*/networkTimeout=300000/' "$scratch/apps/android/grad
 export GRADLE_OPTS="${GRADLE_OPTS:-} -Djava.net.preferIPv4Stack=true"
 started=$(date +%s)
 (cd "$scratch/apps/android" && flock -w 1800 /tmp/ardia-android-gradle.lock ./gradlew --no-daemon --console=plain -q "$task") > "$scratch/gradle.log" 2>&1 || { tail -40 "$scratch/gradle.log"; exit 1; }
-built="$(ls "$scratch/apps/android/app/build/outputs/apk/$variant/"*.apk | head -1)"
+built="$(ls "$scratch/apps/android/app/build/outputs/apk/$variant/"*.apk | awk 'NR == 1')"
 cp "$built" "$out/$file-rebuilt.apk"
 tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
 badging() { "$tools/aapt2" dump badging "$1" | grep -E "^package:|^application-debuggable|^native-code" | sed "s/ platformBuild.*//"; }

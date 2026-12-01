@@ -198,7 +198,7 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
   </nav>
   {
     current !== "donate" && (
-      <div id="donate-pop" class="donate-pop dark" data-paint="latenight" data-liquid-glass="dark" popover>
+      <div id="donate-pop" class="donate-pop dark" data-paint="latenight" data-liquid-glass="dropdown" popover>
         <Donate id={DONATE_POP_PICKER} location="header_popover" compact />
         <p class="donate-pop-more">
           <a class="link label" href={donateHref}>Sponsors & details</a>
@@ -436,13 +436,19 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     padding: 24px;
     border: 0;
     border-radius: 22px;
-    background: rgb(26 39 70 / 0.88);
+    background: rgb(26 39 70 / 0.8);
+    -webkit-backdrop-filter: blur(22px) saturate(1.25);
+    backdrop-filter: blur(22px) saturate(1.25);
     box-shadow: 0 24px 60px rgb(5 8 18 / 0.48);
     overflow: visible;
   }
   .donate-pop[data-lg-managed],
   .donate-pop[data-lg-ready] {
     background: transparent;
+  }
+  .donate-pop[data-lg-ready] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
   .donate-pop[data-lg-tone="dark"] {
     text-shadow: 0 1px 6px rgb(6 10 22 / 0.55);

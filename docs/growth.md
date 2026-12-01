@@ -309,6 +309,9 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     deleting a profile clear the pages (and the page the watcher last saw); a sample whose native reads were still
     pending then is dropped before it notes a page, so no page from while sharing was off, or from a deleted
     profile, comes back.
+    The GPUI app (#5121, `crates/ardia-app/src/webui_pages.rs`) keeps the same pages, samples and rules and sends
+    `ctx_webui_pages` with native crashes; it saves them as `webuiPages` in telemetry.json. It doesn't send the
+    other `ctx_*` fields yet.
   - Chromium Framework frames are named from the engine's own symbols, which the engine release publishes with
     their UUIDs (#1054: `publish-engine.sh` uploads the build's dSYMs, `scripts/symbolicate-crash.sh` resolves a
     crash event's frames by the `crash_images` UUID). Nothing is sent from the app for this.

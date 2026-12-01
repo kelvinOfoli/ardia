@@ -80,7 +80,7 @@ done
 
 [ -z "$port" ] || [[ "$port" =~ ^[0-9]+$ ]] || die "--port takes a number, not $port"
 if [ -z "$app" ]; then
-  app=$(ls -td "$root"/apps/browser/build-*/Build/Products/Debug/Ardia*.app "$root"/apps/browser/build-*/Prebuilt/Debug*/Ardia*.app 2>/dev/null | head -1 || true)
+  app=$(ls -td "$root"/apps/browser/build-*/Build/Products/Debug/Ardia*.app "$root"/apps/browser/build-*/Prebuilt/Debug*/Ardia*.app 2>/dev/null | awk 'NR == 1' || true)
   [ -n "$app" ] || [ "$dry_run" = 1 ] || die "no Debug app found; build one with scripts/agent/build-app --as <you>, or pass --app"
   app="${app:-<Debug Ardia.app>}"
 fi

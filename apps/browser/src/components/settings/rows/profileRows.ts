@@ -165,6 +165,12 @@ export const profileRows = {
           description: "A dot for each profile, or its icon if you gave it one.",
           keywords: ["dots", "pager", "profile switcher", "page dots", "sidebar footer", "hide", "show profile dots", "spaces", "space icons", "profile dots", "switcher", "emoji", "symbol", "arc", "show profile icons instead of dots", "profile icons", "switcher in the sidebar shows", "nothing"],
         },
+        mouseButtonsSwitchProfiles: {
+          title: "Switch profiles with the mouse's back and forward buttons",
+          explained: true,
+          description: "Over the sidebar. Over the page they still go back and forward.",
+          keywords: ["mouse", "mouse buttons", "side buttons", "back button", "forward button", "button 4", "button 5", "thumb buttons", "next profile", "previous profile", "spaces", "switch spaces", "arc", "logitech", "mx master"],
+        },
         shareTopApps: {
           title: "Share Top Apps",
           keywords: ["pinned tabs", "favorites", "essentials", "spaces", "shared"],

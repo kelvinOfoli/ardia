@@ -42,7 +42,7 @@ const version = platform === "linux" ? LINUX_VERSION : pc || nightly ? "nightly"
   class:list={["btn", nightly && "nightly-btn", pc?.only, className]}
   href={href}
   data-download={mac && !nightly ? "" : undefined}
-  data-liquid-glass={glass ? "light" : undefined}
+  data-liquid-glass={glass ? (nightly ? "btn-secondary" : "btn-primary") : undefined}
   data-track="download_clicked"
   data-track-version={version}
   data-track-channel={channel}

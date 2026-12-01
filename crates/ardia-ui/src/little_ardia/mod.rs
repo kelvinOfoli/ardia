@@ -565,7 +565,13 @@ impl LittleArdiaWindowView {
                     });
                 }
             }
-            other => log::debug!("{other} does nothing in Little Ardia"),
+            other => match other.strip_prefix("switchProfile:") {
+                Some(profile) => self.host.dispatch(Action::SwitchProfile {
+                    window: self.window_id.clone(),
+                    profile: ardia_state::ProfileId::new(profile),
+                }),
+                None => log::debug!("{other} does nothing in Little Ardia"),
+            },
         }
         self.sync(Topics::ALL, window, cx);
     }
@@ -762,6 +768,7 @@ impl LittleArdiaWindowView {
 
 impl Render for LittleArdiaWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::sidebar::motion_clock::note_still(cx.reduce_motion());
         crate::profiled::profiled_root(
             ardia_profile::FrameSlot::Little,
             self.render_root(window, cx),

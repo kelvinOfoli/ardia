@@ -561,6 +561,34 @@ mod mac {
         drive(&mut shot, "hold-on-tab", steps, 220, 420);
     }
 
+    fn film_a_row_dropped_under_a_pinned_group() {
+        let mut tabs: Vec<TabId> = Vec::new();
+        let mut shot = Shot::open(|host, window| tabs = titled_tabs(host, window, 5));
+        shot.act(Action::GroupTabs {
+            tabs: vec![tabs[0].clone(), tabs[1].clone()],
+            name: "Work".into(),
+            pinned: true,
+        });
+        shot.act(Action::ActivateTab {
+            tab: tabs[3].clone(),
+        });
+        let last = row_centre(&mut shot, tabs[1].as_str());
+        let from = row_centre(&mut shot, tabs[4].as_str());
+        let list_top = ardia_ui::sidebar::list_motion::row_frames(shot.window.as_str())
+            .into_iter()
+            .filter(|(id, ..)| *id != tabs[0] && *id != tabs[1] && !id.as_str().starts_with('~'))
+            .map(|(_, top, ..)| top)
+            .fold(f32::MAX, f32::min);
+        let under = gpui::point(last.x, gpui::px(list_top - 8.0));
+        let lifted = nudge(from, 0.0, -12.0);
+        let mut steps = vec![Step::Down(from), Step::Move(lifted)];
+        steps.extend(path(lifted, under, 16));
+        steps.push(Step::Wait(10));
+        steps.push(Step::Up(under));
+        steps.push(Step::Wait(14));
+        drive(&mut shot, "drop-under-pinned-group", steps, 220, 420);
+    }
+
     fn split_film_stage() -> (Shot, Vec<TabId>, String) {
         let mut tabs: Vec<TabId> = Vec::new();
         let mut shot = Shot::open(|host, window| tabs = titled_tabs(host, window, 6));
@@ -744,7 +772,7 @@ mod mac {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
             return;
         }
-        let films: [(&str, fn()); 13] = [
+        let films: [(&str, fn()); 14] = [
             (
                 "settings-auto-hide",
                 shoot_the_auto_hide_tabs_row_in_settings,
@@ -771,6 +799,10 @@ mod mac {
             ),
             ("sidebar-close", film_the_sidebar_closing),
             ("hold-on-tab", film_holding_a_tab_on_another),
+            (
+                "drop-under-pinned-group",
+                film_a_row_dropped_under_a_pinned_group,
+            ),
             ("split-pane-reorder", film_a_split_pane_reordered),
             ("split-pane-drag-out", film_a_split_pane_dragged_out),
             ("pinned-folder-open", film_a_pinned_folder_opening),

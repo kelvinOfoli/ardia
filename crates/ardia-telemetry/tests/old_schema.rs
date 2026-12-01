@@ -204,7 +204,12 @@ fn a_full_usage_snapshot_carries_every_old_key_the_port_measures() {
         .iter()
         .map(|field| (*field).to_owned())
         .collect();
-    let missing: Vec<&String> = measured.difference(&keys).collect();
+    let missing: Vec<&String> = measured
+        .difference(&keys)
+        .filter(|field| {
+            !schema::SENT_ONLY_WHEN_SET.contains(&format!("usage_counts.{field}").as_str())
+        })
+        .collect();
     assert!(missing.is_empty(), "missing from the payload: {missing:?}");
     let unmeasured_sent: Vec<&String> = old
         .difference(&measured)

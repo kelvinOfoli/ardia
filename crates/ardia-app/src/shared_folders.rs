@@ -2793,19 +2793,19 @@ mod round_tests {
         let key = store.snapshot().groups[&group].pin_key().to_owned();
         folders.bind(&profile, &key, &made.path, Some(made.identity));
         assert!(folders.watcher.watching());
-        std::thread::sleep(Duration::from_millis(300));
         folders.plan.lock().due.clear();
-        std::fs::write(
-            Path::new(&made.path).join("New.webloc"),
-            sf::webloc_text("https://new.example/", None),
-        )
-        .unwrap();
         let r = (profile.as_str().to_owned(), key.clone());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !folders.plan.lock().due.contains_key(&r) {
-            assert!(Instant::now() < deadline, "no round was scheduled");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        crate::folder_watch::write_until_seen(
+            |_| {
+                std::fs::write(
+                    Path::new(&made.path).join("New.webloc"),
+                    sf::webloc_text("https://new.example/", None),
+                )
+                .unwrap()
+            },
+            || folders.plan.lock().due.contains_key(&r),
+            "a round scheduled by the folder watcher",
+        );
         folders.unbind(&profile, &key);
         assert!(!folders.watcher.watching());
     }

@@ -417,6 +417,7 @@ pub struct TextInput {
     drop_caret: Option<usize>,
     substitutions: Substitutions,
     free_scroll: bool,
+    words: Option<std::sync::Arc<dyn editing::TextFieldServices>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -516,16 +517,11 @@ pub fn visual_target(
     }
 }
 
-pub fn decomposed_without_last_mark(grapheme: &str) -> Option<String> {
+pub fn decomposed_without_last_scalar(grapheme: &str) -> Option<String> {
     use unicode_normalization::UnicodeNormalization;
-    use unicode_normalization::char::is_combining_mark;
     let mut decomposed: Vec<char> = grapheme.nfd().collect();
-    let last = decomposed.pop()?;
-    let hangul_tail = matches!(last, '\u{1161}'..='\u{11FF}');
-    if decomposed.is_empty() || !(is_combining_mark(last) || hangul_tail) {
-        return None;
-    }
-    Some(decomposed.into_iter().nfc().collect())
+    decomposed.pop()?;
+    (!decomposed.is_empty()).then(|| decomposed.into_iter().collect())
 }
 
 pub fn previous_word(text: &str, offset: usize) -> usize {
@@ -854,6 +850,7 @@ impl TextInput {
                 .map(|services| services.substitution_defaults())
                 .unwrap_or_default(),
             free_scroll: false,
+            words: TextServices::get(cx),
         }
     }
 
@@ -1138,7 +1135,9 @@ impl TextInput {
         }
         let current = self.snapshot();
         match self.history.undo(current) {
-            Some(previous) => {
+            Some(mut previous) => {
+                let restored_end = previous.selection.end;
+                previous.selection = restored_end..restored_end;
                 self.restore(previous, cx);
                 true
             }
@@ -1527,15 +1526,15 @@ impl TextInput {
             ),
             (DeleteBy::Character, true) => (
                 selected.unwrap_or(cursor..next_boundary(&self.text, cursor)),
-                EditKind::Deleting,
+                EditKind::Discrete,
             ),
             (DeleteBy::Word, false) => (
-                selected.unwrap_or(previous_word(&self.text, cursor)..cursor),
+                selected.unwrap_or(self.word_before(cursor)..cursor),
                 EditKind::Discrete,
             ),
             (DeleteBy::Word, true) => (
-                selected.unwrap_or(cursor..next_word(&self.text, cursor)),
-                EditKind::Deleting,
+                selected.unwrap_or(cursor..self.word_after(cursor)),
+                EditKind::Discrete,
             ),
             (DeleteBy::Line | DeleteBy::Paragraph, _) if selected.is_some() => {
                 (selected.unwrap_or(cursor..cursor), EditKind::Discrete)
@@ -1587,7 +1586,7 @@ impl TextInput {
         if start == cursor {
             return;
         }
-        match decomposed_without_last_mark(&self.text[start..cursor]) {
+        match decomposed_without_last_scalar(&self.text[start..cursor]) {
             Some(kept) => self.edit_as(Some(EditKind::Discrete), start..cursor, &kept, true, cx),
             None => self.edit_as(Some(EditKind::Deleting), start..cursor, "", true, cx),
         }
@@ -1986,8 +1985,8 @@ impl TextInput {
             "moveForward:" => self.move_to(next_boundary(&self.text, cursor), cx),
             "moveWordLeft:" => self.move_to(self.visual_step(true, Step::Word), cx),
             "moveWordRight:" => self.move_to(self.visual_step(false, Step::Word), cx),
-            "moveWordBackward:" => self.move_to(previous_word(&self.text, cursor), cx),
-            "moveWordForward:" => self.move_to(next_word(&self.text, cursor), cx),
+            "moveWordBackward:" => self.move_to(self.word_before(cursor), cx),
+            "moveWordForward:" => self.move_to(self.word_after(cursor), cx),
             "moveToBeginningOfLine:" | "moveToLeftEndOfLine:" => {
                 self.move_to(self.line_start(), cx)
             }
@@ -2020,12 +2019,8 @@ impl TextInput {
             "moveForwardAndModifySelection:" => {
                 self.select_to(next_boundary(&self.text, cursor), cx)
             }
-            "moveWordBackwardAndModifySelection:" => {
-                self.select_to(previous_word(&self.text, cursor), cx)
-            }
-            "moveWordForwardAndModifySelection:" => {
-                self.select_to(next_word(&self.text, cursor), cx)
-            }
+            "moveWordBackwardAndModifySelection:" => self.select_to(self.word_before(cursor), cx),
+            "moveWordForwardAndModifySelection:" => self.select_to(self.word_after(cursor), cx),
             "moveToBeginningOfLineAndModifySelection:"
             | "moveToLeftEndOfLineAndModifySelection:" => self.select_to(self.line_start(), cx),
             "moveToEndOfLineAndModifySelection:" | "moveToRightEndOfLineAndModifySelection:" => {
@@ -2083,6 +2078,41 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn word_before(&self, from: usize) -> usize {
+        if self.secure {
+            return 0;
+        }
+        self.words
+            .as_ref()
+            .and_then(|words| words.word_boundary(&self.text, from, false))
+            .filter(|&at| at <= from && self.text.is_char_boundary(at))
+            .unwrap_or_else(|| previous_word(&self.text, from))
+    }
+
+    pub fn word_after(&self, from: usize) -> usize {
+        if self.secure {
+            return self.text.len();
+        }
+        self.words
+            .as_ref()
+            .and_then(|words| words.word_boundary(&self.text, from, true))
+            .filter(|&at| at >= from && at <= self.text.len() && self.text.is_char_boundary(at))
+            .unwrap_or_else(|| next_word(&self.text, from))
+    }
+
+    pub fn word_around(&self, at: usize) -> Range<usize> {
+        self.words
+            .as_ref()
+            .and_then(|words| words.word_around(&self.text, at))
+            .filter(|range| {
+                range.start <= range.end
+                    && range.end <= self.text.len()
+                    && self.text.is_char_boundary(range.start)
+                    && self.text.is_char_boundary(range.end)
+            })
+            .unwrap_or_else(|| word_at(&self.text, at))
+    }
+
     fn caret_point(&self, index: usize) -> Option<(Pixels, Pixels)> {
         if self.wraps() {
             let wrapped = self.wrapped.as_ref().filter(|_| !self.text.is_empty())?;
@@ -2100,7 +2130,7 @@ impl TextInput {
                 previous_boundary(&self.text, from),
                 next_boundary(&self.text, from),
             ),
-            Step::Word => (previous_word(&self.text, from), next_word(&self.text, from)),
+            Step::Word => (self.word_before(from), self.word_after(from)),
         };
         visual_target(
             leftward,
@@ -2455,7 +2485,7 @@ impl TextInput {
         match clicks {
             2 if self.secure => self.select_all_text(cx),
             2 => {
-                let word = word_at(&self.text, self.character_at(event.position));
+                let word = self.word_around(self.character_at(event.position));
                 self.history.break_typing();
                 self.selection = word;
                 self.reversed = false;
@@ -2584,7 +2614,7 @@ impl TextInput {
             let word = if self.secure {
                 index..index
             } else {
-                word_at(&self.text, self.character_at(event.position))
+                self.word_around(self.character_at(event.position))
             };
             self.history.break_typing();
             self.selection = word;
@@ -4426,39 +4456,149 @@ mod tests {
         assert_eq!(text_of(&input, cx), "file:///tmp/a%20b.txt");
     }
 
+    struct WordServices;
+
+    impl editing::TextFieldServices for WordServices {
+        fn show_menu(
+            &self,
+            _: Vec<crate::host::NativeMenuItem>,
+        ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
+            None
+        }
+        fn can_paste(&self) -> bool {
+            false
+        }
+        fn misspelled_ranges(&self, _: &str) -> Vec<Range<usize>> {
+            Vec::new()
+        }
+        fn guesses(&self, _: &str, _: Range<usize>) -> Vec<String> {
+            Vec::new()
+        }
+        fn ignore_word(&self, _: &str) {}
+        fn learn_word(&self, _: &str) {}
+        fn look_up(&self, _: LookUp) {}
+        fn search_web(&self, _: &str) {}
+        fn speak(&self, _: &str) {}
+        fn stop_speaking(&self) {}
+        fn is_speaking(&self) -> bool {
+            false
+        }
+        fn set_secure_input(&self, _: bool) {}
+        fn word_boundary(&self, text: &str, from: usize, forward: bool) -> Option<usize> {
+            let stops = [0, 6, 9, text.len()];
+            if forward {
+                stops
+                    .into_iter()
+                    .find(|&stop| stop > from)
+                    .or(Some(text.len()))
+            } else {
+                stops
+                    .into_iter()
+                    .rev()
+                    .find(|&stop| stop < from)
+                    .or(Some(0))
+            }
+        }
+        fn word_around(&self, _: &str, at: usize) -> Option<Range<usize>> {
+            Some(if at < 6 { 0..6 } else { 6..9 })
+        }
+    }
+
+    #[gpui::test]
+    fn platform_word_stops_drive_word_moves_and_deletes(cx: &mut TestAppContext) {
+        cx.update(|cx| TextServices::install(std::sync::Arc::new(WordServices), cx));
+        let (input, cx) = field(cx, false);
+        cx.simulate_input("\u{6211}\u{559C}\u{6D4F}\u{89C8}\u{5668}");
+        assert_eq!(input.read_with(cx, |i, _| i.word_around(7)), 6..9);
+        cx.simulate_keystrokes("alt-left");
+        assert_eq!(selection_of(&input, cx), 9..9);
+        cx.simulate_keystrokes("alt-left");
+        assert_eq!(selection_of(&input, cx), 6..6);
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(selection_of(&input, cx), 9..9);
+        cx.simulate_keystrokes("cmd-right alt-backspace");
+        assert_eq!(text_of(&input, cx), "\u{6211}\u{559C}\u{6D4F}");
+        input.update(cx, |i, cx| i.move_to(0, cx));
+        cx.simulate_keystrokes("alt-delete");
+        assert_eq!(text_of(&input, cx), "\u{6D4F}");
+    }
+
+    #[gpui::test]
+    fn forward_deletes_undo_one_press_at_a_time(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        cx.simulate_input("aa bb cc");
+        input.update(cx, |i, cx| i.move_to(0, cx));
+        cx.simulate_keystrokes("alt-delete alt-delete");
+        assert_eq!(text_of(&input, cx), " cc");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_of(&input, cx), " bb cc");
+        assert_eq!(selection_of(&input, cx), 3..3);
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_of(&input, cx), "aa bb cc");
+        input.update(cx, |i, cx| {
+            i.set_text("aaaa", false, cx);
+            i.move_to(1, cx)
+        });
+        cx.simulate_keystrokes("delete delete");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_of(&input, cx), "aaa");
+        assert_eq!(selection_of(&input, cx), 2..2);
+    }
+
+    #[gpui::test]
+    fn a_secure_field_moves_by_whole_field_not_words(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        input.update(cx, |i, cx| i.set_secure(true, cx));
+        cx.simulate_input("pass word.here");
+        cx.simulate_keystrokes("alt-left");
+        assert_eq!(selection_of(&input, cx), 0..0);
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(selection_of(&input, cx), 14..14);
+    }
+
     #[test]
     fn double_click_finds_the_word_under_the_pointer() {
         assert_eq!(word_at("open the door", 6), 5..8);
         assert_eq!(word_at("open", 4), 0..4);
-        assert_eq!(word_at("example.com", 2), 0..7);
-        assert_eq!(word_at("example.com", 9), 8..11);
+        assert_eq!(word_at("example.com", 2), 0..11);
+        assert_eq!(word_at("example.com", 9), 0..11);
     }
 
     #[test]
-    fn words_break_at_dots_and_colons_like_appkit() {
-        let url = "https://example.com/path";
-        let mut caret = url.len();
-        let mut stops = Vec::new();
-        while caret > 0 {
-            caret = previous_word(url, caret);
-            stops.push(caret);
+    fn word_stops_match_ns_text_view() {
+        let measured: &[(&str, &[usize])] = &[
+            ("https://example.com/path", &[20, 8, 0]),
+            ("see foo.bar", &[4, 0]),
+            ("pi 3.14", &[3, 0]),
+            ("it don't", &[3, 0]),
+            ("key:value", &[4, 0]),
+            ("10:30", &[3, 0]),
+            ("a.b", &[0]),
+            ("foo..bar", &[5, 0]),
+            ("go to example.com now", &[18, 6, 3, 0]),
+            ("v1.2.3", &[0]),
+            ("a/b", &[2, 0]),
+            ("a_b", &[0]),
+            ("a-b", &[2, 0]),
+            ("e.g. this", &[5, 0]),
+            ("user@example.com", &[5, 0]),
+            ("x.Y", &[0]),
+        ];
+        for (text, stops) in measured {
+            let mut caret = text.len();
+            let mut seen = Vec::new();
+            while caret > 0 {
+                caret = previous_word(text, caret);
+                seen.push(caret);
+            }
+            assert_eq!(seen, *stops, "{text:?}");
         }
-        assert_eq!(stops, [20, 16, 8, 0]);
+        let url = "https://example.com/path";
         assert_eq!(next_word(url, 0), 5);
-        assert_eq!(next_word(url, 5), 15);
-        assert_eq!(next_word(url, 15), 19);
-        assert_eq!(previous_word("see foo.bar", 11), 8);
-        assert_eq!(previous_word("pi 3.14", 7), 3);
-        assert_eq!(previous_word("it don't", 8), 3);
-        assert_eq!(previous_word("key:value", 9), 4);
-        assert_eq!(
-            previous_word("日本語のテキスト", "日本語のテキスト".len()),
-            12
-        );
-        let accented = "a.\u{0301}b";
+        assert_eq!(next_word(url, 5), 19);
+        assert_eq!(next_word(url, 19), 24);
+        let accented = "a:\u{0301}b";
         assert_eq!(word_pieces(accented), [(0, accented)]);
-        let arabic = "pi \u{0663}.\u{0661}\u{0664}";
-        assert_eq!(previous_word(arabic, arabic.len()), 3);
     }
 
     fn selection_of(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> Range<usize> {
@@ -4472,33 +4612,30 @@ mod tests {
         cx.simulate_keystrokes("alt-backspace");
         assert_eq!(text_of(&input, cx), "https://example.com/");
         cx.simulate_keystrokes("alt-backspace");
-        assert_eq!(text_of(&input, cx), "https://example.");
-        cx.simulate_keystrokes("alt-left");
+        assert_eq!(text_of(&input, cx), "https://");
+        cx.simulate_input("example.com/path");
+        cx.simulate_keystrokes("alt-left alt-left");
         assert_eq!(selection_of(&input, cx), 8..8);
         cx.simulate_keystrokes("alt-shift-right");
-        assert_eq!(selection_of(&input, cx), 8..15);
+        assert_eq!(selection_of(&input, cx), 8..19);
         cx.simulate_keystrokes("cmd-backspace");
-        assert_eq!(text_of(&input, cx), "https://.");
+        assert_eq!(text_of(&input, cx), "https:///path");
     }
 
     #[gpui::test]
-    fn undo_selects_the_deleted_span_not_a_lookalike(cx: &mut TestAppContext) {
+    fn undo_puts_the_caret_after_the_text_it_restores(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("aaaa");
         input.update(cx, |i, cx| i.move_to(1, cx));
         cx.simulate_keystrokes("backspace");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "aaaa");
-        assert_eq!(selection_of(&input, cx), 0..1);
+        assert_eq!(selection_of(&input, cx), 1..1);
         input.update(cx, |i, cx| i.move_to(3, cx));
         cx.simulate_keystrokes("backspace backspace");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "aaaa");
-        assert_eq!(selection_of(&input, cx), 1..3);
-        input.update(cx, |i, cx| i.move_to(1, cx));
-        cx.simulate_keystrokes("delete delete");
-        cx.simulate_keystrokes("cmd-z");
-        assert_eq!(selection_of(&input, cx), 1..3);
+        assert_eq!(selection_of(&input, cx), 3..3);
     }
 
     #[gpui::test]
@@ -4511,37 +4648,54 @@ mod tests {
         assert_eq!(text_of(&input, cx), "caf");
         cx.simulate_input("\u{1F468}\u{200D}\u{1F469}");
         cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "caf\u{1F468}\u{200D}");
+        cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "caf\u{1F468}");
+        cx.simulate_keystrokes("ctrl-backspace");
         assert_eq!(text_of(&input, cx), "caf");
+        cx.simulate_input("\u{D55C}");
+        cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "caf\u{1112}\u{1161}");
     }
 
     #[test]
-    fn decomposing_delete_drops_one_mark_in_any_script() {
-        assert_eq!(decomposed_without_last_mark("\u{e9}").as_deref(), Some("e"));
-        assert_eq!(
-            decomposed_without_last_mark("e\u{301}").as_deref(),
-            Some("e")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{1EBF}").as_deref(),
-            Some("\u{EA}")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{5E9}\u{5B8}\u{5C1}").as_deref(),
-            Some("\u{5E9}\u{5B8}")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{915}\u{93F}").as_deref(),
-            Some("\u{915}")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{D55C}").as_deref(),
-            Some("\u{D558}")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{1F468}\u{200D}\u{1F469}"),
-            None
-        );
-        assert_eq!(decomposed_without_last_mark("a"), None);
+    fn decomposing_delete_matches_ns_text_view() {
+        let measured: &[(&str, Option<&str>)] = &[
+            ("e\u{301}", Some("e")),
+            ("\u{e9}", Some("e")),
+            ("\u{1EBF}", Some("e\u{302}")),
+            ("e\u{301}\u{323}", Some("e\u{323}")),
+            ("\u{1EC7}", Some("e\u{323}")),
+            ("\u{5E9}\u{5B8}\u{5C1}", Some("\u{5E9}\u{5B8}")),
+            ("\u{915}\u{93F}", Some("\u{915}")),
+            ("\u{915}\u{94D}\u{937}", Some("\u{915}\u{94D}")),
+            ("\u{D55C}", Some("\u{1112}\u{1161}")),
+            ("\u{1100}\u{1161}\u{11AB}", Some("\u{1100}\u{1161}")),
+            ("\u{1F468}\u{200D}\u{1F469}", Some("\u{1F468}\u{200D}")),
+            ("\u{1F44D}\u{1F3FD}", Some("\u{1F44D}")),
+            ("\u{2764}\u{FE0F}", Some("\u{2764}")),
+            ("\u{1F1FA}\u{1F1F8}", Some("\u{1F1FA}")),
+            ("1\u{FE0F}\u{20E3}", Some("1\u{FE0F}")),
+            (
+                "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+                Some("\u{1F3F3}\u{FE0F}\u{200D}"),
+            ),
+            ("a\u{30A}", Some("a")),
+            ("\u{C5}", Some("A")),
+            ("\u{304C}", Some("\u{304B}")),
+            ("\u{30AC}", Some("\u{30AB}")),
+            ("\u{E01}\u{E35}", Some("\u{E01}")),
+            ("\u{E19}\u{E49}\u{E33}", Some("\u{E19}\u{E49}")),
+            ("x", None),
+            ("\u{1F600}", None),
+        ];
+        for (input, expected) in measured {
+            assert_eq!(
+                decomposed_without_last_scalar(input).as_deref(),
+                *expected,
+                "{input:?}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -4552,7 +4706,7 @@ mod tests {
         cx.simulate_keystrokes("cmd-backspace");
         assert_eq!(text_of(&input, cx), "hello  world");
         cx.simulate_keystrokes("cmd-z");
-        assert_eq!(selection_of(&input, cx), 6..11);
+        assert_eq!(selection_of(&input, cx), 11..11);
         input.update(cx, |i, cx| i.select_range(0..5, cx));
         cx.simulate_keystrokes("cmd-delete");
         assert_eq!(text_of(&input, cx), " brave world");
@@ -4565,25 +4719,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn undoing_a_decomposing_delete_selects_the_restored_character(cx: &mut TestAppContext) {
+    fn undoing_a_decomposing_delete_puts_the_caret_after_the_character(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("caf\u{e9}");
         cx.simulate_keystrokes("ctrl-backspace");
         assert_eq!(text_of(&input, cx), "cafe");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "caf\u{e9}");
-        assert_eq!(selection_of(&input, cx), 3..5);
+        assert_eq!(selection_of(&input, cx), 5..5);
         cx.simulate_keystrokes("cmd-shift-z");
         cx.simulate_input("x");
         cx.simulate_keystrokes("backspace ctrl-backspace");
         assert_eq!(text_of(&input, cx), "caf");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "cafex");
-        assert_eq!(selection_of(&input, cx), 3..5);
+        assert_eq!(selection_of(&input, cx), 5..5);
     }
 
     #[gpui::test]
-    fn smart_cut_undo_selects_what_it_removed(cx: &mut TestAppContext) {
+    fn smart_cut_undo_puts_the_caret_after_what_it_removed(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("one two three");
         input.update(cx, |i, cx| {
@@ -4594,7 +4748,7 @@ mod tests {
         assert_eq!(text_of(&input, cx), "one three");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "one two three");
-        assert_eq!(selection_of(&input, cx), 4..8);
+        assert_eq!(selection_of(&input, cx), 8..8);
     }
 
     #[gpui::test]
@@ -4639,7 +4793,7 @@ mod tests {
                 .collect()
         });
         let at_char = |ix: usize| origin + point(lefts[ix] + px(2.), px(4.));
-        for (ix, word) in [(8, 8..11), (7, 7..8), (6, 0..7)] {
+        for (ix, word) in [(8, 0..11), (7, 0..11), (6, 0..11)] {
             cx.simulate_click(at_char(ix), gpui::Modifiers::none());
             cx.simulate_event(MouseDownEvent {
                 position: at_char(ix),
@@ -4662,9 +4816,9 @@ mod tests {
             assert_eq!(selection_of(&input, cx), word, "right-click on char {ix}");
             cx.simulate_keystrokes("escape right");
         }
-        assert_eq!(word_at("example.com", 8), 8..11);
-        assert_eq!(word_at("example.com", 7), 7..8);
-        assert_eq!(word_at("example.com", 11), 8..11);
+        assert_eq!(word_at("example.com", 8), 0..11);
+        assert_eq!(word_at("example.com", 7), 0..11);
+        assert_eq!(word_at("example.com", 11), 0..11);
     }
 
     #[gpui::test]
@@ -4713,14 +4867,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn undoing_a_word_delete_selects_the_word_again(cx: &mut TestAppContext) {
+    fn undoing_a_word_delete_puts_the_caret_after_the_word(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("hello brave world");
         cx.simulate_keystrokes("alt-backspace");
         assert_eq!(text_of(&input, cx), "hello brave ");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "hello brave world");
-        assert_eq!(selection_of(&input, cx), 12..17);
+        assert_eq!(selection_of(&input, cx), 17..17);
         cx.simulate_keystrokes("cmd-shift-z");
         assert_eq!(text_of(&input, cx), "hello brave ");
         assert_eq!(selection_of(&input, cx), 12..12);

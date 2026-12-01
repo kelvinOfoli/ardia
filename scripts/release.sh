@@ -192,6 +192,11 @@ if [ "$phase" != build ]; then
         || die "the port commit $port_sha has no packages/ardiacore/prebuilt-engines.tsv"
     fi
     [ -f "$engine_table" ] || die "no engine table at $engine_table"
+    if ! awk -v t="$engine_tree" '$1 == t { found = 1 } END { exit !found }' "$engine_table" \
+      && awk -v t="$engine_tree" '$1 == t { found = 1 } END { exit !found }' "$ardiacore/prebuilt-engines.tsv"; then
+      echo "engine: the port commit's table predates ${engine_tree:0:12}'s row; using the release commit's"
+      engine_table="$ardiacore/prebuilt-engines.tsv"
+    fi
   fi
   read -r engine_release engine_built <<<"$(awk -v t="$engine_tree" '$1 == t { print $2, ($4 == "" ? $1 : $4); exit }' "$engine_table")"
   { [ "$rc" = 1 ] && [ "$mac_app" = react-native ]; } || [ -n "$engine_release" ] \

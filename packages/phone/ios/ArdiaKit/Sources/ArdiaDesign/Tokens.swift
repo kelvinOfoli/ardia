@@ -25,6 +25,8 @@ public enum Radius {
   public static let field: CGFloat = 16
   public static let card: CGFloat = 20
   public static let sheet: CGFloat = 32
+
+  public static func concentric(_ outer: CGFloat, inset: CGFloat) -> CGFloat { max(outer - inset, 0) }
 }
 
 public enum Motion {

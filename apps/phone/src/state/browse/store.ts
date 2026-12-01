@@ -501,6 +501,15 @@ export function whenPageLaidOut(id: string, capMs: number, then: (inPlace: boole
   };
   const cap = setTimeout(() => wait.done(false), capMs);
   laidOutWaiters.set(id, wait);
+  if (laidOutPage !== id) return;
+  wait.laidOut = true;
+  releaseIfInPlace(id);
+}
+
+let laidOutPage: string | null = null;
+
+export function pageLayoutLeft(id: string) {
+  if (laidOutPage === id) laidOutPage = null;
 }
 
 function releaseIfInPlace(id: string) {
@@ -509,6 +518,7 @@ function releaseIfInPlace(id: string) {
 }
 
 export function pageLaidOut(id: string) {
+  laidOutPage = id;
   const wait = laidOutWaiters.get(id);
   if (!wait) return;
   wait.laidOut = true;

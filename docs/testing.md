@@ -7,7 +7,7 @@ results; a cold run spends most of its time in `swift test`'s first build. Each 
 | Package | Command | What runs |
 | --- | --- | --- |
 | `apps/browser` | `pnpm --filter @ardia/browser test` | Every `src/**/*.test.mjs` under the test loader (below) |
-| `apps/phone` | `pnpm -C apps/phone test` (`test:node`, then `test:render`) | `node --test` over `src/**/*.test.ts` and `scripts/*.test.mjs`, then the jest render suites of `jest.config.js` and `jest.release.config.js`, each with an `ios` and an `android` project. Checks runs `typecheck` and `test:node` as `phone typecheck and node tests` and each of the four jest projects as its own `phone render tests` job, with 3 workers each; jest recycles a worker past 1 GB (`workerIdleMemoryLimit`), which keeps a project near 3 to 4 GB instead of 7 GB with 2 workers |
+| `apps/phone` | `pnpm -C apps/phone test` | `node --test` over `src/**/*.test.ts` and `scripts/*.test.mjs`. Checks runs `typecheck` and `test` as `phone typecheck and node tests`. Screens, gestures, motion and looks are proven on a real phone or a simulator, not in tests |
 | `packages/core` | `pnpm --filter @ardia/core test` | `apps/phone/scripts/bundle-shared.mjs --check`, then `src/**/*.test.ts` |
 | `packages/sync` | `pnpm --filter @ardia/sync test` | `swift test`, `node --test`, the shared bundle check, then the rename's launch migration end to end (`scripts/legacy-migration-e2e.mjs`) |
 | `packages/import` | `pnpm --filter @ardia/import test` | `swift test` |

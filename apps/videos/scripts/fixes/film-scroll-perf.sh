@@ -50,7 +50,7 @@ if ! lsof -nP -iTCP:"$FIXES_SITES_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
 fi
 if [ "$SIDE" = before ]; then export BEFORE_APP=$COPY; else export AFTER_APP=$COPY AFTER_JS=none; fi
 if [ -z "${SCROLLPERF_KIND:-}" ]; then
-  if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q true; then SCROLLPERF_KIND=pan; else SCROLLPERF_KIND=trackpad; fi
+  if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep true >/dev/null; then SCROLLPERF_KIND=pan; else SCROLLPERF_KIND=trackpad; fi
 fi
 export SCROLLPERF_KIND
 echo "film-scroll-perf: $SIDE, gestures: $SCROLLPERF_KIND" >&2

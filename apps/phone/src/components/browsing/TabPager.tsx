@@ -33,6 +33,7 @@ export type TabPager = {
   renderedRight: string;
   gesture: ReturnType<typeof Gesture.Pan>;
   outgoing: ReturnType<typeof useAnimatedStyle>;
+  outgoingCorner: ReturnType<typeof useAnimatedStyle>;
   dim: ReturnType<typeof useAnimatedStyle>;
   grab: () => boolean;
   track: (raw: number) => void;
@@ -484,14 +485,15 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
   const outgoing = useAnimatedStyle(() => {
     const at = settledOffset(fromId.value, shownId, cursor.value, offset.value, renderedLeft, renderedRight, span.value);
     const pose = outgoingPose(at, span.value, renderedLeft !== "", renderedRight !== "", reduceMotion);
-    return { transform: [{ translateX: pose.x }, { scale: pose.scale }], borderRadius: active.value ? cornerRadius : 0 };
+    return { transform: [{ translateX: pose.x }, { scale: pose.scale }] };
   });
+  const outgoingCorner = useAnimatedStyle(() => ({ borderRadius: active.value ? cornerRadius : 0 }));
   const dim = useAnimatedStyle(() => {
     const at = settledOffset(fromId.value, shownId, cursor.value, offset.value, renderedLeft, renderedRight, span.value);
     return { opacity: outgoingPose(at, span.value, renderedLeft !== "", renderedRight !== "", reduceMotion).dim };
   });
 
-  return { offset, from: fromId, active, cursor, landed, turn, panning, travel, rendered: shownId, renderedLeft, renderedRight, gesture, outgoing, dim, grab, track, settleTo, peek, validates, landedTarget, landedScope, refusedTurn };
+  return { offset, from: fromId, active, cursor, landed, turn, panning, travel, rendered: shownId, renderedLeft, renderedRight, gesture, outgoing, outgoingCorner, dim, grab, track, settleTo, peek, validates, landedTarget, landedScope, refusedTurn };
 }
 
 type NeighbourProps = { pager: TabPager; tab: BrowserTab; side: -1 | 0 | 1; width: number; statusHeight: number; statusOver?: boolean; hasLeft: boolean; hasRight: boolean; coverId?: string };

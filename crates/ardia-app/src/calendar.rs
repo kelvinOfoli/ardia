@@ -182,6 +182,13 @@ pub struct CalendarHub {
     app_active: Mutex<bool>,
     notifier: Arc<dyn crate::notifications::Notifier>,
     notified: Mutex<std::collections::HashSet<String>>,
+    refreshes: Mutex<RefreshOrder>,
+}
+
+#[derive(Default)]
+struct RefreshOrder {
+    started: u64,
+    published: u64,
 }
 
 fn start_of_today(now: i64) -> i64 {
@@ -222,7 +229,38 @@ impl CalendarHub {
             app_active: Mutex::new(true),
             notifier,
             notified: Mutex::new(std::collections::HashSet::new()),
+            refreshes: Mutex::new(RefreshOrder::default()),
         })
+    }
+
+    fn publish_refresh(&self, ticket: u64, change: impl FnOnce(&mut CalendarView)) -> bool {
+        {
+            let mut order = self.refreshes.lock();
+            if ticket < order.published {
+                return false;
+            }
+            order.published = ticket;
+            let mut view = self.view.lock();
+            change(Arc::make_mut(&mut view));
+        }
+        for listener in self.notify.lock().clone() {
+            listener();
+        }
+        true
+    }
+
+    fn mark_loading(&self, ticket: u64) {
+        {
+            let order = self.refreshes.lock();
+            if ticket < order.published {
+                return;
+            }
+            let mut view = self.view.lock();
+            Arc::make_mut(&mut view).loading = true;
+        }
+        for listener in self.notify.lock().clone() {
+            listener();
+        }
     }
 
     pub fn view(&self) -> Arc<CalendarView> {
@@ -244,9 +282,14 @@ impl CalendarHub {
     }
 
     pub fn refresh(&self) {
+        let ticket = {
+            let mut order = self.refreshes.lock();
+            order.started += 1;
+            order.started
+        };
         let access = self.source.access();
         if !access.connected() {
-            self.set(|v| {
+            self.publish_refresh(ticket, |v| {
                 if v.access != access {
                     v.request_error = None;
                 }
@@ -254,11 +297,12 @@ impl CalendarHub {
                 v.calendars.clear();
                 v.events.clear();
                 v.error = None;
+                v.loading = false;
             });
             self.check_alerts();
             return;
         }
-        self.set(|v| v.loading = true);
+        self.mark_loading(ticket);
         let calendars = self.source.calendars();
         let hidden = self.live.snapshot().calendar.hidden_calendar_ids.clone();
         let ids: Vec<String> = calendars
@@ -274,7 +318,7 @@ impl CalendarHub {
                 .events(start_of_today(now), now + HORIZON_MS, &ids)
         };
         events.sort_by_key(|e| e.start);
-        self.set(|v| {
+        let published = self.publish_refresh(ticket, |v| {
             v.access = access;
             v.calendars = calendars;
             v.events = events;
@@ -283,7 +327,9 @@ impl CalendarHub {
             v.last_fetch = Some(now);
             v.loading = false;
         });
-        self.check_alerts();
+        if published {
+            self.check_alerts();
+        }
     }
 
     pub fn connect(self: &Arc<Self>) {
@@ -607,11 +653,13 @@ impl CalendarHub {
                 hub.refresh();
             }
         }));
-        self.refresh();
         let weak = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("ardia-calendar".into())
             .spawn(move || {
+                if let Some(hub) = weak.upgrade() {
+                    hub.refresh();
+                }
                 let mut since_refresh = Duration::ZERO;
                 loop {
                     std::thread::sleep(ALERT_EVERY);
@@ -632,6 +680,7 @@ impl CalendarHub {
             });
         if let Err(problem) = spawned {
             log::warn!("calendar timers couldn't start: {problem}");
+            self.refresh();
         }
     }
 }
@@ -1063,6 +1112,241 @@ mod tests {
         assert_eq!(unasked["responsible"], "unknown");
         assert_eq!(unasked["ms"], 0);
         assert_eq!(unasked["errored"], false);
+    }
+
+    struct HeldSource {
+        revoked: std::sync::atomic::AtomicBool,
+        first_access: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        first_events: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        entered: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl CalendarSource for HeldSource {
+        fn access(&self) -> CalendarAccess {
+            let held = self.first_access.lock().expect("not poisoned").take();
+            if let Some(release) = held {
+                let _ = self.entered.send(());
+                let _ = release.recv();
+            }
+            if self.revoked.load(std::sync::atomic::Ordering::SeqCst) {
+                CalendarAccess::Denied
+            } else {
+                CalendarAccess::Fixture
+            }
+        }
+        fn request_access(&self, _done: Box<dyn FnOnce(AccessRequest) + Send>) {}
+        fn calendars(&self) -> Vec<SystemCalendar> {
+            vec![SystemCalendar {
+                id: "work".into(),
+                ..SystemCalendar::default()
+            }]
+        }
+        fn events(&self, start: i64, _end: i64, calendars: &[String]) -> Vec<CalendarEvent> {
+            let held = self.first_events.lock().expect("not poisoned").take();
+            if let Some(release) = held {
+                let _ = self.entered.send(());
+                let _ = release.recv();
+            }
+            calendars
+                .iter()
+                .map(|calendar| CalendarEvent {
+                    id: format!("{calendar}-standup"),
+                    calendar_id: calendar.clone(),
+                    start: start + 3_600_000,
+                    ..CalendarEvent::default()
+                })
+                .collect()
+        }
+        fn on_change(&self, _changed: Arc<dyn Fn() + Send + Sync>) {}
+    }
+
+    #[test]
+    fn a_refresh_that_finishes_after_a_newer_one_doesnt_publish_its_stale_events() {
+        let dir = tempfile::tempdir().expect("dir");
+        let live = LiveHub::new(
+            Some(dir.path().to_path_buf()),
+            SecretStore::isolated(dir.path().to_path_buf()),
+            None,
+            Endpoints { mock: None },
+            None,
+        );
+        let (release, held) = std::sync::mpsc::channel();
+        let (entered, inside) = std::sync::mpsc::sync_channel(1);
+        let hub = CalendarHub::new(
+            Arc::new(HeldSource {
+                revoked: std::sync::atomic::AtomicBool::new(false),
+                first_access: std::sync::Mutex::new(None),
+                first_events: std::sync::Mutex::new(Some(held)),
+                entered,
+            }),
+            live,
+            None,
+            Arc::new(crate::notifications::Silent),
+        );
+        let startup = {
+            let hub = Arc::clone(&hub);
+            std::thread::spawn(move || hub.refresh())
+        };
+        inside
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the startup refresh is fetching events");
+        hub.command(CalendarCommand::SetHidden {
+            calendar: "work".into(),
+            hidden: true,
+        });
+        assert!(hub.view().events.is_empty(), "the newer refresh hid work");
+        release.send(()).expect("release the startup refresh");
+        startup.join().expect("the startup refresh finished");
+        assert!(
+            hub.view().events.is_empty(),
+            "the older refresh, which still saw work, didn't overwrite it"
+        );
+    }
+
+    #[test]
+    fn a_refresh_overtaken_before_it_starts_loading_leaves_loading_off() {
+        let dir = tempfile::tempdir().expect("dir");
+        let live = LiveHub::new(
+            Some(dir.path().to_path_buf()),
+            SecretStore::isolated(dir.path().to_path_buf()),
+            None,
+            Endpoints { mock: None },
+            None,
+        );
+        let (release, held) = std::sync::mpsc::channel();
+        let (entered, inside) = std::sync::mpsc::sync_channel(1);
+        let hub = CalendarHub::new(
+            Arc::new(HeldSource {
+                revoked: std::sync::atomic::AtomicBool::new(false),
+                first_access: std::sync::Mutex::new(Some(held)),
+                first_events: std::sync::Mutex::new(None),
+                entered,
+            }),
+            live,
+            None,
+            Arc::new(crate::notifications::Silent),
+        );
+        let older = {
+            let hub = Arc::clone(&hub);
+            std::thread::spawn(move || hub.refresh())
+        };
+        inside
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the older refresh is asking for access");
+        hub.command(CalendarCommand::Refresh);
+        assert!(!hub.view().loading, "the newer refresh finished");
+        release.send(()).expect("release the older refresh");
+        older.join().expect("the older refresh finished");
+        assert!(
+            !hub.view().loading,
+            "the overtaken refresh doesn't leave the spinner on"
+        );
+        assert_eq!(hub.view().events.len(), 1);
+    }
+
+    #[test]
+    fn revoking_access_mid_refresh_turns_loading_off() {
+        let dir = tempfile::tempdir().expect("dir");
+        let live = LiveHub::new(
+            Some(dir.path().to_path_buf()),
+            SecretStore::isolated(dir.path().to_path_buf()),
+            None,
+            Endpoints { mock: None },
+            None,
+        );
+        let (release, held) = std::sync::mpsc::channel();
+        let (entered, inside) = std::sync::mpsc::sync_channel(1);
+        let source = Arc::new(HeldSource {
+            revoked: std::sync::atomic::AtomicBool::new(false),
+            first_access: std::sync::Mutex::new(None),
+            first_events: std::sync::Mutex::new(Some(held)),
+            entered,
+        });
+        let hub = CalendarHub::new(
+            source.clone(),
+            live,
+            None,
+            Arc::new(crate::notifications::Silent),
+        );
+        let older = {
+            let hub = Arc::clone(&hub);
+            std::thread::spawn(move || hub.refresh())
+        };
+        inside
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the older refresh is fetching events");
+        assert!(hub.view().loading);
+        source
+            .revoked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        hub.command(CalendarCommand::Refresh);
+        release.send(()).expect("release the older refresh");
+        older.join().expect("the older refresh finished");
+        let view = hub.view();
+        assert_eq!(view.access, CalendarAccess::Denied);
+        assert!(view.events.is_empty());
+        assert!(
+            !view.loading,
+            "the disconnected refresh ends the loading state"
+        );
+    }
+
+    #[derive(Default)]
+    struct ThreadNotingSource {
+        asked_on: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+    }
+
+    impl CalendarSource for ThreadNotingSource {
+        fn access(&self) -> CalendarAccess {
+            self.asked_on
+                .lock()
+                .expect("not poisoned")
+                .push(std::thread::current().id());
+            CalendarAccess::Fixture
+        }
+        fn request_access(&self, _done: Box<dyn FnOnce(AccessRequest) + Send>) {}
+        fn calendars(&self) -> Vec<SystemCalendar> {
+            Vec::new()
+        }
+        fn events(&self, _start: i64, _end: i64, _calendars: &[String]) -> Vec<CalendarEvent> {
+            Vec::new()
+        }
+        fn on_change(&self, _changed: Arc<dyn Fn() + Send + Sync>) {}
+    }
+
+    #[test]
+    fn starting_the_hub_asks_the_calendar_off_the_thread_that_started_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let live = LiveHub::new(
+            Some(dir.path().to_path_buf()),
+            SecretStore::isolated(dir.path().to_path_buf()),
+            None,
+            Endpoints { mock: None },
+            None,
+        );
+        let source = Arc::new(ThreadNotingSource::default());
+        let hub = CalendarHub::new(
+            source.clone(),
+            live,
+            None,
+            Arc::new(crate::notifications::Silent),
+        );
+        hub.start();
+        let starter = std::thread::current().id();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while hub.view().last_fetch.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            hub.view().last_fetch.is_some(),
+            "the first refresh still happens"
+        );
+        let asked_on = source.asked_on.lock().expect("not poisoned").clone();
+        assert!(!asked_on.is_empty());
+        assert!(
+            asked_on.iter().all(|thread| *thread != starter),
+            "the launch thread never waits on the calendar"
+        );
     }
 
     fn fixture_hub(dir: &std::path::Path) -> Arc<CalendarHub> {

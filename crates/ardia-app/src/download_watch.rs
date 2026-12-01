@@ -12,6 +12,26 @@ use crate::events_pump::state_download;
 
 pub const SCRATCH_DOWNLOADS: &str = "Downloads";
 
+pub fn unreached_new_download(
+    seen_before: bool,
+    download: &ardia_state::downloads::Download,
+    state: &ardia_state::BrowserState,
+) -> Option<&'static str> {
+    if seen_before || download.state != ardia_state::downloads::DownloadState::Downloading {
+        return None;
+    }
+    let Some(listed) = state.downloads.get(download.id.as_str()) else {
+        return download
+            .is_private()
+            .then_some("private_downloads_dropped_at_start");
+    };
+    let shown = state
+        .windows
+        .keys()
+        .any(|window| ardia_state::downloads::download_visible_in(state, listed, window));
+    (!shown).then_some("downloads_started_in_no_window")
+}
+
 pub fn scratch_download_folder(
     scratch: bool,
     data_dir: Option<&Path>,
@@ -111,11 +131,18 @@ impl AppCoordinator {
         let item = self.note_download_item(item);
         let mut download = state_download(profile, &item);
         self.open_if_done(&download);
-        let shown = self.store().snapshot().downloads.get(&item.id).cloned();
+        let before = self.store().snapshot();
+        let shown = before.downloads.get(&item.id).cloned();
+        let seen_before = shown.is_some() || before.downloads.has_ended(&item.id);
         self.note_downloaded_file(shown.as_ref(), &mut download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });
+        if let Some(counter) =
+            unreached_new_download(seen_before, &download, &self.store().snapshot())
+        {
+            ardia_telemetry::counts::count(counter);
+        }
         if !listed {
             self.open_downloads_panel_for(shown.as_ref(), &download);
         }

@@ -37,7 +37,7 @@ scripts unless noted. Errors fail the check; warnings are printed.
 | `owned-sections-copy` | error | `sections_for(` outside the sidebar model: a deep copy of the sidebar model; draw code takes `shared_sections_for` |
 | `clone-in-render` | warning | cloning a whole entity state or a collection field inside a render body |
 | `collect-then-iterate` | warning | `.collect::<Vec<_>>()` followed by `.iter()`, `.into_iter()`, `.len()` or `.is_empty()` |
-| `flex-text-without-min-width` | warning | `.flex_1()` text columns without `.min_w_0()` (the consent card and settings overlaps) |
+| `flex-text-without-min-width` | error | `.flex_1()` text columns without `.min_w_0()` (the consent card and settings overlaps) |
 | `unwrap-on-io` | warning | `unwrap`/`expect` on file, IPC or parse results in app code |
 
 Rules from the GPUI skills (`~/.claude/skills/gpui-*`), each tagged with its source in its message and `metadata`:

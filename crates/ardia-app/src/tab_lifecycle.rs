@@ -296,6 +296,56 @@ pub fn engine_veto(kept_by: &[i32]) -> Option<SleepVeto> {
     )
 }
 
+pub fn kept_awake_reason(kept_by: &[i32]) -> &'static str {
+    let Some(code) = kept_by
+        .iter()
+        .find(|code| !OVERRIDDEN_BY_ASKING.contains(code))
+    else {
+        return "other";
+    };
+    match code {
+        -1 => "noPage",
+        5 => "audio",
+        8 => "pictureInPicture",
+        15..=19 => "capturing",
+        20 | 21 => "device",
+        24 => "devTools",
+        26 | 27 => "typedInput",
+        100 => "postedDocument",
+        101 => "beforeUnload",
+        102 => "download",
+        _ => "other",
+    }
+}
+
+static MENU_SLEEP_KEPT_REASON: parking_lot::Mutex<Option<(Option<Consent>, &'static str)>> =
+    parking_lot::Mutex::new(None);
+static MENU_SLEEP_KEPT_REASON_SENT: std::sync::Once = std::sync::Once::new();
+
+pub fn note_menu_sleep_kept_reason(consent: Option<&Consent>, reason: &'static str) {
+    if !ardia_telemetry::still_valid(consent) {
+        return;
+    }
+    MENU_SLEEP_KEPT_REASON_SENT.call_once(|| {
+        ardia_telemetry::counts::register_source(|consent| {
+            let mut kept = MENU_SLEEP_KEPT_REASON.lock();
+            match kept.take() {
+                Some((noted, reason)) if noted.as_ref() == consent => {
+                    serde_json::Map::from_iter([(
+                        "menu_sleep_kept_reason".to_owned(),
+                        json!(reason),
+                    )])
+                }
+                other => {
+                    *kept = other;
+                    serde_json::Map::new()
+                }
+            }
+        });
+    });
+    *MENU_SLEEP_KEPT_REASON.lock() = Some((consent.cloned(), reason));
+}
+
 pub fn only_automatic_protections(kept_by: &[i32]) -> bool {
     !kept_by.is_empty()
         && kept_by
@@ -1278,23 +1328,29 @@ impl AppCoordinator {
         engine: &std::sync::Arc<dyn BrowserEngine>,
     ) -> bool {
         let mut past_automatic = false;
-        let slept = !self.tab_in_use(listed)
-            && match engine.sleep_if_hidden(engine_tab, 0.0) {
-                Ok(kept_by) if kept_by.is_empty() => true,
+        let kept_by: Option<&'static str> = if self.tab_in_use(listed) {
+            Some("playingOrSharing")
+        } else {
+            match engine.sleep_if_hidden(engine_tab, 0.0) {
+                Ok(kept_by) if kept_by.is_empty() => None,
                 Ok(kept_by) if only_automatic_protections(&kept_by) => {
                     past_automatic = engine.discard(engine_tab).unwrap_or(false);
-                    past_automatic
+                    (!past_automatic).then_some("other")
                 }
-                _ => false,
-            };
+                Ok(kept_by) => Some(kept_awake_reason(&kept_by)),
+                Err(_) => Some("noPage"),
+            }
+        };
+        let slept = kept_by.is_none();
         let from_menu = self
             .bridge
             .lock()
             .lifecycle
             .take_menu_sleep(&listed.id, ardia_state::store::now_ms());
         if let Some(consent) = from_menu {
-            if !slept {
+            if let Some(reason) = kept_by {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_kept_awake", 1);
+                note_menu_sleep_kept_reason(consent.as_ref(), reason);
             }
             if past_automatic {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_past_automatic", 1);
@@ -2327,6 +2383,11 @@ pub(crate) mod tests {
         let counts = taken(consent.as_ref());
         assert_eq!(field(&counts, "menu_sleeps_kept_awake"), 1);
         assert_eq!(field(&counts, "menu_sleeps_past_automatic"), 1);
+        assert_eq!(
+            counts.get("menu_sleep_kept_reason"),
+            Some(&json!("other")),
+            "a keep the menus can't override is reported by its kind"
+        );
         world.app.dispatch_quietly(Action::SleepTabs {
             tabs: vec![kept.clone()],
         });
@@ -2337,7 +2398,56 @@ pub(crate) mod tests {
             0,
             "a sleep asked outside the menus isn't a menu sleep"
         );
+        assert_eq!(counts.get("menu_sleep_kept_reason"), None);
         drop(started);
+    }
+
+    #[test]
+    fn a_menu_sleep_kept_awake_records_which_protection_kept_it() {
+        use ardia_ui::UiHost;
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(2);
+        let [playing, capturing] = [&world.hidden[0], &world.hidden[1]];
+        world
+            .engine
+            .set_soft_keeps(world.engine_tab(playing), vec![13, 5]);
+        world
+            .engine
+            .set_soft_keeps(world.engine_tab(capturing), vec![16]);
+        taken(consent.as_ref());
+        world.app.sleep_tabs_from_menu(vec![playing.clone()]);
+        world.pump();
+        assert!(!world.asleep(playing), "audio keeps the tab awake");
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "menu_sleeps_kept_awake"), 1);
+        assert_eq!(counts.get("menu_sleep_kept_reason"), Some(&json!("audio")));
+        world.app.sleep_tabs_from_menu(vec![capturing.clone()]);
+        world.pump();
+        let counts = taken(consent.as_ref());
+        assert_eq!(
+            counts.get("menu_sleep_kept_reason"),
+            Some(&json!("capturing"))
+        );
+        assert_eq!(
+            taken(consent.as_ref()).get("menu_sleep_kept_reason"),
+            None,
+            "the reason goes out once"
+        );
+        drop(started);
+    }
+
+    #[test]
+    fn kept_awake_reasons_skip_the_protections_asking_overrides() {
+        assert_eq!(kept_awake_reason(&[13, 5]), "audio");
+        assert_eq!(kept_awake_reason(&[-1]), "noPage");
+        assert_eq!(kept_awake_reason(&[8]), "pictureInPicture");
+        assert_eq!(kept_awake_reason(&[20]), "device");
+        assert_eq!(kept_awake_reason(&[27]), "typedInput");
+        assert_eq!(kept_awake_reason(&[24]), "devTools");
+        assert_eq!(kept_awake_reason(&[100, 2]), "other");
+        assert_eq!(kept_awake_reason(&[2]), "other");
+        assert_eq!(kept_awake_reason(&[]), "other");
     }
 
     #[test]

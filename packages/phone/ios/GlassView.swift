@@ -136,6 +136,7 @@ final class GlassView: ExpoView {
     }
     applyShape()
     fadeShadow(from: 0, animated: fadesShown)
+    GlassFrames.shared.schedule()
   }
 
   override func layoutSubviews() {
@@ -209,6 +210,7 @@ final class GlassView: ExpoView {
     }
     applyShape()
     fadeShadow(from: shadowWas, animated: fades)
+    if turning { GlassFrames.shared.schedule() }
   }
 
   private func fadeShadow(from: Float, animated: Bool) {

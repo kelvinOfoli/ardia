@@ -26,7 +26,7 @@ fn open_without_following(path: &str) -> Option<std::fs::File> {
 fn trash_the_downloaded_file(
     store: &ardia_state::BrowserStore,
     request: &TrashRequest,
-    move_to_trash: fn(&str) -> bool,
+    move_to_trash: crate::native_ui::MoveToTrash,
 ) -> bool {
     let state = store.snapshot();
     let current = state.downloads.get(request.download.id.as_str());
@@ -46,10 +46,38 @@ fn trash_the_downloaded_file(
         ardia_telemetry::counts::count("download_trash_skipped_changed");
         return false;
     }
-    let moved = move_to_trash(request.path());
+    let trashed = move_to_trash(request.path());
     drop(opened);
-    moved
+    let crate::native_ui::Trashed::Moved { landed } = trashed else {
+        return false;
+    };
+    let Some((landed, seen)) = landed.and_then(|landed| {
+        let seen = FileIdentity::without_following(&landed)?;
+        Some((landed, seen))
+    }) else {
+        ardia_telemetry::counts::count(TRASH_LANDING_UNKNOWN);
+        return true;
+    };
+    if seen.same_file(&downloaded) {
+        return true;
+    }
+    ardia_telemetry::counts::count(TRASH_SWAP_SEEN);
+    if put_back(&landed, seen, request.path()) {
+        log::warn!(
+            "another file took the download's place as it moved to the Trash, so it was put back"
+        );
+    } else {
+        ardia_telemetry::counts::count(TRASH_PUT_BACK_FAILED);
+        log::warn!(
+            "another file took the download's place as it moved to the Trash and couldn't be put back"
+        );
+    }
+    false
 }
+
+pub const TRASH_SWAP_SEEN: &str = "download_trash_swap_seen";
+pub const TRASH_PUT_BACK_FAILED: &str = "download_trash_put_back_failed";
+pub const TRASH_LANDING_UNKNOWN: &str = "download_trash_landing_unknown";
 
 fn downloaded_file(shown: Option<&Download>, download: &Download) -> Option<FileIdentity> {
     if download.state != DownloadState::Finished {
@@ -62,10 +90,71 @@ fn downloaded_file(shown: Option<&Download>, download: &Download) -> Option<File
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn put_back(landed: &str, seen: FileIdentity, to: &str) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(folder) = std::path::Path::new(landed).parent() else {
+        return false;
+    };
+    let mut tag = uuid::Uuid::new_v4().simple().to_string();
+    tag.truncate(12);
+    let held = folder
+        .join(format!("Ardia put back {tag}"))
+        .to_string_lossy()
+        .into_owned();
+    let c_path =
+        |path: &str| std::ffi::CString::new(std::path::Path::new(path).as_os_str().as_bytes());
+    let (Ok(c_landed), Ok(c_held), Ok(c_to)) = (c_path(landed), c_path(&held), c_path(to)) else {
+        return false;
+    };
+    if !exclusive_rename(&c_landed, &c_held) {
+        return false;
+    }
+    let still_seen =
+        FileIdentity::without_following(&held).is_some_and(|entry| entry.same_file(&seen));
+    if still_seen && exclusive_rename(&c_held, &c_to) {
+        return true;
+    }
+    if !exclusive_rename(&c_held, &c_landed) {
+        log::warn!(
+            "an item Ardia tried to put back stays in the Trash as \"Ardia put back {tag}\", because its old name there was taken"
+        );
+    }
+    false
+}
+
+#[cfg(not(unix))]
+pub(crate) fn put_back(_: &str, _: FileIdentity, _: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn exclusive_rename(from: &std::ffi::CStr, to: &std::ffi::CStr) -> bool {
+    unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0 }
+}
+
+#[cfg(target_os = "linux")]
+fn exclusive_rename(from: &std::ffi::CStr, to: &std::ffi::CStr) -> bool {
+    unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        ) == 0
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn exclusive_rename(_: &std::ffi::CStr, _: &std::ffi::CStr) -> bool {
+    false
+}
+
 fn trash_by_path(
     request: &TrashRequest,
     current: Option<&ardia_state::downloads::Download>,
-    move_to_trash: fn(&str) -> bool,
+    move_to_trash: crate::native_ui::MoveToTrash,
 ) -> bool {
     let regular = std::fs::symlink_metadata(request.path()).is_ok_and(|entry| entry.is_file());
     if !request.still_names(current) || !regular {
@@ -73,7 +162,7 @@ fn trash_by_path(
         return false;
     }
     ardia_telemetry::counts::count("download_trash_unrecorded_by_path");
-    move_to_trash(request.path())
+    move_to_trash(request.path()).moved()
 }
 
 const ARCHIVE_ENDINGS: [&str; 13] = [
@@ -398,7 +487,7 @@ impl AppCoordinator {
     pub(crate) fn trash_download_with(
         &self,
         request: TrashRequest,
-        move_to_trash: fn(&str) -> bool,
+        move_to_trash: crate::native_ui::MoveToTrash,
     ) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
         let store = Arc::clone(self.store());

@@ -88,16 +88,33 @@ internal object LookPaint {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThemeMeshKey, Bitmap>?): Boolean = size > 4
     }
 
+    @Volatile
+    var cacheGeneration = 0L
+        private set
+
     fun forgetCaches() {
-        synchronized(meshes) { meshes.clear() }
+        synchronized(meshes) {
+            meshes.clear()
+            cacheGeneration += 1
+        }
         synchronized(themeMeshes) { themeMeshes.clear() }
         grains.clear()
         grainsOver.clear()
         ThemeTextures.forgetCaches()
     }
 
-    fun mesh(look: ProfileLook, dark: Boolean): Bitmap = synchronized(meshes) {
-        meshes.getOrPut(look to dark) { Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888) }
+    fun mesh(look: ProfileLook, dark: Boolean): Bitmap {
+        synchronized(meshes) { meshes[look to dark] }?.let { return it }
+        val made = Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888)
+        return synchronized(meshes) { meshes.getOrPut(look to dark) { made } }
+    }
+
+    fun hasMesh(look: ProfileLook, dark: Boolean): Boolean = synchronized(meshes) { meshes.containsKey(look to dark) }
+
+    fun warmMesh(look: ProfileLook, dark: Boolean, generation: Long) {
+        if (synchronized(meshes) { generation != cacheGeneration || meshes.containsKey(look to dark) }) return
+        val made = Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888)
+        synchronized(meshes) { if (generation == cacheGeneration) meshes.getOrPut(look to dark) { made } }
     }
 
     fun themeMesh(art: ThemeArt, width: Int, height: Int): Bitmap = synchronized(themeMeshes) {
@@ -269,6 +286,8 @@ internal object LookActivity {
     var tickNanos = 0L
     @Volatile
     var deckParks = 0L
+    @Volatile
+    var parkedDraws = 0L
     @Volatile
     var sceneWorkerNanos = 0L
     @Volatile
@@ -632,6 +651,20 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private fun park() {
         markParked()
         stopMotion()
+    }
+
+    private val meshesWarming = HashSet<Pair<ProfileLook, Boolean>>()
+
+    private fun warmMeshOffMain(look: ProfileLook, dark: Boolean) {
+        val key = look to dark
+        if (key in meshesWarming || themeLook != null || lookIsOff || LookPaint.hasMesh(look, dark)) return
+        meshesWarming += key
+        val generation = LookPaint.cacheGeneration
+        val work = SceneWork.current
+        work.render(NamedRunnable("deck mesh warm-up") {
+            runCatching { LookPaint.warmMesh(look, dark, generation) }
+            work.toMain(NamedRunnable("deck mesh warmed") { meshesWarming -= key })
+        })
     }
 
     private fun parkAfterDraw() {
@@ -1120,6 +1153,12 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
                 val asked = this.dark?.let { if (it) "dark" else "light" } ?: "the system's mode"
                 android.util.Log.i("PAGELAB", "PAGELAB look deck draws $drawn (asked $asked${if (lookOrNull?.isAlwaysDark == true) ", this look is always dark" else ""})")
             }
+        }
+        if (isAttachedToWindow && !onScreen()) {
+            parkAfterDraw()
+            warmMeshOffMain(look, dark)
+            LookActivity.parkedDraws += 1
+            return
         }
         if (frames == 0L) {
             firstFrameAt = SystemClock.uptimeMillis()
@@ -1719,9 +1758,12 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
     internal val stripConsumers: Int get() = strips.values.sumOf { it.consumers.size }
 
     private var stripsBehind = false
+    private val seen = Rect()
+
+    private fun onScreen(): Boolean = isAttachedToWindow && isShown && width > 0 && height > 0 && getGlobalVisibleRect(seen)
 
     private val beforeDraw = ViewTreeObserver.OnPreDrawListener {
-        if (stripsBehind) refreshStrips()
+        if (stripsBehind && onScreen()) refreshStrips()
         if (heldFill != null || heldDrawn != null) recheckHold()
         true
     }

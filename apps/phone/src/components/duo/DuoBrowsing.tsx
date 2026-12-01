@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -6,7 +6,7 @@ import { useScreenLayout, type ScreenFold } from "../../state/app/screenLayout";
 import { useSystemBars } from "../../state/app/systemBars";
 import { setDuoSidebarShown } from "../../state/browse/duoSidebar";
 import { useSurface } from "../../state/browse/hooks";
-import { consumeDeckEntrance, deckEntered, leaveDeck, pageLaidOut, useBrowse } from "../../state/browse/store";
+import { consumeDeckEntrance, deckEntered, leaveDeck, pageLaidOut, pageLayoutLeft, useBrowse } from "../../state/browse/store";
 import { closePageMenu } from "../../state/page/actions";
 import { useFindOpen, useMenuOpen, useReaderTabId } from "../../state/page/hooks";
 import { useSearchOpen } from "../../state/search/hooks";
@@ -145,6 +145,8 @@ const noop = () => undefined;
 
 function PageCard({ card, edge, tab, front }: { card: DuoFrame; edge: CardEdge; tab: BrowserTab | null; front: boolean }) {
   const theme = useTheme();
+  const tabId = tab?.id ?? null;
+  useLayoutEffect(() => (tabId ? () => pageLayoutLeft(tabId) : undefined), [tabId]);
   const corner = { borderRadius: edge.radius };
   return (
     <View testID="duoCard" style={[styles.place, styles.card, corner, edge.bordered ? { boxShadow: shadowCss("control", theme.dark) } : null, frameStyle(card)]} importantForAccessibility={front ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!front}>

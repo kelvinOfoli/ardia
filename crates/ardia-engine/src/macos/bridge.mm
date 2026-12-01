@@ -1017,7 +1017,9 @@ NSArray<NSDictionary<NSString *, NSString *> *> *MenuItems(id answer) {
     if (![item isKindOfClass:NSDictionary.class]) continue;
     NSString *ident = OptStr(item, @"id");
     NSString *title = OptStr(item, @"title");
-    if (ident.length && title.length) [items addObject:@{@"id" : ident, @"title" : title}];
+    if (!ident.length || !title.length) continue;
+    NSString *replaces = OptStr(item, @"replaces");
+    [items addObject:replaces.length ? @{@"id" : ident, @"title" : title, @"replaces" : replaces} : @{@"id" : ident, @"title" : title}];
   }
   return items;
 }

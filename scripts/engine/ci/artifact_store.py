@@ -4,8 +4,9 @@ evicted least-recently-used), which can't hold a Mac tree, so each part is uploa
 fetched back from any earlier run on the branch.
 
   artifact_store.py fetch-index --prefix P --kind seed-index|index --dest DIR [--run ID] [--branch main]
-                                      the newest index artifact named P-<kind>-<run>-…, from run ID when given; prints
-                                      found=true|false and name=
+                                      the newest trusted index artifact named P-<kind>, from run ID when given; prints
+                                      found=true|false and name=. One name lookup plus a run lookup per candidate (at
+                                      most 100), so it never walks the run history
   artifact_store.py fetch-parts --index FILE --parts DIR [--branch main]
                                       every part the index names, each into DIR/<part directory>
   artifact_store.py fetch --name N --dest DIR [--branch main]
@@ -17,12 +18,14 @@ GH_TOKEN (actions: read) and GITHUB_REPOSITORY come from the job. Downloads foll
 """
 
 import argparse
+import concurrent.futures
 import json
 import os
 import pathlib
 import shutil
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,7 +36,10 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "ardia-browser/ardia")
 WORKFLOWS = ["engine-seed.yml", "engine-ci.yml"]
 TRUSTED_EVENTS = {"push", "workflow_dispatch", "schedule"}
 TRUSTED_PATHS = {f".github/workflows/{w}" for w in WORKFLOWS}
-MAX_PAGES = 20
+MAX_CANDIDATES = 100
+CHUNK = 64 << 20
+STREAMS_PER_FILE = 6
+PARALLEL_PARTS = 4
 _runs = {}
 PART_DIRS = {"overlay": "overlay", "out": "out", "listing": "listing"}
 
@@ -85,11 +91,35 @@ def usable(artifact, branch):
 
 def named(name, branch):
     query = urllib.parse.urlencode({"name": name, "per_page": 100})
-    found = [a for a in api(f"/repos/{REPO}/actions/artifacts?{query}").get("artifacts", []) if usable(a, branch)]
-    return max(found, key=lambda a: a["created_at"]) if found else None
+    listed = sorted(api(f"/repos/{REPO}/actions/artifacts?{query}").get("artifacts", []),
+                    key=lambda a: a["created_at"], reverse=True)
+    for artifact in listed[:MAX_CANDIDATES]:
+        if usable(artifact, branch):
+            return artifact
+    return None
 
 
-def download(artifact, dest):
+class SignedUrl:
+    def __init__(self, artifact):
+        self.artifact = artifact
+        self.lock = threading.Lock()
+        self.value = None
+        self.generation = 0
+
+    def get(self):
+        with self.lock:
+            if self.value is None:
+                self.value = redirect_location(self.artifact)
+                self.generation += 1
+            return self.value, self.generation
+
+    def expire(self, generation):
+        with self.lock:
+            if generation == self.generation:
+                self.value = None
+
+
+def redirect_location(artifact):
     opener = urllib.request.build_opener(NoRedirect)
     request = urllib.request.Request(f"{API}/repos/{REPO}/actions/artifacts/{artifact['id']}/zip", headers={
         "Authorization": f"Bearer {token()}", "Accept": "application/vnd.github+json"})
@@ -99,13 +129,72 @@ def download(artifact, dest):
     except urllib.error.HTTPError as error:
         if error.code not in (301, 302, 303, 307, 308):
             raise
-        location = error.headers["Location"]
-    dest = pathlib.Path(dest)
-    dest.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".zip") as tmp:
+        return error.headers["Location"]
+
+
+def blob_size(url):
+    for attempt in range(4):
+        location, generation = url.get()
+        request = urllib.request.Request(location, headers={"Range": "bytes=0-0"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                total = (response.headers.get("Content-Range") or "").rpartition("/")[2]
+                return int(total) if response.status == 206 and total.isdigit() else None
+        except urllib.error.HTTPError as error:
+            if error.code not in (401, 403) or attempt == 3:
+                raise
+            url.expire(generation)
+
+
+def fetch_range(url, fd, start, end):
+    for attempt in range(6):
+        location, generation = url.get()
+        try:
+            request = urllib.request.Request(location, headers={"Range": f"bytes={start}-{end}"})
+            with urllib.request.urlopen(request, timeout=120) as response:
+                offset = start
+                while True:
+                    block = response.read(1 << 22)
+                    if not block:
+                        break
+                    os.pwrite(fd, block, offset)
+                    offset += len(block)
+            if offset != end + 1:
+                raise IOError(f"short read: {offset - start} of {end + 1 - start} bytes")
+            return
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403):
+                url.expire(generation)
+            elif error.code < 500 or attempt == 5:
+                raise
+            if attempt == 5:
+                raise
+        except (urllib.error.URLError, IOError, TimeoutError):
+            if attempt == 5:
+                raise
+
+
+def ranged_download(url, tmp):
+    size = blob_size(url)
+    if size is None:
+        location, _ = url.get()
         with urllib.request.urlopen(location, timeout=120) as response:
             shutil.copyfileobj(response, tmp, 1 << 22)
         tmp.flush()
+        return
+    tmp.truncate(size)
+    tmp.flush()
+    spans = [(start, min(start + CHUNK, size) - 1) for start in range(0, size, CHUNK)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=STREAMS_PER_FILE) as pool:
+        for future in [pool.submit(fetch_range, url, tmp.fileno(), a, b) for a, b in spans]:
+            future.result()
+
+
+def download(artifact, dest):
+    dest = pathlib.Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".zip") as tmp:
+        ranged_download(SignedUrl(artifact), tmp)
         with zipfile.ZipFile(tmp.name) as archive:
             for member in archive.infolist():
                 target = (dest / member.filename).resolve()
@@ -123,51 +212,43 @@ def fetch(name, dest, branch):
     download(artifact, dest)
 
 
-def trusted_runs(branch):
-    runs = []
-    for workflow in WORKFLOWS:
-        for page in range(1, MAX_PAGES + 1):
-            query = urllib.parse.urlencode({"branch": branch, "per_page": 100, "page": page})
-            try:
-                listed = api(f"/repos/{REPO}/actions/workflows/{workflow}/runs?{query}").get("workflow_runs", [])
-            except urllib.error.HTTPError as error:
-                if error.code == 404:
-                    break
-                raise
-            for run in listed:
-                _runs[run["id"]] = run
-                if trusted(run, branch):
-                    runs.append((run["created_at"], run["id"]))
-            if len(listed) < 100:
-                break
-    return [i for _, i in sorted(runs, reverse=True)]
+def seeded_with_run_suffix(name, branch):
+    query = urllib.parse.urlencode({"branch": branch, "per_page": 10})
+    for run in api(f"/repos/{REPO}/actions/workflows/engine-seed.yml/runs?{query}").get("workflow_runs", []):
+        _runs[run["id"]] = run
+        if not trusted(run, branch):
+            continue
+        artifacts = api(f"/repos/{REPO}/actions/runs/{run['id']}/artifacts?per_page=100").get("artifacts", [])
+        found = [a for a in artifacts if a["name"].startswith(name + "-") and not a.get("expired")]
+        if found:
+            return max(found, key=lambda a: a["created_at"])
+    return None
 
 
 def fetch_index(prefix, kind, dest, run, branch):
-    stem = f"{prefix}-{kind}-"
+    name = f"{prefix}-{kind}"
     if run:
         if not trusted_run(int(run), branch):
             sys.exit(f"artifact_store: run {run} isn't a trusted run on {branch}")
-        runs = [int(run)]
+        artifacts = api(f"/repos/{REPO}/actions/runs/{run}/artifacts?per_page=100").get("artifacts", [])
+        found = [a for a in artifacts if not a.get("expired") and (a["name"] == name or a["name"].startswith(name + "-"))]
+        best = max(found, key=lambda a: a["created_at"]) if found else None
     else:
-        runs = trusted_runs(branch)
-    for run_id in runs:
-        artifacts = api(f"/repos/{REPO}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts", [])
-        matches = [a for a in artifacts if a["name"].startswith(stem) and not a.get("expired")]
-        if matches:
-            best = max(matches, key=lambda a: a["created_at"])
-            download(best, dest)
-            print(f"found=true\nname={best['name']}")
-            return
-    print("found=false\nname=")
+        best = named(name, branch) or seeded_with_run_suffix(name, branch)
+    if best is None:
+        print("found=false\nname=")
+        return
+    download(best, dest)
+    print(f"found=true\nname={best['name']}")
 
 
 def fetch_parts(index_file, parts, branch):
     index = json.loads(pathlib.Path(index_file).read_text())
-    for i, key in enumerate(index["base"]["keys"], 1):
-        fetch(key, pathlib.Path(parts) / f"base-{i}", branch)
-    for part, folder in PART_DIRS.items():
-        fetch(index[part]["key"], pathlib.Path(parts) / folder, branch)
+    jobs = [(key, pathlib.Path(parts) / f"base-{i}") for i, key in enumerate(index["base"]["keys"], 1)]
+    jobs += [(index[part]["key"], pathlib.Path(parts) / folder) for part, folder in PART_DIRS.items()]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=PARALLEL_PARTS) as pool:
+        for future in [pool.submit(fetch, key, dest, branch) for key, dest in jobs]:
+            future.result()
 
 
 def main():

@@ -431,6 +431,7 @@ settings! {
     adapt_text_to_color: "adaptTextToColor" => bool = true, any, true;
     default_profile_id: "defaultProfileId" => String = DEFAULT_PROFILE_ID.to_owned(), any, false;
     show_profile_dots: "showProfileDots" => bool = true, any, true;
+    mouse_buttons_switch_profiles: "mouseButtonsSwitchProfiles" => bool = true, any, true;
     shortcuts: "shortcuts" => IndexMap<String, Vec<String>> = IndexMap::new(), any, true;
     mouse_shortcuts: "mouseShortcuts" => IndexMap<String, Vec<String>> = IndexMap::new(), any, true;
     open_links_in_little_ardia: "openLinksInLittleArdia" => bool = true, any, false;
@@ -807,7 +808,7 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 138);
+        assert_eq!(SETTINGS.len(), 139);
         assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 17);
     }
 

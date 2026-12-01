@@ -1,5 +1,6 @@
 use ardia_state::Action;
 use ardia_state::model::TabPin;
+use gpui::AppContext as _;
 use gpui::TestAppContext;
 
 use crate::UiHost;
@@ -399,4 +400,106 @@ fn a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk(cx: &mut TestAppCo
             "{paths:?} installed something"
         );
     }
+}
+
+#[gpui::test]
+fn the_sidebar_players_glass_shadow_is_not_cut_at_the_card(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    gpui::VisualTestContext::from_window(browser.handle.into(), cx)
+        .set_composites_liquid_glass(true);
+    crate::look::note_liquid_glass_available(true);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceStyle", "glass"),
+            from_sync: false,
+        },
+    );
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "sidebar-player").expect("the player");
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let scene = window.rendered_scene();
+        let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+        let around: Vec<_> = scene
+            .shadows
+            .iter()
+            .filter(|shadow| {
+                !shadow.inset.as_bool()
+                    && near(
+                        shadow.shape_bounds.origin.x.0 / scale,
+                        f32::from(card.origin.x),
+                    )
+                    && near(
+                        shadow.shape_bounds.size.width.0 / scale,
+                        f32::from(card.size.width),
+                    )
+                    && near(
+                        shadow.shape_bounds.origin.y.0 / scale,
+                        f32::from(card.origin.y),
+                    )
+            })
+            .collect();
+        assert!(!around.is_empty(), "the player's glass casts a shadow");
+        for shadow in around {
+            let mask = shadow.content_mask.bounds;
+            let shape = shadow.shape_bounds;
+            let ends = |b: gpui::Bounds<gpui::ScaledPixels>| {
+                (
+                    b.origin.x.0 + b.size.width.0,
+                    b.origin.y.0 + b.size.height.0,
+                )
+            };
+            let (mask_right, mask_bottom) = ends(mask);
+            let (shape_right, shape_bottom) = ends(shape);
+            assert!(
+                mask.origin.x.0 < shape.origin.x.0
+                    && mask.origin.y.0 < shape.origin.y.0
+                    && mask_right > shape_right
+                    && mask_bottom > shape_bottom,
+                "the shadow is masked to the card itself: mask {mask:?}, card {shape:?}"
+            );
+        }
+    })
+    .expect("open");
+}
+
+#[gpui::test]
+fn the_sidebar_players_close_button_sits_concentric_in_the_cards_corner(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "sidebar-player").expect("the player");
+    let close = browser
+        .bounds(cx, "sidebar-player-close")
+        .expect("the close button");
+    let top = f32::from(close.origin.y - card.origin.y);
+    let right = f32::from((card.origin.x + card.size.width) - (close.origin.x + close.size.width));
+    let slot = browser
+        .bounds(cx, "sidebar-player-close-slot")
+        .expect("the close button's slot");
+    assert!(
+        close.origin.x >= slot.origin.x,
+        "the close button stays inside its slot, clear of the title: {close:?} in {slot:?}"
+    );
+    let want = crate::media::sidebar_player::close_corner_inset();
+    assert!(
+        (top - want).abs() < 0.5 && (right - want).abs() < 0.5,
+        "close button insets: top {top}, right {right}, want {want} on both"
+    );
 }

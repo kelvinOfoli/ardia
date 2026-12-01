@@ -199,6 +199,12 @@ public struct GlassToneGate: Sendable {
 
   public init() {}
 
+  public var isSettling: Bool { pending != nil }
+
+  public mutating func cancelPending() {
+    pending = nil
+  }
+
   public mutating func observe(luminance: Double, now: TimeInterval) -> Bool {
     let wants: Bool
     if luminance < Self.darkBelow {
@@ -326,10 +332,18 @@ public enum GlassFlowRules {
     min(max(captureReach, speed * captureReachSeconds), captureReachLongest)
   }
 
-  public static func documentWanted(hasImage: Bool, still: Bool, age: TimeInterval, needed: CGRect, placed: CGRect, document: CGRect, velocity: CGFloat) -> Bool {
+  public static let documentRefreshLongest: TimeInterval = 16
+  public static let documentRefreshGrowth: Double = 4
+  public static let documentRefreshAfterTouch: TimeInterval = 0.6
+
+  public static func documentRefresh(unchanged: Int) -> TimeInterval {
+    min(documentRefresh * pow(documentRefreshGrowth, Double(min(max(unchanged, 0), 8))), documentRefreshLongest)
+  }
+
+  public static func documentWanted(hasImage: Bool, still: Bool, age: TimeInterval, needed: CGRect, placed: CGRect, document: CGRect, velocity: CGFloat, refresh: TimeInterval = documentRefresh) -> Bool {
     guard hasImage, !placed.isNull else { return true }
     let reachable = needed.intersection(document)
-    if still { return age >= documentRefresh || !placed.contains(reachable.isNull ? needed : reachable) }
+    if still { return age >= refresh || !placed.contains(reachable.isNull ? needed : reachable) }
     let lead = min(max(documentLead, abs(velocity) * documentLeadSeconds), documentLeadLongest)
     let ahead = needed.union(needed.offsetBy(dx: 0, dy: velocity >= 0 ? lead : -lead)).intersection(document)
     guard !ahead.isNull else { return false }

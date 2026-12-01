@@ -674,13 +674,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn engine_bookmarks_changed(&self, event: &ardia_engine::ServiceEvent) {
-        let engine = event
-            .payload
-            .get("profile")
-            .and_then(Value::as_str)
-            .or(event.profile.as_deref())
-            .unwrap_or_default()
-            .to_owned();
+        let engine = crate::history_sync::event_engine_profile(event).to_owned();
         let known = self
             .bridge
             .lock()

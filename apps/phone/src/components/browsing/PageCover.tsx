@@ -111,6 +111,10 @@ export const PageCover = memo(function PageCover({ tab }: { tab: BrowserTab }) {
       if (fading) return;
       const shownAlone = useBrowse.getState().surface === "browsing";
       if (shownAlone && !deadline && !cutsOnDraw) deadline = setTimeout(fade, PAGE_COVER.deadlineMs);
+      if (!shownAlone && deadline) {
+        clearTimeout(deadline);
+        deadline = null;
+      }
       const page = pageNavigation(tab.id);
       if (!page?.isLive) return;
       if (waitsForPaint && shownAlone && documentWasDrawn(tab.id) && !(cutsOnDraw && page.isLoading)) {

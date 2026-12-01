@@ -7,5 +7,5 @@
     "moduleSuffixes": [".native", ""]
   },
   "include": ["src", "index.js"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.render.test.tsx"]
+  "exclude": ["src/**/*.test.ts"]
 }

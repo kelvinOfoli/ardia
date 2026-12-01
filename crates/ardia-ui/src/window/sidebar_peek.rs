@@ -200,7 +200,7 @@ impl BrowserWindowView {
         self.layout.as_ref().is_some_and(watches_edge)
             && self.has_sidebar()
             && self.state.fullscreen_tab(self.window_id.as_str()).is_none()
-            && !self.dock.running(Instant::now())
+            && !self.dock.running(crate::sidebar::motion_clock::now())
     }
 
     fn sync_empty_window_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,7 +212,11 @@ impl BrowserWindowView {
         cx.defer_in(window, move |view, window, cx| match turn {
             EmptyWindowTurn::Show => view.show_for_empty_window(window, cx),
             EmptyWindowTurn::Hide => {
-                let at = view.sidebar_edge.peek.gate.hide(Instant::now(), false);
+                let at = view
+                    .sidebar_edge
+                    .peek
+                    .gate
+                    .hide(crate::sidebar::motion_clock::now(), false);
                 view.schedule_sidebar_close(at, window, cx);
             }
         });
@@ -236,10 +240,10 @@ impl BrowserWindowView {
             self.sidebar_edge.empty.by_hand();
         }
         let (enabled, front) = (self.sidebar_edge_enabled(), self.app_in_front());
-        let outcome = self
-            .sidebar_edge
-            .peek
-            .strip(over, enabled, front, Instant::now());
+        let outcome =
+            self.sidebar_edge
+                .peek
+                .strip(over, enabled, front, crate::sidebar::motion_clock::now());
         self.apply_sidebar_edge(outcome, window, cx);
     }
 
@@ -251,7 +255,11 @@ impl BrowserWindowView {
     ) {
         self.ui.peek_hover = hovered;
         let held = self.sidebar_peek_held();
-        let at = self.sidebar_edge.peek.gate.recheck(Instant::now(), held);
+        let at = self
+            .sidebar_edge
+            .peek
+            .gate
+            .recheck(crate::sidebar::motion_clock::now(), held);
         self.schedule_sidebar_close(at, window, cx);
     }
 
@@ -287,11 +295,13 @@ impl BrowserWindowView {
             reveal_band(dragging),
         );
         let front = self.app_in_front();
-        let Some(outcome) =
-            self.sidebar_edge
-                .peek
-                .native(event, reveals, true, front, Instant::now())
-        else {
+        let Some(outcome) = self.sidebar_edge.peek.native(
+            event,
+            reveals,
+            true,
+            front,
+            crate::sidebar::motion_clock::now(),
+        ) else {
             return;
         };
         if event.over {
@@ -340,7 +350,7 @@ impl BrowserWindowView {
         let Some(at) = at else {
             return;
         };
-        let wait = at.saturating_duration_since(Instant::now());
+        let wait = at.saturating_duration_since(crate::sidebar::motion_clock::now());
         if wait.is_zero() {
             self.sidebar_edge.timer = None;
             self.sidebar_close_due(at, window, cx);
@@ -427,7 +437,12 @@ impl BrowserWindowView {
             edge.arm = edge.arm.seen(EdgeSource::Strip, over);
         }
         let held = self.sidebar_peek_held();
-        if let Some(at) = self.sidebar_edge.peek.gate.recheck(Instant::now(), held) {
+        if let Some(at) = self
+            .sidebar_edge
+            .peek
+            .gate
+            .recheck(crate::sidebar::motion_clock::now(), held)
+        {
             self.schedule_sidebar_close(Some(at), window, cx);
         }
         Some(edge_watch(
@@ -442,7 +457,7 @@ impl BrowserWindowView {
         let wanted = self.sidebar_edge.peek.gate.is_out()
             && self.sidebar_edge_enabled()
             && self.has_sidebar();
-        let now = Instant::now();
+        let now = crate::sidebar::motion_clock::now();
         if wanted != (self.peek.target() > 0.5) {
             let reduce = self.reduce_motion(cx);
             let arc =

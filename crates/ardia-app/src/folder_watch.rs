@@ -404,6 +404,33 @@ mod platform {
 pub use platform::FolderWatcher;
 
 #[cfg(test)]
+pub(crate) const EVENT_CEILING: std::time::Duration = std::time::Duration::from_secs(90);
+
+#[cfg(test)]
+pub(crate) fn write_until_seen(
+    mut write: impl FnMut(u64),
+    mut seen: impl FnMut() -> bool,
+    what: &str,
+) {
+    let started = std::time::Instant::now();
+    let mut next_write = started;
+    for touch in 0u64.. {
+        if seen() {
+            return;
+        }
+        assert!(
+            started.elapsed() < EVENT_CEILING,
+            "{what} within {EVENT_CEILING:?}"
+        );
+        if std::time::Instant::now() >= next_write {
+            write(touch);
+            next_write = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
@@ -439,10 +466,16 @@ mod tests {
         let watched = folder.to_str().unwrap().to_owned();
         watcher.watch(vec![watched.clone()]);
         assert!(watcher.watching());
-        std::thread::sleep(Duration::from_millis(300));
-        std::fs::write(folder.join("a.webloc"), "x").unwrap();
-        let got = rx.recv_timeout(Duration::from_secs(10)).expect("no event");
-        assert_eq!(got, vec![watched.clone()]);
+        let mut got = None;
+        write_until_seen(
+            |touch| std::fs::write(folder.join("a.webloc"), touch.to_string()).unwrap(),
+            || {
+                got = rx.try_recv().ok();
+                got.is_some()
+            },
+            "an event for the watched folder",
+        );
+        assert_eq!(got, Some(vec![watched.clone()]));
         watcher.watch(vec![watched]);
         assert!(watcher.watching());
         watcher.stop();

@@ -16,6 +16,7 @@ use ardia_state::bookmarks::BookmarkTree;
 use ardia_state::commands::{COMMANDS, Command};
 use ardia_state::history::History;
 use ardia_state::omnibox::Bangs;
+use ardia_state::omnibox::bar_keywords::keyword_strings;
 use ardia_state::omnibox::engines::SearchEngine;
 use ardia_state::omnibox::providers::{
     ExtensionCandidate, ExtensionOpen, PluginProvider, ProviderConfig, ProviderRow,
@@ -206,33 +207,6 @@ fn index_key(
     )
 }
 
-const CLOSE_DUPLICATE_KEYWORDS: &[&str] = &[
-    "close duplicate tabs",
-    "dedupe",
-    "deduplicate tabs",
-    "duplicates",
-    "remove duplicate tabs",
-];
-
-const TIDY_PINS_KEYWORDS: &[&str] = &[
-    "tidy pinned tabs",
-    "organize pins",
-    "pinned folders",
-    "remove duplicate pins",
-];
-
-fn sort_keywords(arg: &str) -> &'static [&'static str] {
-    match arg {
-        "site" => &["sort by site", "sort by domain", "order tabs"],
-        _ => &[
-            "sort by title",
-            "sort by name",
-            "alphabetize tabs",
-            "order tabs",
-        ],
-    }
-}
-
 fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandAction> {
     let Some(window) = window.filter(|w| state.window(w).is_some()) else {
         return Vec::new();
@@ -243,10 +217,7 @@ fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandActi
         rows.push(CommandAction {
             id: id.to_owned(),
             title: Command::CloseDuplicateTabs.spec().command_bar_title(None),
-            keywords: CLOSE_DUPLICATE_KEYWORDS
-                .iter()
-                .map(|k| (*k).to_owned())
-                .collect(),
+            keywords: keyword_strings(id),
             hint: keybindings::hint(state, id),
             icon: spec_symbol(Command::CloseDuplicateTabs, None),
         });
@@ -256,7 +227,7 @@ fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandActi
         rows.push(CommandAction {
             id: id.to_owned(),
             title: Command::TidyPins.spec().command_bar_title(None),
-            keywords: TIDY_PINS_KEYWORDS.iter().map(|k| (*k).to_owned()).collect(),
+            keywords: keyword_strings(id),
             hint: keybindings::hint(state, id),
             icon: spec_symbol(Command::TidyPins, None),
         });
@@ -270,20 +241,14 @@ fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandActi
                 title: spec.command_bar_title(Some(variant.arg)),
                 hint: keybindings::hint(state, &id),
                 icon: spec_symbol(Command::SortTabs, Some(variant.arg)),
+                keywords: keyword_strings(&id),
                 id,
-                keywords: sort_keywords(variant.arg)
-                    .iter()
-                    .map(|k| (*k).to_owned())
-                    .collect(),
             });
         }
     }
     rows.extend(mute_actions(state, window));
     rows
 }
-
-const MUTE_KEYWORDS: &[&str] = &["mute", "unmute", "silence", "mute tab"];
-const SITE_MUTE_KEYWORDS: &[&str] = &["mute site", "unmute site", "silence site"];
 
 fn mute_actions(state: &BrowserState, window: &str) -> Vec<CommandAction> {
     let Some(tab) = state.active_tab(window) else {
@@ -292,18 +257,17 @@ fn mute_actions(state: &BrowserState, window: &str) -> Vec<CommandAction> {
     let mute = ardia_state::mute::mute_state(state, tab);
     let id = Command::ToggleMute.id();
     let site_id = format!("{id}:site");
-    let words = |list: &[&str]| list.iter().map(|k| (*k).to_owned()).collect();
     vec![
         CommandAction {
             id: id.to_owned(),
             title: ardia_state::mute::mute_title(mute).to_owned(),
-            keywords: words(MUTE_KEYWORDS),
+            keywords: keyword_strings(id),
             hint: keybindings::hint(state, id),
             icon: spec_symbol(Command::ToggleMute, None),
         },
         CommandAction {
             title: ardia_state::mute::site_mute_title(mute).to_owned(),
-            keywords: words(SITE_MUTE_KEYWORDS),
+            keywords: keyword_strings(&site_id),
             hint: keybindings::hint(state, &site_id),
             icon: spec_symbol(Command::ToggleMute, Some("site")),
             id: site_id,
@@ -349,19 +313,21 @@ pub fn command_actions(state: &BrowserState, window: Option<&str>) -> Vec<Comman
             if spec.chooses.is_some() {
                 for variant in spec.variants {
                     let id = format!("{base}:{}", variant.arg);
+                    let mut keywords = vec![spec.title.to_lowercase()];
+                    keywords.extend(keyword_strings(&id));
                     rows.push(CommandAction {
                         title: spec.command_bar_title(Some(variant.arg)),
                         hint: keybindings::hint(state, &id),
                         icon: variant.symbol.or(spec.symbol).map(str::to_owned),
                         id,
-                        keywords: vec![spec.title.to_lowercase()],
+                        keywords,
                     });
                 }
             } else {
                 rows.push(CommandAction {
                     id: base.to_owned(),
                     title: spec.command_bar_title(None),
-                    keywords: Vec::new(),
+                    keywords: keyword_strings(base),
                     hint: keybindings::hint(state, base),
                     icon: spec.symbol.map(str::to_owned),
                 });
@@ -1945,6 +1911,22 @@ mod tests {
         assert!(actions.iter().any(|a| a.id == "setAppearance:dark"));
         assert!(actions.iter().all(|a| !a.id.starts_with("std:")));
         assert!(!actions.iter().any(|a| a.id == "selectTab"));
+    }
+
+    #[test]
+    fn the_command_bar_finds_commands_by_the_old_bars_keywords() {
+        let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
+        let actions = command_actions(&state, None);
+        for query in ["hide sidebar", "focus mode", "hotkeys", "dark mode"] {
+            let found = ardia_state::omnibox::suggest::match_actions(query, &actions, 3);
+            let ids: Vec<&str> = found.iter().map(|(a, _, _)| a.id.as_str()).collect();
+            let expected = match query {
+                "hide sidebar" | "focus mode" => "toggleSidebar",
+                "hotkeys" => "keyboardShortcuts",
+                _ => "setAppearance:dark",
+            };
+            assert_eq!(ids.first().copied(), Some(expected), "{query}: {ids:?}");
+        }
     }
 
     #[test]

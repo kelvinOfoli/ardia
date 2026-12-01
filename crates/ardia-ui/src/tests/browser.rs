@@ -1773,7 +1773,7 @@ fn the_rename_field_takes_option_backspace_and_line_deletes(cx: &mut TestAppCont
         })
         .expect("open");
     cx.run_until_parked();
-    browser.typed(cx, "Team docs.home");
+    browser.typed(cx, "Team docs.home x");
     browser.keys(cx, "alt-backspace");
     browser.keys(cx, "alt-left");
     browser.keys(cx, "cmd-backspace");
@@ -1785,7 +1785,7 @@ fn the_rename_field_takes_option_backspace_and_line_deletes(cx: &mut TestAppCont
             .expect("tab")
             .custom_title
             .as_deref(),
-        Some("docs.")
+        Some("docs.home")
     );
 }
 

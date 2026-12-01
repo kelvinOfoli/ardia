@@ -139,6 +139,10 @@ impl BackdropDriver {
         self.gradient_override = gradients;
     }
 
+    pub fn gradients_overridden(&self) -> bool {
+        self.gradient_override.is_some()
+    }
+
     pub fn gradients(&self) -> BackdropGradients {
         self.gradients
     }

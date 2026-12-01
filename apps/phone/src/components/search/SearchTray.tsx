@@ -32,6 +32,7 @@ import { adoptStandby, closeEarlyReveal, dropEarlyStandby, earlyRevealWithdrawn,
 import { deckTurn, usePhoneTurn } from "../../state/browse/deckTurn";
 import { completingFieldIsNative } from "../../platform/completingField";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
+import { FaviconLoading } from "../ui/Favicon";
 import { preparedIdleKey, preparedIdleRows, searchPresented, searchState, setSearchClearsPagePrefill, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
 import { useBrowse } from "../../state/browse/store";
 import { pageUi } from "../../state/page/store";
@@ -42,7 +43,7 @@ import { useIncognito, useSelectedTab, useSelectedTabId } from "../../state/tabs
 import { useTabs } from "../../state/tabs/store";
 import { countUsage, reportLaunchTray } from "../../state/telemetry/telemetry";
 import { readableVeil } from "../../lib/readableInk";
-import { browseLayout, closingGate, departBezier, shadowCss, DeckLookBackdrop, Favicon, FieldAccessory, iconRoles, smoothCorners, FloatingMenu, font, ink, LookFrost, MotionView, moveTo, radius, screenReaderActions, type MotionCurve, type MotionTarget, trayLandingDelayMs, space, stageMotion, barReturnMotion, slotAround, Symbol, SURFACES_FROST, tabsCurve, stroke, tabsInk, tabsLayout, Tappable, ToggleIconButton, trayMotion, trayShadow, useTheme, FadeView, fadeIsNative, floatingPanelLayout, useDesign, useReduceMotion } from "../ui";
+import { browseLayout, closingGate, concentricRadius, departBezier, shadowCss, DeckLookBackdrop, Favicon, FieldAccessory, iconRoles, smoothCorners, FloatingMenu, font, ink, LookFrost, MotionView, moveTo, radius, screenReaderActions, type MotionCurve, type MotionTarget, trayLandingDelayMs, space, stageMotion, barReturnMotion, slotAround, Symbol, SURFACES_FROST, tabsCurve, stroke, tabsInk, tabsLayout, Tappable, ToggleIconButton, trayMotion, trayShadow, useTheme, FadeView, fadeIsNative, floatingPanelLayout, useDesign, useReduceMotion } from "../ui";
 import { plateMaterial, SEARCH_PANEL_FACE, useSolidChrome, usesGlass, type PlateMaterial } from "../ui/LookViews";
 import { actionWords } from "../../lib/sharedWords";
 import { panelRowLayout, panelTitleLines, SuggestionRow } from "./SuggestionRow";
@@ -69,6 +70,12 @@ const TrayListContext = createContext<TrayList | null>(null);
 
 export const SearchPanelContext = createContext(false);
 
+const SearchPanelLastRowRadius = createContext<number | undefined>(undefined);
+
+const TRAY_ROWS_INSET = space.s;
+
+const lastRowBottomRadius = (panelRadius: number, corners: SearchPanelCorners) => (corners === "all" ? concentricRadius(panelRadius, TRAY_ROWS_INSET) : undefined);
+
 export const searchPanelShown = (phoneLayout: boolean, commandBar: boolean) => phoneLayout && !commandBar;
 
 const INCOGNITO_CAPTION_ROWS = 2;
@@ -89,15 +96,17 @@ export const searchPanelMorphLook = (incognito: boolean, dark: boolean, material
 
 export const searchPanelSolidFace = (incognito: boolean, dark: boolean) => ({ backgroundColor: panelFill(incognito, dark, true), borderWidth: chromeLayout.edge, borderColor: (searchPanelDark(incognito, dark) ? chromeInk.dark : chromeInk.light).edge });
 
-function SearchPanelFace({ incognito, dark, panelRadius, corners, waiting = false }: { incognito: boolean; dark: boolean; panelRadius: number; corners: SearchPanelCorners; waiting?: boolean }) {
+function SearchPanelFace({ incognito, dark, panelRadius, corners, waiting = false, frostHeight }: { incognito: boolean; dark: boolean; panelRadius: number; corners: SearchPanelCorners; waiting?: boolean; frostHeight?: number }) {
   const solid = plateMaterial(SEARCH_PANEL_FACE, useSolidChrome(), usesGlass()) === "solid";
   const fill = panelFill(incognito, dark, solid);
   const place = [StyleSheet.absoluteFill, panelCornerStyle(panelRadius, corners)];
   if (solid || waiting) return <View testID="searchPanelFace" pointerEvents="none" style={[place, searchPanelSolidFace(incognito, dark)]} />;
+  const frosted = frostHeight === undefined ? StyleSheet.absoluteFill : [styles.faceTop, { height: frostHeight }];
   return (
     <View testID="searchPanelFace" pointerEvents="none" style={[place, styles.clip]}>
-      <LookFrost source={SURFACES_FROST} variant="thin" cornerRadius={0} fill={ink.clear} dark={searchPanelDark(incognito, dark)} incognito={incognito} style={StyleSheet.absoluteFill} />
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: fill }]} />
+      <LookFrost source={SURFACES_FROST} variant="thin" cornerRadius={0} fill={ink.clear} dark={searchPanelDark(incognito, dark)} incognito={incognito} style={frosted} />
+      <View style={[frosted, { backgroundColor: fill }]} />
+      {frostHeight === undefined ? null : <View testID="searchPanelFaceBelow" style={[styles.faceBelow, { top: frostHeight, backgroundColor: panelFill(incognito, dark, true) }]} />}
     </View>
   );
 }
@@ -633,6 +642,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
 
   return (
     <StandbyContext.Provider value={standby}>
+    <FaviconLoading.Provider value={!standby}>
     <FieldOwnerContext.Provider value={ownsField}>
     <DepartContext.Provider value={beginDeparture}>
     <Animated.View testID={standby ? "trayStandby" : "trayRoot"} style={[StyleSheet.absoluteFill, bornStandby ? revealStyle : null]} animatedProps={bornStandby ? revealProps : undefined} pointerEvents={closing || standby ? "none" : "box-none"} collapsable={false} importantForAccessibility={closing || standby ? "no-hide-descendants" : "auto"} accessibilityElementsHidden={closing || standby}>
@@ -659,9 +669,10 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
             trayStyle,
           ]}
         >
-          <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished} />
+          <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished} frostHeight={extend > 0 ? trayHeight : undefined} />
           <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight }]}>
             <SearchPanelContext.Provider value={arcPanel}>
+            <SearchPanelLastRowRadius.Provider value={lastRowBottomRadius(panelRadius, corners)}>
               <PanelPins block={pinsBlock} closing={closing} standby={standby} onLeave={beginDeparture} />
               <GestureDetector gesture={dismissDrag}>
                 <View collapsable={false}>
@@ -669,6 +680,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
                 </View>
               </GestureDetector>
               {furnished ? <TrayRows dismissDrag={dismissDrag} /> : <StandbyRowsKey />}
+            </SearchPanelLastRowRadius.Provider>
             </SearchPanelContext.Provider>
           </View>
         </Animated.View>
@@ -709,6 +721,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     </Animated.View>
     </DepartContext.Provider>
     </FieldOwnerContext.Provider>
+    </FaviconLoading.Provider>
     </StandbyContext.Provider>
   );
 }
@@ -1080,6 +1093,7 @@ function StagedTray() {
                 <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight + underKeyboard }]}>
                   <TrayContentContext.Provider value={measuredRows}>
                   <SearchPanelContext.Provider value={arcPanel}>
+                  <SearchPanelLastRowRadius.Provider value={lastRowBottomRadius(panelRadius, corners)}>
                     <TrayListContext.Provider value={arcPanel ? trayList : null}>
                     <PanelPins block={pinsBlock} closing={closing} anchorShift={lift.up ? -lift.lift : 0} />
                     <StagedFieldContext.Provider value={field}>
@@ -1093,6 +1107,7 @@ function StagedTray() {
                       <TrayRows dismissDrag={dismissDrag} />
                     </View>
                     </TrayListContext.Provider>
+                  </SearchPanelLastRowRadius.Provider>
                   </SearchPanelContext.Provider>
                   </TrayContentContext.Provider>
                 </View>
@@ -1386,6 +1401,7 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
     [confirm.choose, ownsField],
   );
   const arc = useContext(SearchPanelContext);
+  const lastRowRadius = useContext(SearchPanelLastRowRadius);
   const list = useContext(TrayListContext);
   const reportRows = useContext(TrayContentContext);
   const liveEditsPage = useSearchEditsPage();
@@ -1453,13 +1469,13 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   };
   const rowViews = rows.map((row, index) => (
     <View key={index} onLayout={arc ? undefined : (event) => measure(index, event.nativeEvent.layout)}>
-      <SuggestionRow row={row} typed={typed} roles={theme} menu={rowMenus[index]} onActivate={leaving.activate} onRefine={refine} onMenu={showMenu} />
+      <SuggestionRow row={row} typed={typed} roles={theme} bottomRadius={index === rows.length - 1 ? lastRowRadius : undefined} menu={rowMenus[index]} onActivate={leaving.activate} onRefine={refine} onMenu={showMenu} />
     </View>
   ));
   if (window.fontScale <= LARGE_FONT_SCALE && !arc) {
     return (
       <Animated.View key="rows" testID="trayRows" entering={resultsIn} exiting={resultsOut} style={styles.rows} onLayout={(event) => setRoom(event.nativeEvent.layout.height)}>
-        <ScrubbedRows rows={rows} typed={typed} budget={room} guard={ownedActions} onRefine={refine} onMenu={showMenu} onContentHeight={(height) => reportRowsHeight(reportRows, height)} />
+        <ScrubbedRows rows={rows} typed={typed} lastRowRadius={lastRowRadius} budget={room} guard={ownedActions} onRefine={refine} onMenu={showMenu} onContentHeight={(height) => reportRowsHeight(reportRows, height)} />
         {menuView}
       </Animated.View>
     );
@@ -1546,6 +1562,7 @@ function CurrentPageRow({ page }: { page: OpenedPage }) {
 type ScrubbedProps = {
   rows: readonly TrayRow[];
   typed: string;
+  lastRowRadius: number | undefined;
   budget: number;
   onRefine: (row: TrayRow) => void;
   onMenu: (row: TrayRow, at: Point) => void;
@@ -1553,7 +1570,7 @@ type ScrubbedProps = {
   onContentHeight: (height: number) => void;
 };
 
-function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentHeight }: ScrubbedProps) {
+function ScrubbedRows({ rows, typed, lastRowRadius, budget, guard, onRefine, onMenu, onContentHeight }: ScrubbedProps) {
   const leaving = useLeavingActions();
   const theme = useTrayTheme();
   const latest = useRef({ rows, budget, leaving });
@@ -1632,10 +1649,20 @@ function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentH
       });
     },
   );
-  const highlightStyle = useAnimatedStyle(() => {
+  const highlightRect = useAnimatedStyle(() => {
     const frame = drawn.value >= 0 ? frames.value[drawn.value] : null;
-    if (!frame) return { opacity: 0 };
-    return { opacity: alpha.value, top: frame.top, left: frame.left, width: frame.right - frame.left, height: frame.bottom - frame.top };
+    if (!frame) return {};
+    return { top: frame.top, left: frame.left, width: frame.right - frame.left, height: frame.bottom - frame.top };
+  });
+  const lastIndex = rows.length - 1;
+  const lastCorner = lastRowRadius ?? radius.row;
+  const highlightCorners = useAnimatedStyle(() => {
+    const corner = drawn.value === lastIndex ? lastCorner : radius.row;
+    return { borderBottomLeftRadius: corner, borderBottomRightRadius: corner };
+  });
+  const highlightFade = useAnimatedStyle(() => {
+    const shown = drawn.value >= 0 && Boolean(frames.value[drawn.value]);
+    return { opacity: shown ? alpha.value : 0 };
   });
 
   const lastFrame = measured.current[rows.length - 1];
@@ -1653,7 +1680,7 @@ function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentH
         style={[styles.rowsContent, { height: budget > 0 ? budget : undefined, overflow: "hidden" }]}
         collapsable={false}
       >
-        <Animated.View pointerEvents="none" style={[styles.highlight, { backgroundColor: theme.rowHighlight }, highlightStyle]} />
+        <Animated.View pointerEvents="none" style={[styles.highlight, { backgroundColor: theme.rowHighlight }, highlightRect, highlightCorners, highlightFade]} />
         {rows.map((row, index) => (
           <View
             key={index}
@@ -1682,6 +1709,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   clip: { overflow: "hidden" },
+  faceTop: { position: "absolute", top: 0, left: 0, right: 0 },
+  faceBelow: { position: "absolute", left: 0, right: 0, bottom: 0 },
   panelField: { gap: space.s },
   field: {
     borderWidth: stroke.field,
@@ -1699,7 +1728,7 @@ const styles = StyleSheet.create({
   incognitoNote: { alignItems: "center", justifyContent: "center", paddingHorizontal: space.l },
   semibold: { fontWeight: "600" },
   centered: { textAlign: "center" },
-  rowsContent: { paddingHorizontal: space.s, paddingBottom: space.s },
+  rowsContent: { paddingHorizontal: TRAY_ROWS_INSET, paddingBottom: TRAY_ROWS_INSET },
   searchPanelSheet: { position: "absolute" },
   searchPanelFieldArea: { paddingHorizontal: searchPanel.fieldInset, paddingTop: searchPanel.fieldInset, paddingBottom: searchPanel.rowsTop },
   searchPanelField: {

@@ -107,7 +107,15 @@ impl Hosted {
     }
 
     fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        self.until_within(Duration::from_secs(15), what, done)
+    }
+
+    fn until_watched(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        self.until_within(crate::folder_watch::EVENT_CEILING, what, done)
+    }
+
+    fn until_within(&self, ceiling: Duration, what: &str, done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + ceiling;
         while !done(self) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             self.pump();
@@ -402,20 +410,15 @@ fn plugins_added_changed_and_removed_on_disk_are_picked_up_without_a_restart() {
     };
     assert!(hosted.service().watching_folders());
     let probe = hosted.data.join("config/plugins/.watch-probe");
-    let deadline = Instant::now() + Duration::from_secs(15);
     let before = hosted.service().folder_events();
-    for touch in 0u64.. {
-        if hosted.service().folder_events() > before {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the plugins folder watcher never reported a change"
-        );
-        std::fs::write(&probe, touch.to_string()).expect("probe");
-        hosted.pump();
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    crate::folder_watch::write_until_seen(
+        |touch| std::fs::write(&probe, touch.to_string()).expect("probe"),
+        || {
+            hosted.pump();
+            hosted.service().folder_events() > before
+        },
+        "the plugins folder watcher reporting a change",
+    );
     std::fs::remove_file(&probe).expect("probe removed");
     let folder = hosted.data.join("config/plugins/late");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -425,7 +428,7 @@ fn plugins_added_changed_and_removed_on_disk_are_picked_up_without_a_restart() {
     )
     .expect("helper");
     std::fs::write(folder.join("plugin.json"), LATE).expect("manifest");
-    hosted.until("the new plugin to be listed", |h| {
+    hosted.until_watched("the new plugin to be listed", |h| {
         listed(h).iter().any(|(n, _)| n == "late")
     });
     hosted.approve("late");
@@ -435,11 +438,11 @@ fn plugins_added_changed_and_removed_on_disk_are_picked_up_without_a_restart() {
         LATE.replace("\"Late\"", "\"Later\""),
     )
     .expect("changed manifest");
-    hosted.until("the changed plugin to wait for review", |h| {
+    hosted.until_watched("the changed plugin to wait for review", |h| {
         listed(h) == vec![("late".to_owned(), false)]
     });
     std::fs::remove_dir_all(&folder).expect("removed");
-    hosted.until("the removed plugin to go", |h| listed(h).is_empty());
+    hosted.until_watched("the removed plugin to go", |h| listed(h).is_empty());
 }
 
 const SLOW_MAIN: &str = r#"{"manifest":2,"name":"slow","title":"Slow","main":"dist/index.js",

@@ -29,6 +29,7 @@ final class LiquidGlassSurface: UIView {
   private let clearLayer = CALayer()
   private let clearEdgeLayer = CALayer()
   private var clearMultiplies = false
+  private var clearBlurDark: Bool?
   private let lens = GlassTarget(adds: false)
   private let rim = GlassTarget(adds: true)
   private var lensLayer: CAMetalLayer { lens.layer }
@@ -142,11 +143,16 @@ final class LiquidGlassSurface: UIView {
   }
 
   var isShownOnScreen: Bool {
-    guard let window, var shown = region(in: window) else { return false }
+    guard let window else { return false }
+    var visible: UIView? = self
+    while let current = visible {
+      if current.isHidden || current.alpha <= 0.01 { return false }
+      visible = current.superview
+    }
+    guard var shown = region(in: window) else { return false }
     shown = shown.intersection(window.bounds)
     var view: UIView? = self
     while let current = view {
-      if current.isHidden || current.alpha <= 0.01 { return false }
       if current !== self, current.clipsToBounds || current.layer.masksToBounds {
         shown = shown.intersection(current.convert(current.bounds, to: window))
       }
@@ -201,9 +207,13 @@ final class LiquidGlassSurface: UIView {
     let found = GlassSources.find(source)
     let inside = found.map { isDescendant(of: $0) } ?? false
     let mode = LiquidGlassRules.backdrop(hasSource: found != nil, insideSource: inside)
+    let wasMode = backdropMode
+    let wasSource = backdropSource
+    let wasRoot = backdropRoot
     backdropMode = window == nil ? nil : mode
     backdropSource = mode == .source ? found : nil
     backdropRoot = mode == .beneath ? window : nil
+    let moved = wasMode != backdropMode || wasSource !== backdropSource || wasRoot !== backdropRoot
     let next = LiquidGlassRules.choose(
       classic: classic,
       metal: metal.device != nil,
@@ -222,7 +232,7 @@ final class LiquidGlassSurface: UIView {
       drawnUniforms = nil
     }
     report()
-    GlassFrames.shared.schedule()
+    GlassFrames.shared.pathChecked(changed: changed || force || moved)
     if changed || force { invalidate() }
   }
 
@@ -238,7 +248,11 @@ final class LiquidGlassSurface: UIView {
     }
     drawnUniforms = nil
     applyFallback()
-    if !wantsFrames { drawStill() }
+    if wantsFrames {
+      GlassFrames.shared.stir("invalidated")
+    } else {
+      drawStill()
+    }
   }
 
   func followPresentation() {
@@ -441,7 +455,10 @@ final class LiquidGlassSurface: UIView {
     let edge = GlassFrostStyle.glass.edge(dark: dark).color
     let look = GlassFrostStyle.glass.at(clarity: shownClarity, dark: dark)
     let veil = look.veilMultiplies ? look.multiplyVeil(tint: tintInk) : LiquidGlassRules.readableVeil(tintInk.map { $0.over(look.veil) } ?? look.veil, dark: dark)
-    clearBlur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+    if clearBlurDark != dark {
+      clearBlurDark = dark
+      clearBlur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+    }
     clearBlur.layer.cornerRadius = corner
     for (target, ink) in [(fillLayer, tintInk.map { $0.over(base) } ?? base), (clearLayer, veil)] {
       target.backgroundColor = ink.color
@@ -460,8 +477,9 @@ final class LiquidGlassSurface: UIView {
   }
 
   private func report() {
+    guard PhoneTestBuild.isOn else { return }
     let line = "path=\(choice.path.rawValue) (\(choice.reason)) lens=\(choice.lens ? "yes" : "no") rim=\(choice.rim ? "yes" : "no") source=\(source ?? "none")"
-    guard PhoneTestBuild.isOn, line != reportedPath else { return }
+    guard line != reportedPath else { return }
     reportedPath = line
     NSLog("PAGELAB look glass %@ %@ %@", label, NSCoder.string(for: bounds.size), line)
   }
@@ -515,72 +533,5 @@ extension GlassInk {
     guard alpha > 0 else { return .clear }
     func mix(_ top: Double, _ bottom: Double) -> Double { (top * self.alpha + bottom * under.alpha * (1 - self.alpha)) / alpha }
     return GlassInk(red: mix(red, under.red), green: mix(green, under.green), blue: mix(blue, under.blue), alpha: alpha)
-  }
-}
-
-@MainActor
-final class GlassTarget {
-  let layer = CAMetalLayer()
-  var drawn: [Float]?
-  private var drawnGeneration = -1
-  private var drawnSize: CGSize = .zero
-  private var epoch = 0
-  private(set) var pending = 0
-  private(set) var needsRetry = false
-  private(set) var hasDrawn = false
-  private(set) var drawnLive = false
-  var onDrawn: (() -> Void)?
-
-  init(adds: Bool) {
-    layer.pixelFormat = .bgra8Unorm
-    layer.framebufferOnly = true
-    layer.isOpaque = false
-    layer.allowsNextDrawableTimeout = true
-    layer.maximumDrawableCount = 3
-    layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-    layer.isHidden = true
-    if adds { layer.compositingFilter = "plusL" }
-  }
-
-  func lay(out frame: CGRect, scale: CGFloat) {
-    layer.frame = frame
-    layer.contentsScale = scale
-    layer.drawableSize = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
-    layer.device = GlassMetal.shared.device
-  }
-
-  func forget() {
-    guard drawn != nil || drawnLive || needsRetry || pending > 0 else { return }
-    drawn = nil
-    drawnLive = false
-    needsRetry = false
-    epoch += 1
-  }
-
-  func plan(_ uniforms: [Float], generation: Int, size: CGSize, texture: MTLTexture?, live: Bool = false) -> GlassDrawJob? {
-    if !needsRetry, uniforms == drawn, generation == drawnGeneration, size == drawnSize { return nil }
-    guard pending == 0, let source = texture ?? GlassBlank.texture else {
-      needsRetry = true
-      return nil
-    }
-    pending += 1
-    needsRetry = false
-    let epoch = self.epoch
-    return GlassDrawJob(layer: layer, uniforms: uniforms, texture: source) { [weak self] drew in
-      guard let self else { return }
-      self.pending = max(self.pending - 1, 0)
-      if drew {
-        self.hasDrawn = true
-        if epoch == self.epoch {
-          self.drawn = uniforms
-          self.drawnGeneration = generation
-          self.drawnSize = size
-          self.drawnLive = live
-        }
-      } else if epoch == self.epoch {
-        self.needsRetry = true
-      }
-      self.onDrawn?()
-    }
   }
 }

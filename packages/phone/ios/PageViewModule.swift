@@ -474,6 +474,10 @@ public final class PageViewModule: Module {
         view.isPrivate = isPrivate == true
       }
 
+      Prop("parked") { (view: PageView, parked: Bool?) in
+        view.parked = parked == true
+      }
+
       Prop("savedState") { (view: PageView, savedState: String?) in
         view.savedState = savedState
       }

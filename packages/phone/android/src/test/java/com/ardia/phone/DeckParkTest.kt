@@ -142,6 +142,61 @@ class DeckParkTest {
     }
 
     @Test
+    fun `a deck drawn while off screen paints nothing, warms its mesh off the main thread and paints once it shows`() {
+        val scene = scene()
+        scene.holder.translationX = 5000f
+        val framesBefore = scene.deck.frames
+        val parkedBefore = LookActivity.parkedDraws
+        LookPaint.forgetCaches()
+        renders.clear()
+        onHardware(scene.deck)
+        assertEquals("an off-screen draw paints no frame", framesBefore, scene.deck.frames)
+        assertEquals(parkedBefore + 1, LookActivity.parkedDraws)
+        assertTrue(scene.deck.parkedOffScreen)
+        assertEquals("the mesh is warmed on the scene worker", 1, renders.size)
+        onHardware(scene.deck)
+        assertEquals("one warm-up at a time", 1, renders.size)
+        renders.removeAt(0).run()
+        scene.holder.translationX = 0f
+        scene.deck.viewTreeObserver.dispatchOnPreDraw()
+        assertTrue(scene.deck.isDirty)
+        onHardware(scene.deck)
+        assertEquals("on screen it paints again", framesBefore + 1, scene.deck.frames)
+    }
+
+    @Test
+    fun `after the hidden app's release a parked deck's first draw paints nothing and warms the released mesh`() {
+        val scene = scene()
+        repeat(2) { tick(scene.deck) }
+        scene.holder.translationX = 5000f
+        tick(scene.deck)
+        LookMemory.releaseAll()
+        renders.clear()
+        val framesBefore = scene.deck.frames
+        onHardware(scene.deck)
+        assertEquals("the resume's first draw rebuilds no paint for a deck off screen", framesBefore, scene.deck.frames)
+        assertEquals("the mesh that the release dropped is warmed off the main thread", 1, renders.size)
+        renders.removeAt(0).run()
+        onHardware(scene.deck)
+        assertTrue("a warmed mesh isn't warmed again", renders.isEmpty())
+    }
+
+    @Test
+    fun `a warm-up that finishes after the hidden app's release leaves the cache empty`() {
+        val scene = scene()
+        scene.holder.translationX = 5000f
+        tick(scene.deck)
+        LookPaint.forgetCaches()
+        renders.clear()
+        onHardware(scene.deck)
+        assertEquals(1, renders.size)
+        LookMemory.releaseAll()
+        renders.removeAt(0).run()
+        val look = LookRules.look("#B04A7A", null, null)
+        assertFalse("released while hidden, the cache stays released", LookPaint.hasMesh(look, false) || LookPaint.hasMesh(look, true))
+    }
+
+    @Test
     fun `the lab's count of moving decks leaves a parked deck out`() {
         val scene = scene()
         val moving = LookMemory.counts().animating

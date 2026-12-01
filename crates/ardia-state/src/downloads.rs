@@ -214,9 +214,23 @@ pub fn private_session(state: &BrowserState, profile: &ProfileId) -> Option<Stri
         .then(|| state.engine_profile(&profile.incognito_original()))
 }
 
+pub fn engine_profile_of_folder(profile: &str) -> &str {
+    let Some((_, folder)) = profile.trim_end_matches('/').rsplit_once('/') else {
+        return profile;
+    };
+    match folder {
+        "Default" => "",
+        _ => folder.strip_prefix("Profile ").unwrap_or(folder),
+    }
+}
+
+pub fn download_engine_profile(download: &Download) -> &str {
+    engine_profile_of_folder(download.profile.as_deref().unwrap_or(""))
+}
+
 pub fn download_session(state: &BrowserState, download: &Download) -> Option<String> {
     if download.off_the_record == Some(true) {
-        return Some(download.profile.clone().unwrap_or_default());
+        return Some(download_engine_profile(download).to_owned());
     }
     let profile = ProfileId::new(download.profile.as_deref()?);
     private_session(state, &profile)
@@ -238,7 +252,7 @@ pub fn download_visible_in(state: &BrowserState, download: &Download, window: &W
         return session.is_some() && session == private_session(state, &shown.profile_id);
     }
     session.is_none()
-        && download.profile.as_deref().unwrap_or("") == state.engine_profile(&shown.profile_id)
+        && download_engine_profile(download) == state.engine_profile(&shown.profile_id)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

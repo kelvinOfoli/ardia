@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEMO_ARCHIVED, DEMO_HISTORY, DEMO_OPEN, demoSeed } from "./demoSeed.ts";
+import { DEFAULT_PREFERENCES, parsePreferences, type Preferences } from "../settings/preferences.ts";
 
 test("the demo store holds Compose's DemoSeed: eight open tabs, four archived, seven typed visits, backdated from now", () => {
   const now = Date.parse("2026-11-14T12:00:00Z");
@@ -33,4 +34,13 @@ test("the lab's ArdiaDemoScale adds that many archived tabs and three times as m
   assert.ok(now - oldest <= 31 * 24 * 3_600_000 && now - oldest >= 29 * 24 * 3_600_000);
   assert.equal(rows.tabs.filter((tab) => tab.archivedAt === null).length, DEMO_OPEN.length);
   assert.deepEqual(demoSeed(now, () => "x").tabs.length, DEMO_ARCHIVED.length + DEMO_OPEN.length);
+});
+
+test("a demo session starts with every one-time hint and card already seen, so a harness launch shows none of them", () => {
+  const rows = demoSeed(Date.parse("2026-11-14T12:00:00Z"), () => "t");
+  const preferences = parsePreferences(rows.preferences, "android");
+  const oneTime = (Object.keys(DEFAULT_PREFERENCES) as (keyof Preferences)[]).filter((name) => name.endsWith("Shown"));
+  assert.ok(oneTime.includes("tabSwipeHintShown") && oneTime.includes("archiveCardShown"));
+  for (const name of oneTime) assert.equal(preferences[name], true, `${name} is seen in a demo session`);
+  assert.equal(preferences.hasFinishedOnboarding, false, "onboarding stays with the launch arguments, which show it on purpose");
 });

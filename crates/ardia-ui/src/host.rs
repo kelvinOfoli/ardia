@@ -80,6 +80,16 @@ pub trait UiHost: Send + Sync + 'static {
         username: Option<String>,
         password: Option<String>,
     );
+    fn resolve_shown_password_prompt(
+        &self,
+        tab_id: TabId,
+        _generation: u64,
+        action: String,
+        username: Option<String>,
+        password: Option<String>,
+    ) {
+        self.resolve_password_prompt(tab_id, action, username, password);
+    }
     fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: String);
     fn execute_extension_action(&self, tab_id: TabId, extension_id: String);
     fn open_little_ardia_in_main(&self, window_id: WindowId);
@@ -735,6 +745,16 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<Image>> {
         None
+    }
+
+    fn tab_picture(&self, _tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        None
+    }
+
+    fn remember_tab_picture(&self, _tab_id: &TabId) {}
+
+    fn switcher_keys_held(&self) -> bool {
+        true
     }
 
     fn video_tour(&self) -> bool {

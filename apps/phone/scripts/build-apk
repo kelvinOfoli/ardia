@@ -127,7 +127,7 @@ if [ "$composeKey" = "1" ]; then
   "$tools/apksigner" sign --v4-signing-enabled false --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android "$built"
 fi
 resources="$("$tools/aapt2" dump resources "$built")"
-stamp() { printf '%s\n' "$resources" | grep -A1 "string/$1" | sed -n 's/.*"\(.*\)".*/\1/p' | head -1; }
+stamp() { printf '%s\n' "$resources" | grep -A1 "string/$1" | sed -n 's/.*"\(.*\)".*/\1/p' | awk 'NR == 1'; }
 stamped="$(stamp ardia_build_commit)"
 dirty="$(stamp ardia_build_dirty)"
 stampedSource="$(stamp ardia_build_source)"
@@ -165,8 +165,8 @@ def state(test):
     return "none" if not chosen else "compressed" if all(e.compress_type for e in chosen) else "stored" if not any(e.compress_type for e in chosen) else "mixed"
 print("native libraries " + state(lambda n: n.startswith("lib/")) + ", dex " + state(lambda n: n.endswith(".dex")) + ", JS bundle " + state(lambda n: n.endswith(".bundle")))
 ' "$apk")"
-version="$("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)"
-signer="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*SHA-256 digest: //p' | head -1)"
+version="$("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | awk 'NR == 1')"
+signer="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*SHA-256 digest: //p' | awk 'NR == 1')"
 sum="$(shasum -a 256 "$apk" | cut -d' ' -f1)"
 {
   if [ "$bundle" = "1" ]; then
@@ -186,7 +186,7 @@ sum="$(shasum -a 256 "$apk" | cut -d' ' -f1)"
   echo "packaging: $packaging"
   [ "$r8" = "1" ] && echo "names: check-names.py passed"
   echo "versionCode: $version"
-  echo "versionName: $("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)"
+  echo "versionName: $("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | awk 'NR == 1')"
   echo "signer sha256: $signer"
   echo "sha256: $sum"
   echo "size: $(wc -c < "$apk" | tr -d ' ')"

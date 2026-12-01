@@ -1358,6 +1358,15 @@
   "synced": true
  },
  {
+  "key": "mouseButtonsSwitchProfiles",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "shortcuts",
   "schema": {
    "type": "object",

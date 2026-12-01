@@ -132,7 +132,10 @@ pub struct ConfigTheme {
     problems_hook: Mutex<Option<ProblemsHook>>,
     width_hook: Mutex<Option<WidthHook>>,
     settings_hook: Mutex<Option<SettingsHook>>,
+    folder_hook: Mutex<Option<FolderHook>>,
 }
+
+type FolderHook = Box<dyn Fn() + Send + Sync>;
 
 type SettingsHook = Box<dyn Fn(&serde_json::Map<String, Value>) -> Vec<String> + Send + Sync>;
 
@@ -158,6 +161,17 @@ impl ConfigTheme {
             problems_hook: Mutex::new(None),
             width_hook: Mutex::new(None),
             settings_hook: Mutex::new(None),
+            folder_hook: Mutex::new(None),
+        }
+    }
+
+    pub fn on_folder_changed(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.folder_hook.lock() = Some(Box::new(hook));
+    }
+
+    fn tell_folder_changed(&self) {
+        if let Some(hook) = self.folder_hook.lock().as_ref() {
+            hook();
         }
     }
 
@@ -453,6 +467,7 @@ impl ConfigTheme {
         let watcher = crate::folder_watch::FolderWatcher::new(Box::new(move |_| {
             if let Some(me) = me.upgrade() {
                 me.reconcile();
+                me.tell_folder_changed();
             }
         }));
         let paths = self.watch_paths(&self.shown_name().unwrap_or(ThemeName::Own));
@@ -567,6 +582,12 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
             c.post(move |c| c.apply_config_settings(&values));
         }
         read.problems
+    });
+    let noticer: Weak<AppCoordinator> = Arc::downgrade(coordinator);
+    theme.on_folder_changed(move || {
+        if let Some(c) = noticer.upgrade() {
+            c.post(|c| c.check_approval_notices(false));
+        }
     });
     let poster: Weak<AppCoordinator> = Arc::downgrade(coordinator);
     theme.on_problems(move |problems| {

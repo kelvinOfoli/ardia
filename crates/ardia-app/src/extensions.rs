@@ -689,6 +689,7 @@ impl AppCoordinator {
                 bridge.extension_loading.remove(&profile);
                 bridge.extension_lists.insert(profile, items);
             }
+            me.password_app_lists_changed();
             me.refresh_snapshots();
         });
     }

@@ -140,7 +140,8 @@ impl AppCoordinator {
             &crate::peek_links::last_mouse_up(),
             Instant::now(),
             crate::peek_links::peek_test_hooks(),
-        );
+        )
+        .filter(|_| self.opened_by_click(engine_tab, disposition));
         let Some(opener) = opener else {
             return false;
         };
@@ -155,6 +156,10 @@ impl AppCoordinator {
                 match opened.ok().and_then(|outcome| outcome.tab) {
                     Some(peek) => {
                         log::info!("a {disposition} link from {opener} opens in a peek");
+                        self.bridge
+                            .lock()
+                            .link_peeks
+                            .insert(peek.clone(), Instant::now());
                         if disposition == "window" {
                             ardia_telemetry::counts::count("shift_click_window_peeks");
                         }

@@ -16,12 +16,12 @@ export const pagerState = (key: string): PagerSnapshot | null => Pager.existing(
 export const devPagerState = async (key: string) => Pager.existing(key)?.debug() ?? null;
 
 export const SwipeArea = forwardRef<SwipeAreaHandle, SwipeAreaProps>(function SwipeArea(
-  { onSwipe, onPagerState, onPagerPosition, nativePager, canSwipeBack, canSwipeForward, tracksUnavailableDirections, allowsVerticalMotion, isPager, pageTabId, ...props },
+  { onSwipe, onPagerState, onPagerPosition, nativePager, canSwipeBack, canSwipeForward, tracksUnavailableDirections, allowsVerticalMotion, isPager, pageTabId, mouseSideButtons, ...props },
   ref,
 ) {
   const node = useRef<HTMLElement | null>(null);
-  const latest = useRef({ onSwipe, onPagerState, onPagerPosition, nativePager, canSwipeBack, canSwipeForward, tracksUnavailableDirections, allowsVerticalMotion, isPager, pageTabId });
-  latest.current = { onSwipe, onPagerState, onPagerPosition, nativePager, canSwipeBack, canSwipeForward, tracksUnavailableDirections, allowsVerticalMotion, isPager, pageTabId };
+  const latest = useRef({ onSwipe, onPagerState, onPagerPosition, nativePager, canSwipeBack, canSwipeForward, tracksUnavailableDirections, allowsVerticalMotion, isPager, pageTabId, mouseSideButtons });
+  latest.current = { onSwipe, onPagerState, onPagerPosition, nativePager, canSwipeBack, canSwipeForward, tracksUnavailableDirections, allowsVerticalMotion, isPager, pageTabId, mouseSideButtons };
   const pager = useRef<Pager | null>(null);
 
   const area = useRef<PagerArea>({
@@ -47,6 +47,7 @@ export const SwipeArea = forwardRef<SwipeAreaHandle, SwipeAreaProps>(function Sw
     pager: () => (pager.current ? { pager: pager.current, area } : null),
     onSwipe: (event) => latest.current.onSwipe?.(event),
     tabId: () => latest.current.pageTabId ?? null,
+    mouseSideButtons: () => !!latest.current.mouseSideButtons,
   }).current;
 
   useImperativeHandle(ref, () => ({ devSimulate: (steps, options) => simulate(target, steps, options) }), [target]);

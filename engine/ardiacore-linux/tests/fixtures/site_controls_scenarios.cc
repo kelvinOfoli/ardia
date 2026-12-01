@@ -351,11 +351,16 @@ void HiddenElementRequests() {
   }
   assert(!AnswersWithoutBlocker(std::get<BlockerRequest>(read)));
   for (const char* bad : {"a.test#.x", "A.test##.x", "a.test##+js(alert)", "a.test##^script", "a.test## div", "a.test##\tdiv",
-                          "a.test##.x{color:red}", "a.test##.x}", "##.x", "a_b.test##.x", "a.test##"}) {
+                          "a.test##.x{color:red}", "a.test##.x}", "##.x", "a_b.test##.x", "a.test##",
+                          "a.test##.x\f##+js(alert)", "a.test##.x\v##+js(alert)", "a.test##.x\t.y", "a.test##.x\x7f",
+                          "a.test##.x\x1f", "a.test##.x\xC2\x85##+js(alert)", "a.test##.x\xE2\x80\xA8##+js(alert)",
+                          "a.test##.x\xE2\x80\xA9##+js(alert)", "a.test##.x/*", "a.test##head/*\r*##+js(alert)\r*/",
+                          "a.test##\xC2\xA0" "div", "a.test##\xEF\xBB\xBF" "div", "a.test##\xE3\x80\x80" "div"}) {
     assert(AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({bad})))));
   }
   assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a-b.c0.test##div:nth-of-type(2) > a[href^=\"/x\"]"})))));
   assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a.test##.x"})))));
+  assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a.test##div[data-x=\"\xC3\xA9\xE2\x80\x8B\"] / p"})))));
   for (BlockerOp op : {BlockerOp::kHiddenElements, BlockerOp::kHideElements, BlockerOp::kRestoreElements}) assert(!Mutates(op));
   assert(BridgeOpName(BlockerOp::kHiddenElements) == "hiddenElements");
   assert(BridgeOpName(BlockerOp::kHideElements) == "hideElements");
@@ -373,10 +378,13 @@ void HiddenElementRequests() {
   answered.Append(base::Value("a.test##.x"));
   answered.Append(base::Value(7));
   answered.Append(base::Value("news.example##.banner"));
+  answered.Append(base::Value("a.test##div\t.banner"));
+  answered.Append(base::Value("a.test##+js(alert)"));
   base::Value answer(std::move(answered));
   auto listed = CompleteBlockerCall(std::get<BlockerRequest>(read), &answer, nullptr, "1.75.0");
   const base::Value& kept = std::get<base::Value>(listed);
-  assert(kept.is_list() && kept.GetList().size() == 2 && kept.GetList()[1].GetString() == "news.example##.banner");
+  assert(kept.is_list() && kept.GetList().size() == 3 && kept.GetList()[1].GetString() == "news.example##.banner");
+  assert(kept.GetList()[2].GetString() == "a.test##div\t.banner");
   base::Value not_a_list{base::DictValue()};
   assert(AsFailure(CompleteBlockerCall(std::get<BlockerRequest>(read), &not_a_list, nullptr, "1.75.0"))->code == "ERR_BAD_REPLY");
   assert(AsFailure(CompleteBlockerCall(std::get<BlockerRequest>(read), nullptr, nullptr, "1.75.0"))->code == "ERR_BAD_REPLY");

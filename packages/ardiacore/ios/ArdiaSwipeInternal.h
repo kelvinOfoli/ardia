@@ -46,20 +46,21 @@ extern BOOL gLegacyHitRouting;
 extern Gesture gGesture;
 NSEvent *HandleScroll(NSEvent *event, NSWindow *window, NSPoint location, BOOL ignoreSystemPreference);
 BOOL HandleDiscreteSwipe(NSWindow *window, NSPoint location, CGFloat deltaX);
+NSEvent *HandleMouseSideButton(NSEvent *event);
 
 NSArray *RectValue(NSRect r);
 NSHashTable<NSView<ArdiaSwipeTarget> *> *Targets();
 NSView *PageViewOf(NSView *hit);
 ArdiaRendererScroll *RendererScrollFor(NSView *hit);
 NSView *HitView(NSWindow *window, NSPoint locationInWindow);
-NSView<ArdiaSwipeTarget> *TargetAt(NSWindow *window, NSPoint locationInWindow, NSView *hit, NSMutableArray *why = nil);
+NSView<ArdiaSwipeTarget> *TargetAt(NSWindow *window, NSPoint locationInWindow, NSView *hit, NSMutableArray *why = nil, BOOL mouseSideButtonsOnly = NO);
 NSArray *HitChain(NSView *hit);
 BOOL IsPager(NSView<ArdiaSwipeTarget> *target);
 BOOL HasNativePager(NSView<ArdiaSwipeTarget> *target);
 NSView *FirstRenderer(NSView *view);
 NSView *ReactRoot(NSView *view, NSWindow *window);
-NSView<ArdiaSwipeTarget> *MisroutedRendererTarget(NSWindow *window, NSPoint location, NSView *hit);
-NSView *ResolveHit(NSWindow *window, NSPoint location, NSView<ArdiaSwipeTarget> *__strong *target, BOOL *fallback);
+NSView<ArdiaSwipeTarget> *MisroutedRendererTarget(NSWindow *window, NSPoint location, NSView *hit, BOOL mouseSideButtonsOnly = NO);
+NSView *ResolveHit(NSWindow *window, NSPoint location, NSView<ArdiaSwipeTarget> *__strong *target, BOOL *fallback, BOOL mouseSideButtonsOnly = NO);
 BOOL NativeContentScrolls(NSView *hit, NSView *container, int direction);
 NSArray *NativeScrollReport(NSView *hit, NSView *container);
 

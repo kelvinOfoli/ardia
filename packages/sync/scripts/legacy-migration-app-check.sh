@@ -97,7 +97,7 @@ check "the migration's journal says done" "$([[ "$journal" == *'"phase":"done"'*
 offer="$(cat "$migrated/default-browser-offer.json" 2>/dev/null || true)"
 check "the offer to be the default browser again, left unasked" "$([[ "$offer" == *'"askedAt":null'* ]] && echo 1 || echo 0)" "$offer"
 lsinfo="$(lsappinfo info -app "$pid" 2>/dev/null || true)"
-check "still hidden after the exec" "$([[ "$lsinfo" == *'type="BackgroundOnly"'* ]] && ! lsappinfo info -app "$(lsappinfo front)" | grep -q "pid = $pid " && echo 1 || echo 0)" "$(grep -o 'type="[^"]*"' <<<"$lsinfo")"
+check "still hidden after the exec" "$([[ "$lsinfo" == *'type="BackgroundOnly"'* ]] && ! lsappinfo info -app "$(lsappinfo front)" | grep "pid = $pid " >/dev/null && echo 1 || echo 0)" "$(grep -o 'type="[^"]*"' <<<"$lsinfo")"
 "$ac" quit "$migrated" >/dev/null
 
 echo "==> a copy beside an existing Ardia.app stays where it is"

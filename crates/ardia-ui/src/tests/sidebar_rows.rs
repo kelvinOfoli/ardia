@@ -62,9 +62,18 @@ fn the_hover_card_waits_for_the_pointer_to_rest(cx: &mut TestAppContext) {
     let card = visual.debug_bounds("tab-hover-card").expect("the card");
     assert!(card.origin.x >= row.right());
     visual.simulate_mouse_move(other.center(), None, Modifiers::none());
-    visual.executor().advance_clock(Duration::from_millis(200));
+    visual.executor().advance_clock(Duration::from_millis(
+        crate::sidebar::hover_card::AIM_HOLD_MS + 10,
+    ));
     visual.run_until_parked();
-    assert!(visual.debug_bounds("tab-hover-card").is_none());
+    visual.executor().advance_clock(Duration::from_millis(
+        ardia_theme::motion::HOVER_CARD_FADE_MS + 40,
+    ));
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("tab-hover-card").is_none(),
+        "the old app held the card 200 ms for a pointer that might be aiming at it, then let it go"
+    );
 }
 
 #[gpui::test]

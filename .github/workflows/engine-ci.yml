@@ -90,7 +90,8 @@ jobs:
     needs: gate
     if: >-
       ${{ !cancelled() &&
-      (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true') &&
+      (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true' ||
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.ENGINE_MAIN_PUBLISH == 'true')) &&
       (github.event_name != 'pull_request' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) &&
       (github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -215,11 +216,11 @@ jobs:
 
   pr-mac:
     needs: [gate, plan]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 150
     concurrency:
-      group: engine-pr-${{ github.event.pull_request.number }}-mac-arm64
+      group: engine-pr-${{ github.event.pull_request.number || github.ref_name }}-mac-arm64
       cancel-in-progress: false
     permissions:
       contents: read
@@ -227,7 +228,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: zstd before any cache step, so saves and restores agree on the cache version
@@ -248,15 +249,25 @@ jobs:
       - run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
       - run: scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 90
       - run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
-      - env:
+      - if: github.event_name == 'pull_request'
+        env:
           PR: ${{ github.event.pull_request.number }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/engine/ci/seal-artifact.sh --dir "$RUNNER_TEMP/engine" --recipient .github/engine-ci/age-recipient.txt --pr "$PR" --head "$HEAD" --attempt "${{ github.run_attempt }}" --platform mac-arm64 --out "$RUNNER_TEMP/sealed"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: engine-mac-arm64
           path: ${{ runner.temp }}/sealed
           retention-days: 1
+          if-no-files-found: error
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-dev-mac-arm64
+          path: ${{ runner.temp }}/engine
+          retention-days: 3
+          compression-level: 0
           if-no-files-found: error
 
   main-tree:
@@ -277,6 +288,8 @@ jobs:
     outputs:
       row-linux-x64: ${{ steps.publish.outputs.row-linux-x64 }}
       row-win-x64: ${{ steps.publish.outputs.row-win-x64 }}
+      verdict-linux-x64: ${{ steps.verdict.outputs.verdict-linux-x64 }}
+      verdict-win-x64: ${{ steps.verdict.outputs.verdict-win-x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -299,24 +312,81 @@ jobs:
         run: scripts/engine/ci/tree.sh warm --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}"
       - id: build
         if: steps.verify.outcome == 'success'
-        run: scripts/engine/ci/tree.sh build --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --budget-minutes 280
-      - if: steps.build.outcome == 'success'
+        run: |
+          code=0
+          scripts/engine/ci/tree.sh build --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --budget-minutes 280 || code=$?
+          case "$code" in
+            0) echo "result=built" >> "$GITHUB_OUTPUT" ;;
+            3) echo "result=stopped" >> "$GITHUB_OUTPUT" ;;
+            *) echo "result=failed" >> "$GITHUB_OUTPUT"; echo "::error::the build failed with exit $code; the tree keeps its work for the next main build" ;;
+          esac
+      - id: package
+        if: steps.build.outputs.result == 'built'
+        continue-on-error: true
         run: scripts/engine/ci/tree.sh package --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine"
       - id: publish
-        if: steps.build.outcome == 'success'
+        if: steps.package.outcome == 'success'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/engine/ci/publish.sh --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
       - id: release
         if: always()
         run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT_LINUX"
-      - if: ${{ !cancelled() && steps.verify.outcome == 'success' && steps.release.outcome == 'success' && steps.build.outputs.status == 'complete' }}
+      - id: seal
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' && steps.release.outcome == 'success' && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
         env:
           TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
         run: >-
           python3 -I scripts/engine/ci/tripwire.py seal --root "$TREE_ROOT_LINUX" --platform "${{ matrix.platform }}"
           --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}" --state "$RUNNER_TEMP/tripwire.state"
           --commit "$(git rev-parse HEAD)" --run "${{ github.run_id }}-${{ github.run_attempt }}"
+      - name: Keep the disk only when it's sealed
+        if: ${{ always() && steps.todo.outputs.needed == 'true' }}
+        env:
+          SEAL: ${{ steps.seal.outcome }}
+        run: '[ "$SEAL" = success ] || { echo "::error::the tree wasn''t sealed, so the sticky disk isn''t committed and keeps its last sealed state"; exit 1; }'
+      - id: verdict
+        if: always()
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          NEEDED: ${{ steps.todo.outputs.needed }}
+          RESULT: ${{ steps.build.outputs.result }}
+          PACKAGE: ${{ steps.package.outcome }}
+          PUBLISH: ${{ steps.publish.outcome }}
+        run: |
+          if [ "$NEEDED" != true ] || { [ "$RESULT" = built ] && [ "$PACKAGE" = success ] && [ "$PUBLISH" = success ]; }; then
+            echo "verdict-$PLATFORM=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "verdict-$PLATFORM=build ${RESULT:-not run}, package ${PACKAGE:-not run}, publish ${PUBLISH:-not run}" >> "$GITHUB_OUTPUT"
+          fi
+
+  main-tree-verdict:
+    needs: [plan, main-tree]
+    if: ${{ always() && needs.main-tree.result != 'skipped' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - env:
+          JOB: ${{ needs.main-tree.result }}
+          VERDICTS: ${{ toJSON(needs.main-tree.outputs) }}
+          TREES: ${{ needs.plan.outputs.tree }}
+        run: |
+          python3 -I -c '
+          import json, os, sys
+          verdicts = json.loads(os.environ["VERDICTS"] or "{}")
+          trees = json.loads(os.environ["TREES"] or "[]")
+          bad = []
+          for platform in trees:
+              verdict = verdicts.get("verdict-" + platform) or "no verdict"
+              if verdict != "ok":
+                  bad.append(platform + ": " + verdict)
+          if os.environ["JOB"] != "success":
+              bad.append("main-tree ended " + os.environ["JOB"])
+          for line in bad:
+              print("::error::" + line)
+          sys.exit(1 if bad else 0)
+          '
 
   main-mac:
     needs: plan
@@ -358,30 +428,52 @@ jobs:
           python3 -I scripts/engine/ci/artifact_store.py fetch-parts --index "$MAC_PARTS/index.json" --parts "$MAC_PARTS"
       - run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
       - id: build
-        run: scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 240
-      - run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
+        run: |
+          code=0
+          scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 240 || code=$?
+          case "$code" in
+            0) echo "result=built" >> "$GITHUB_OUTPUT" ;;
+            3) echo "result=stopped" >> "$GITHUB_OUTPUT" ;;
+            *) echo "result=failed" >> "$GITHUB_OUTPUT"; echo "::error::the build failed with exit $code; the tree keeps its work for the next main build" ;;
+          esac
+      - id: package
+        if: steps.build.outputs.result == 'built'
+        continue-on-error: true
+        run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
       - id: publish
+        if: steps.package.outcome == 'success'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/engine/ci/publish.sh --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
       - id: pack
-        if: ${{ !cancelled() && steps.build.outputs.status == 'complete' }}
+        if: ${{ !cancelled() && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
         run: |
           scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" --run "${{ github.run_id }}-${{ github.run_attempt }}" --commit "$(git rev-parse HEAD)" --complete
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
-      - if: steps.pack.outcome == 'success'
+      - id: upload-overlay
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "${{ steps.pack.outputs.overlay }}", path: "${{ env.MAC_PARTS }}/overlay", retention-days: 30, compression-level: 0, if-no-files-found: error }
-      - if: steps.pack.outcome == 'success'
+      - id: upload-out
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "${{ steps.pack.outputs.out }}", path: "${{ env.MAC_PARTS }}/out", retention-days: 30, compression-level: 0, if-no-files-found: error }
-      - if: steps.pack.outcome == 'success'
+      - id: upload-listing
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "${{ steps.pack.outputs.listing }}", path: "${{ env.MAC_PARTS }}/listing", retention-days: 30, compression-level: 0, if-no-files-found: error }
-      - if: steps.pack.outcome == 'success'
+      - if: ${{ !cancelled() && steps.upload-overlay.outcome == 'success' && steps.upload-out.outcome == 'success' && steps.upload-listing.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ env.MAC_INDEX }}", retention-days: 30, if-no-files-found: error }
+        with: { name: "${{ steps.prefix.outputs.prefix }}-index", path: "${{ env.MAC_INDEX }}", retention-days: 30, overwrite: true, if-no-files-found: error }
+      - name: The build's verdict
+        if: always()
+        env:
+          RESULT: ${{ steps.build.outputs.result }}
+          PACKAGE: ${{ steps.package.outcome }}
+          PUBLISH: ${{ steps.publish.outcome }}
+        run: '[ "$RESULT" = built ] && [ "$PACKAGE" = success ] && [ "$PUBLISH" = success ] || { echo "::error::build ${RESULT:-not run}, package ${PACKAGE:-not run}, publish ${PUBLISH:-not run}"; exit 1; }'
 
   tables:
     needs: [main-tree, main-mac]

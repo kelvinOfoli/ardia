@@ -167,25 +167,27 @@ pub enum CaseChange {
     Capitalize,
 }
 
-fn splits_words(text: &str, at: usize, separator: char) -> bool {
-    if !matches!(separator, '.' | ':') {
-        return false;
-    }
-    let end = at + separator.len_utf8();
-    let whole_grapheme = text[at..].graphemes(true).next().map(str::len) == Some(end - at);
-    let before = text[..at].chars().next_back();
-    let after = text[end..].chars().next();
-    let between_digits =
-        before.is_some_and(char::is_numeric) && after.is_some_and(char::is_numeric);
-    whole_grapheme && !between_digits
+fn stands_alone(text: &str, at: usize, separator: char) -> bool {
+    text[at..].graphemes(true).next().map(str::len) == Some(separator.len_utf8())
 }
 
 pub fn word_pieces(text: &str) -> Vec<(usize, &str)> {
+    pieces_split_at(text, &[':'])
+}
+
+fn case_pieces(text: &str) -> Vec<(usize, &str)> {
+    pieces_split_at(text, &[':', '.'])
+}
+
+fn pieces_split_at<'a>(text: &'a str, separators: &[char]) -> Vec<(usize, &'a str)> {
     let mut pieces = Vec::new();
     for (index, piece) in text.split_word_bound_indices() {
         let mut start = 0;
         for (at, separator) in piece.char_indices() {
-            if at == 0 || !splits_words(text, index + at, separator) {
+            if at == 0
+                || !separators.contains(&separator)
+                || !stands_alone(text, index + at, separator)
+            {
                 continue;
             }
             if at > start {
@@ -206,7 +208,7 @@ pub fn change_case(text: &str, change: CaseChange) -> String {
     match change {
         CaseChange::Upper => text.to_uppercase(),
         CaseChange::Lower => text.to_lowercase(),
-        CaseChange::Capitalize => word_pieces(text)
+        CaseChange::Capitalize => case_pieces(text)
             .into_iter()
             .map(|(_, word)| {
                 let mut chars = word.chars();
@@ -490,6 +492,14 @@ pub trait TextFieldServices: Send + Sync {
     }
     fn share(&self, text: &str, anchor: gpui::Bounds<Pixels>) {
         let _ = (text, anchor);
+    }
+    fn word_boundary(&self, text: &str, from: usize, forward: bool) -> Option<usize> {
+        let _ = (text, from, forward);
+        None
+    }
+    fn word_around(&self, text: &str, at: usize) -> Option<Range<usize>> {
+        let _ = (text, at);
+        None
     }
 }
 
@@ -790,8 +800,8 @@ mod tests {
         assert_eq!(word_range_at("open the door", 4), 0..4);
         assert_eq!(word_range_at("open  door", 5), 6..10);
         assert_eq!(word_range_at("", 0), 0..0);
-        assert_eq!(word_range_at("example.com", 9), 8..11);
-        assert_eq!(word_range_at("example.com", 2), 0..7);
+        assert_eq!(word_range_at("example.com", 9), 0..11);
+        assert_eq!(word_range_at("example.com", 2), 0..11);
         assert_eq!(
             change_case("visit example.com", CaseChange::Capitalize),
             "Visit Example.Com"

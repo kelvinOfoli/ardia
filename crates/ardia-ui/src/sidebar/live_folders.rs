@@ -695,9 +695,16 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
         }
     };
     if completion.is_some() {
+        let held_key = format!("live|{folder}|{}", item.id);
         return CompletingRow {
             key: (folder, item.id.clone()),
-            row: row.on_hover(hover).into_any_element(),
+            row: row
+                .on_hover(crate::sidebar::scroll_hold::held_hover(
+                    c.window.id.as_str().to_owned(),
+                    held_key,
+                    hover,
+                ))
+                .into_any_element(),
         }
         .into_any_element();
     }
@@ -905,10 +912,14 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
     .on_hover({
         let key = key.clone();
         let redraw = crate::window::panes::redraw_part();
-        move |hovered, window, cx| {
-            group_ui(window, cx).set_hovered(&key, Vec::new(), *hovered);
-            redraw.run(window, cx);
-        }
+        crate::sidebar::scroll_hold::held_hover(
+            x.c.window.id.as_str().to_owned(),
+            format!("live-stack:{}", key.as_str()),
+            move |hovered, window, cx| {
+                group_ui(window, cx).set_hovered(&key, Vec::new(), *hovered);
+                redraw.run(window, cx);
+            },
+        )
     })
     .child(glyph(
         sf("square.stack.3d.up", Icon::Tabs),
@@ -953,6 +964,7 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
     let height = STACK_HEIGHT + if collapsed { 0.0 } else { open_height };
     (
         GroupBlock {
+            window_key: x.c.window.id.as_str().to_owned(),
             id: GroupId::new(format!("fold:{}", key.as_str())),
             ancestors: Vec::new(),
             collapsed,
@@ -1114,10 +1126,14 @@ fn header(x: &Ctx) -> AnyElement {
         .items_center()
         .on_hover({
             let redraw = crate::window::panes::redraw_part();
-            move |hovered, window, cx| {
-                group_ui(window, cx).set_hovered(&key, Vec::new(), *hovered);
-                redraw.run(window, cx);
-            }
+            crate::sidebar::scroll_hold::held_hover(
+                x.c.window.id.as_str().to_owned(),
+                format!("live-header:{}", folder.id),
+                move |hovered, window, cx| {
+                    group_ui(window, cx).set_hovered(&key, Vec::new(), *hovered);
+                    redraw.run(window, cx);
+                },
+            )
         })
         .on_click(send(
             x.sink,
@@ -1263,6 +1279,7 @@ pub fn live_folder_block(
     }
     let (fill, stroke, at_rest) = group_surface(folder.color, (c.p.group_box, c.p.group_stroke));
     GroupBlock {
+        window_key: c.window.id.as_str().to_owned(),
         id: GroupId::new(format!("livefolder|{}", folder.id)),
         ancestors: Vec::new(),
         collapsed: folder.collapsed,

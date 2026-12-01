@@ -1403,7 +1403,7 @@ pub fn pairing_steps(in_applications: bool) -> String {
     }
 }
 
-fn in_applications_folder() -> bool {
+pub fn in_applications_folder() -> bool {
     std::env::current_exe()
         .map(|path| path.starts_with("/Applications"))
         .unwrap_or(true)

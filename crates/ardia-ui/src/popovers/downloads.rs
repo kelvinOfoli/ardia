@@ -403,6 +403,7 @@ pub const ARROW_HEIGHT: f32 = 9.0;
 pub const ARROW_GAP: f32 = 1.0;
 const FALLBACK_TOP: f32 = 44.0;
 const FALLBACK_SIDEBAR_LEFT: f32 = 10.0;
+const FALLBACK_FOOTER_BOTTOM: f32 = ardia_theme::layout::sidebar::FOOTER_HEIGHT + 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
@@ -418,6 +419,7 @@ pub fn place(
     anchor: Option<Rect>,
     top_strip: bool,
     sidebar_right: bool,
+    footer: bool,
 ) -> Placement {
     let (vw, vh) = viewport;
     let width = WIDTH.min(vw - MARGIN * 2.0).max(0.0);
@@ -432,6 +434,16 @@ pub fn place(
         } else {
             FALLBACK_SIDEBAR_LEFT
         };
+        if footer {
+            let bottom = FALLBACK_FOOTER_BOTTOM;
+            return Placement {
+                width,
+                left,
+                top: None,
+                bottom: Some(bottom),
+                room: vh - bottom - MARGIN,
+            };
+        }
         return Placement {
             width,
             left,
@@ -462,9 +474,21 @@ pub fn place(
 }
 
 fn button_rect(c: &Chrome) -> Option<Rect> {
+    button_rect_in(
+        c.layout,
+        crate::sidebar::header::downloads_in_footer(c),
+        c.state.settings.compact_toolbar,
+    )
+}
+
+pub(crate) fn button_rect_in(
+    layout: &crate::window::layout::ChromeLayout,
+    footer: bool,
+    compact: bool,
+) -> Option<Rect> {
     use crate::sidebar::header::{DOWNLOADS_SIZE, HEADER_RIGHT, footer_downloads_inset};
     let size = DOWNLOADS_SIZE;
-    if let Some(strip) = c.layout.strip {
+    if let Some(strip) = layout.strip {
         let x = strip.x + strip.w - 8.0 - size;
         return Some(Rect::new(
             x,
@@ -473,8 +497,8 @@ fn button_rect(c: &Chrome) -> Option<Rect> {
             size,
         ));
     }
-    let sidebar = c.layout.sidebar?;
-    if crate::sidebar::header::downloads_in_footer(c) {
+    let sidebar = layout.sidebar.or(layout.peek)?;
+    if footer {
         let inset = footer_downloads_inset();
         return Some(Rect::new(
             sidebar.x + inset,
@@ -483,15 +507,17 @@ fn button_rect(c: &Chrome) -> Option<Rect> {
             size,
         ));
     }
-    let centre =
-        ardia_theme::layout::lights::center(c.layout.frame.inset, c.state.settings.compact_toolbar)
-            [1];
+    let centre = ardia_theme::layout::lights::center(layout.frame.inset, compact)[1];
     Some(Rect::new(
         sidebar.x + sidebar.w - HEADER_RIGHT - size,
-        centre - size / 2.0,
+        sidebar.y + centre - size / 2.0,
         size,
         size,
     ))
+}
+
+pub fn arrow_clearance(has_arrow: bool) -> f32 {
+    if has_arrow { ARROW_HEIGHT } else { 0.0 }
 }
 
 pub fn placement_for(c: &Chrome) -> Placement {
@@ -500,6 +526,7 @@ pub fn placement_for(c: &Chrome) -> Placement {
         button_rect(c),
         c.layout.strip.is_some(),
         c.state.sidebar_side(c.window.id.as_str()) == ardia_state::model::SidebarSide::Right,
+        c.layout.strip.is_none() && crate::sidebar::header::downloads_in_footer(c),
     )
 }
 
@@ -741,6 +768,7 @@ pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
     let placed = placement_for(c);
     let upward = placed.bottom.is_some();
     let arrow_x = button_rect(c).map_or(placed.width / 2.0, |b| b.x + b.w / 2.0 - placed.left);
+    let clearance = arrow_clearance(button_rect(c).is_some());
     let shift = if upward { SHIFT } else { -SHIFT } * (1.0 - appear);
     let shown = crate::pages::downloads::shown_downloads(c.state, &c.window.id);
     let (items, keys) = (shown.items, shown.keys);
@@ -774,10 +802,10 @@ pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
         .opacity(appear)
         .scale(scale)
         .when_some(placed.top, |this, top| {
-            this.top(px(top + ARROW_HEIGHT + shift + dy))
+            this.top(px(top + clearance + shift + dy))
         })
         .when_some(placed.bottom, |this, bottom| {
-            this.bottom(px(bottom + ARROW_HEIGHT - shift - dy))
+            this.bottom(px(bottom + clearance - shift - dy))
         })
         .when(button_rect(c).is_some(), |this| {
             this.child(arrow(
@@ -1154,7 +1182,7 @@ mod tests {
     #[test]
     fn the_panel_hangs_under_its_button_like_the_old_placement() {
         let button = Rect::new(196.0, 7.0, 34.0, 34.0);
-        let placed = place((1512.0, 859.0), Some(button), false, false);
+        let placed = place((1512.0, 859.0), Some(button), false, false, false);
         assert_eq!(placed.width, 300.0);
         assert_eq!(placed.left, 63.0);
         assert_eq!(placed.top, Some(42.0));
@@ -1163,11 +1191,79 @@ mod tests {
             Some(Rect::new(10.0, 800.0, 34.0, 34.0)),
             false,
             false,
+            false,
         );
         assert_eq!(low.left, 8.0);
         assert_eq!(low.bottom, Some(60.0));
-        let lost = place((1512.0, 859.0), None, false, false);
+        let lost = place((1512.0, 859.0), None, false, false, false);
         assert_eq!((lost.left, lost.top), (10.0, Some(44.0)));
+        assert_eq!(
+            arrow_clearance(false),
+            0.0,
+            "a panel with no button has no arrow to clear"
+        );
+        assert_eq!(arrow_clearance(true), ARROW_HEIGHT);
+        let lost_footer = place((1512.0, 859.0), None, false, false, true);
+        assert_eq!(
+            (lost_footer.left, lost_footer.top, lost_footer.bottom),
+            (10.0, None, Some(43.0))
+        );
+    }
+
+    fn floating(
+        layout: ardia_state::model::EffectiveLayout,
+    ) -> crate::window::layout::ChromeLayout {
+        crate::window::layout::chrome_layout(crate::window::layout::LayoutInput {
+            width: 1360.0,
+            height: 860.0,
+            layout,
+            inset: 8.0,
+            sidebar_width: 190.0,
+            trailing: false,
+            dock: 0.0,
+            peek: 1.0,
+            compact: false,
+            full_screen: false,
+            page_full_screen: false,
+            has_sidebar: true,
+            field_hidden: false,
+        })
+    }
+
+    #[test]
+    fn a_floating_sidebar_hangs_the_panel_by_its_button() {
+        use ardia_state::model::EffectiveLayout;
+        let arc = floating(EffectiveLayout::ArcSidebar);
+        let peek = arc.peek.expect("the sidebar is peeking");
+        assert!(arc.sidebar.is_none());
+        let footer = button_rect_in(&arc, true, false).expect("the footer button");
+        assert!(peek.contains(footer.x, footer.y) && footer.bottom() <= peek.bottom());
+        assert!(footer.y > arc.height / 2.0);
+        let placed = place((arc.width, arc.height), Some(footer), false, false, true);
+        assert_eq!(placed.top, None);
+        assert_eq!(placed.bottom, Some(arc.height - footer.y + ARROW_GAP));
+        let docked = floating(EffectiveLayout::Sidebar);
+        let peek = docked.peek.expect("the sidebar is peeking");
+        let header = button_rect_in(&docked, false, false).expect("the header button");
+        assert!(peek.contains(header.x, header.y));
+        assert!(
+            peek.y > 0.0,
+            "a peeking sidebar sits below the window's top"
+        );
+        let centre = ardia_theme::layout::lights::center(docked.frame.inset, false)[1];
+        assert_eq!(
+            header.y,
+            peek.y + centre - crate::sidebar::header::DOWNLOADS_SIZE / 2.0,
+            "the header button is measured from the peek's top"
+        );
+        let placed = place(
+            (docked.width, docked.height),
+            Some(header),
+            false,
+            false,
+            false,
+        );
+        assert_eq!(placed.top, Some(header.bottom() + ARROW_GAP));
     }
 
     #[test]

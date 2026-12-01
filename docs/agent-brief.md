@@ -205,6 +205,19 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   changes against that same merge base until the record holds exactly those changes and covers the touched crates'
   tests (every crate's when `Cargo.toml`, `Cargo.lock` or `third_party/gpui` changed). Changes that arrive by merging
   or rebasing on origin/main are CI's and need no new run; an edit that was checked but not pushed voids the record. `--touched` tests only those crates.
+  **Opening a stacked PR** (one whose base is another branch, not main), run once in its checkout:
+  `git config branch.<your branch>.ardiaBase <base branch>`. The guard and `gpui-checks.sh` then measure against the
+  merge base with `origin/<base branch>`, so the base's commits (and a merge of its new tip) need no new run, provided
+  that merge base is on origin/main, carries no Rust change of its own, is covered by this checkout's record or a CI
+  run already confirmed in the run caches, or is a commit the guard let through on this Mac before. Each commit the
+  guard lets through (never one the owner's skip passed) is listed in `gpui-checks-verified` in the git common dir, so
+  pushing the base from any worktree here makes it count for every other worktree. Otherwise both fall back to
+  origin/main and say why: the base missing from origin, or its commit with no run recorded here. No GitHub call.
+  Merge main into the base branch first, then the base into the stack: main's changes merged straight into a stacked
+  branch count as its own, since nothing else has checked them on top of the base. A record counts only for a commit
+  that contains the base it was made on, and a verified line only for the same `--inputs` list. These records are
+  local files the guard trusts: they catch a forgotten run, not someone who writes them by hand. The guard and the
+  script ignore git replacement refs and grafts, so what they judge is what the push sends.
   On a Mac it runs through `scripts/agent/run`: a free cargo slot (`scripts/agent/locked cargo --who`), else the Agent
   check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
   `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).
@@ -218,8 +231,7 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
   checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
-  (`apps/phone/scripts/bundle-shared.mjs`) and the Linux host's pinned page operations
-  (`apps/desktop/scripts/page-operations.mjs`). When the pushed commits change an entry's inputs against the merge base
+  (`apps/phone/scripts/bundle-shared.mjs`). When the pushed commits change an entry's inputs against the merge base
   with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
   refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
   A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
@@ -246,9 +258,8 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
     while its installed lockfile matches. Links can't serve it: React Native's and Expo's `pod install` resolve
     packages by real path, so links put the shared tree's paths into `Podfile.lock` and the Xcode project, and pod
     install writes into expo-sqlite, expo-modules-jsi and React Native's headers. In a worktree set up before #4751,
-    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`,
-    `node_modules/.bin/jest`) and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no
-    tracked file changed).
+    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`)
+    and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no tracked file changed).
   - In a linked worktree, never `pnpm install`: its `.pnpmfile.cjs` refuses, and the read-only tree stops a bypass.
     `pnpm run` and `pnpm exec` print the refusal and still run, but calling tools directly is quieter:
     `node_modules/.bin/tsrs -p .`, `node --import ./src/test-loader.mjs --test …` in `apps/browser`, or

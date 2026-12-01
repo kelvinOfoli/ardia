@@ -1826,9 +1826,25 @@ pub fn mouse_title(stored: &[String], platform: Platform) -> Option<String> {
 
 pub(crate) struct ResolvedShortcut {
     entry: ShortcutEntry,
-    title_lower: String,
-    menu_lower: String,
-    shown_lower: String,
+    named_lower: String,
+    keywords_lower: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutHit {
+    Named,
+    Keyword,
+}
+
+pub fn shortcut_hit(words: &[&str], named: &str, keywords: &str) -> Option<ShortcutHit> {
+    if words.iter().all(|word| named.contains(word)) {
+        return Some(ShortcutHit::Named);
+    }
+    (!keywords.is_empty()
+        && words
+            .iter()
+            .all(|word| named.contains(word) || keywords.contains(word)))
+    .then_some(ShortcutHit::Keyword)
 }
 
 pub(crate) enum ShortcutPiece {
@@ -1844,10 +1860,15 @@ pub(crate) struct ShortcutSections {
     indices: Vec<usize>,
     pieces: Vec<ShortcutPiece>,
     items: Vec<VirtualItem>,
+    found_by_keyword: bool,
 }
 
 const SHORTCUT_MENU_ESTIMATE: f32 = 42.0;
 const SHORTCUT_ROW_ESTIMATE: f32 = 45.0;
+
+pub fn shortcuts_found_by_keyword(view: &SettingsWindowView) -> bool {
+    shortcut_state(view).1.found_by_keyword
+}
 
 pub fn shortcut_entries(view: &SettingsWindowView) -> Vec<ShortcutEntry> {
     let (resolved, shown) = shortcut_state(view);
@@ -1884,8 +1905,10 @@ fn shortcut_sections(
 ) -> ShortcutSections {
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
+    let words: Vec<&str> = filter_query.split_whitespace().collect();
     let combo_keys = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
         .map(|combo| combo.format(platform));
+    let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
         .enumerate()
@@ -1896,14 +1919,15 @@ fn shortcut_sections(
         })
         .filter(|(_, found)| match &combo_keys {
             Some(keys) => found.entry.shown == *keys,
-            None => {
-                filter_query.is_empty()
-                    || filter_query.split_whitespace().all(|word| {
-                        found.title_lower.contains(word)
-                            || found.menu_lower.contains(word)
-                            || found.shown_lower.contains(word)
-                    })
-            }
+            None if words.is_empty() => true,
+            None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
+                Some(ShortcutHit::Keyword) => {
+                    found_by_keyword = true;
+                    true
+                }
+                Some(ShortcutHit::Named) => true,
+                None => false,
+            },
         })
         .map(|(index, _)| index)
         .collect();
@@ -1950,6 +1974,7 @@ fn shortcut_sections(
         indices,
         pieces,
         items,
+        found_by_keyword,
     }
 }
 
@@ -2004,9 +2029,18 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             }
         })
         .map(|entry| ResolvedShortcut {
-            title_lower: entry.title.to_lowercase(),
-            menu_lower: entry.menu.to_lowercase(),
-            shown_lower: entry.shown.to_lowercase(),
+            named_lower: [
+                entry.title,
+                entry.menu.as_str(),
+                entry.submenu.as_str(),
+                entry.shown.as_str(),
+                entry.mouse.as_deref().unwrap_or_default(),
+            ]
+            .join("\n")
+            .to_lowercase(),
+            keywords_lower: ardia_state::omnibox::bar_keywords::command_bar_keywords(entry.id)
+                .join("\n")
+                .to_lowercase(),
             entry,
         })
         .collect()
@@ -2297,6 +2331,7 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
             .gap(px(8.))
             .child(
                 crate::primitives::controls::field_box(&p)
+                    .debug_selector(|| "shortcuts-search".into())
                     .flex_1()
                     .gap(px(6.))
                     .child(icon(Icon::Search, 11., p.text_tertiary))

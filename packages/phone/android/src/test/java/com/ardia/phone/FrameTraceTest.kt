@@ -37,6 +37,38 @@ class FrameTraceTest {
         assertTrue(FrameTrace.label(busy).startsWith("View \"Blobs\""))
     }
 
+    private class ScreenThatStopsDrawing(context: android.content.Context) : FrameLayout(context) {
+        var drawsChildren = true
+
+        override fun dispatchDraw(canvas: android.graphics.Canvas) {
+            if (drawsChildren) super.dispatchDraw(canvas)
+        }
+    }
+
+    @Test
+    fun aDirtyViewThatIsNeverDrawnIsNotCountedAsRedrawn() {
+        val root = FrameLayout(activity)
+        val drawn = View(activity)
+        val screen = ScreenThatStopsDrawing(activity)
+        val hidden = View(activity)
+        root.addView(drawn, FrameLayout.LayoutParams(50, 50))
+        screen.addView(hidden, FrameLayout.LayoutParams(40, 40))
+        root.addView(screen, FrameLayout.LayoutParams(100, 100))
+        activity.setContentView(root)
+        root.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, 100, 100)
+        val canvas = android.graphics.Canvas(android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888))
+        root.draw(canvas)
+        screen.drawsChildren = false
+        drawn.invalidate()
+        hidden.invalidate()
+        val before = ArrayList<View>()
+        FrameTrace.dirtyLeaves(root, before)
+        assertTrue("both start dirty", before.contains(drawn) && before.contains(hidden))
+        root.draw(canvas)
+        assertEquals("only the view the draw reached counts", listOf(drawn), FrameTrace.drawnSince(before).filter { it === drawn || it === hidden })
+    }
+
     @Test
     fun theLineSaysHowManyFramesAndWhoWasRedrawn() {
         val line = FrameTrace.line(FrameTrace.Result(frames = 150, seconds = 5.0, passes = 150, layouts = 150, nothingRedrawn = 0, redrawn = listOf("DeckBackdropView" to 150), look = listOf("DeckBackdropView" to 150)))

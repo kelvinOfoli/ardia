@@ -162,13 +162,13 @@ it("shows the toast", () => {
 });
 test("after the element", () => {});
 `;
-  assert.deepEqual(findTests("x.render.test.tsx", source).map((found) => found.name), ["shows the toast", "after the element"]);
-  const before = hashes("x.render.test.tsx", source)["shows the toast"];
-  assert.equal(hashes("x.render.test.tsx", source.replace("<View style", "<View\n      style"))["shows the toast"], before);
-  assert.notEqual(hashes("x.render.test.tsx", source.replace("Don't", "Do not"))["shows the toast"], before);
-  assert.notEqual(hashes("x.render.test.tsx", source.replace("Don't {count", "Don't  {count"))["shows the toast"], before);
-  assert.notEqual(hashes("x.render.test.tsx", source.replace("flex: 1", "flex: 2"))["shows the toast"], before);
-  assert.equal(hashes("x.render.test.tsx", source.replace("</Text>\n  </View>", "</Text></View>"))["shows the toast"], before);
+  assert.deepEqual(findTests("x.test.tsx", source).map((found) => found.name), ["shows the toast", "after the element"]);
+  const before = hashes("x.test.tsx", source)["shows the toast"];
+  assert.equal(hashes("x.test.tsx", source.replace("<View style", "<View\n      style"))["shows the toast"], before);
+  assert.notEqual(hashes("x.test.tsx", source.replace("Don't", "Do not"))["shows the toast"], before);
+  assert.notEqual(hashes("x.test.tsx", source.replace("Don't {count", "Don't  {count"))["shows the toast"], before);
+  assert.notEqual(hashes("x.test.tsx", source.replace("flex: 1", "flex: 2"))["shows the toast"], before);
+  assert.equal(hashes("x.test.tsx", source.replace("</Text>\n  </View>", "</Text></View>"))["shows the toast"], before);
 });
 
 test("Swift tests are XCTest test methods and @Test functions, raw strings and interpolation included", () => {

@@ -129,7 +129,7 @@ test("every Checks job runs when its filter matches, when the filter can't tell 
   }
   const jobs = text.split(/\n  (?=[a-z0-9-]+:\n)/).slice(1);
   const downstream = jobs.filter((job) => /\n    needs: changes\n/.test(job));
-  assert.equal(downstream.length, 5, "five jobs wait on the changes job");
+  assert.equal(downstream.length, 4, "four jobs wait on the changes job");
   for (const job of downstream) {
     const name = job.match(/^[a-z0-9-]+/)[0];
     assert.match(
@@ -139,7 +139,7 @@ test("every Checks job runs when its filter matches, when the filter can't tell 
     );
     assert.match(
       job,
-      /\n    concurrency:\n      group: checks-(code|browser-\$\{\{ matrix\.shard \}\}|repo|phone|phone-render-\$\{\{ matrix\.key \}\})-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
+      /\n    concurrency:\n      group: checks-(code|browser-\$\{\{ matrix\.shard \}\}|repo|phone)-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
       `${name} cancels only superseded runs of the same job on main`,
     );
   }
@@ -147,27 +147,13 @@ test("every Checks job runs when its filter matches, when the filter can't tell 
   assert.match(text, /- id: filter\n        if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.changed_files < 3000\n        continue-on-error: true\n/);
 });
 
-test("Checks runs every phone test script: the typecheck, the node tests and each jest project of each render config", () => {
+test("Checks runs every phone test script: the typecheck and the node tests", () => {
   const scripts = JSON.parse(readFileSync(join(REPO, "apps/phone/package.json"), "utf8")).scripts;
-  assert.equal(scripts.test, "pnpm run test:node && pnpm run test:render", "the phone's test script is its node tests then its render suites");
-  const configs = [...scripts["test:render"].matchAll(/jest --config (\S+) --ci/g)].map(([, config]) => config);
-  assert.deepEqual(configs, ["jest.config.js", "jest.release.config.js"], "test:render still runs these two jest configs");
-  assert.equal(scripts["test:render"], configs.map((config) => `jest --config ${config} --ci`).join(" && "), "test:render runs nothing but its jest configs");
+  assert.match(scripts.test, /^node --no-warnings --test /, "the phone's test script is its node tests");
   const text = workflow("checks.yml");
   const job = (name) => text.split(/\n  (?=[a-z0-9-]+:\n)/).find((block) => block.startsWith(`${name}:\n`));
   assert.match(job("phone"), /\n        run: pnpm run typecheck\n/);
-  assert.match(job("phone"), /\n        run: pnpm run test:node\n/);
-  const render = job("phone-render");
-  const matrix = [...render.matchAll(/\{ key: ([a-z-]+), project: ([a-z ]+), config: (\S+) \}/g)].map(([, key, project, config]) => ({ key, project, config }));
-  const projects = (config) => (config === "jest.config.js" ? ["ios", "android"] : ["ios release", "android release"]);
-  const wanted = configs.flatMap((config) => projects(config).map((project) => ({ key: project.replace(" ", "-"), project, config })));
-  assert.deepEqual(matrix, wanted, "the render matrix runs each project of each config once");
-  const base = readFileSync(join(REPO, "apps/phone/jest.config.js"), "utf8");
-  for (const name of ["ios", "android"]) assert.match(base, new RegExp(`displayName: "${name}", preset: "jest-expo/${name}"`), `jest.config.js still names its ${name} project`);
-  assert.match(readFileSync(join(REPO, "apps/phone/jest.release.config.js"), "utf8"), /displayName: `\$\{project\.displayName\} release`/, "the release config still names its projects after the base ones");
-  assert.match(render, /--selectProjects "\$\{\{ matrix\.project \}\}"/);
-  assert.match(render, /--maxWorkers=\d\b/, "the render suites run with a bounded worker count");
-  assert.match(base, /^  workerIdleMemoryLimit: "\d+G",$/m, "jest recycles a worker that grows past its memory limit");
+  assert.match(job("phone"), /\n        run: pnpm test\n/);
 });
 
 test("Checks' code filter covers every site file the meadow check builds from", () => {

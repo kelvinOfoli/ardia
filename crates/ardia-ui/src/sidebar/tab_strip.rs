@@ -2693,22 +2693,23 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let end_out_emit = c.emit.clone();
     let land =
         |window: &WindowId, emit: &crate::msg::Emit, w: &mut gpui::Window, cx: &mut gpui::App| {
-            if let Some(landing) = crate::sidebar::strip_drag::finish(window) {
-                let index = landing.index.unwrap_or(usize::MAX);
-                emit.send(
-                    Msg::Stores(vec![
-                        Action::MoveTab {
-                            tab: landing.tab.clone(),
-                            window: landing.window,
-                            index,
-                        },
-                        Action::ActivateTab { tab: landing.tab },
-                    ]),
-                    w,
-                    cx,
-                );
-                cx.refresh_windows();
-            }
+            let msg = match crate::sidebar::strip_drag::release(window) {
+                Some(crate::sidebar::strip_drag::Release::Across(landing)) => Msg::Stores(vec![
+                    Action::MoveTab {
+                        tab: landing.tab.clone(),
+                        window: landing.window,
+                        index: landing.index.unwrap_or(usize::MAX),
+                    },
+                    Action::ActivateTab { tab: landing.tab },
+                ]),
+                Some(crate::sidebar::strip_drag::Release::Outside { tab, at }) => Msg::TearOff {
+                    tabs: vec![tab],
+                    at,
+                },
+                None => return,
+            };
+            emit.send(msg, w, cx);
+            cx.refresh_windows();
         };
     let p = *c.p;
     let ring = (left - 4.0, frame.right - 4.0);

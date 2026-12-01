@@ -348,10 +348,10 @@ h3 {
 }
 
 .btn.nightly-btn {
-  --btn-bg: transparent;
+  --btn-bg: color-mix(in srgb, currentColor 10%, transparent);
   --btn-fg: currentColor;
-  --btn-wipe: color-mix(in srgb, currentColor 14%, transparent);
-  box-shadow: inset 0 0 0 1.5px currentColor;
+  --btn-wipe: color-mix(in srgb, currentColor 18%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 55%, transparent);
 }
 
 @media (max-width: 400px) {

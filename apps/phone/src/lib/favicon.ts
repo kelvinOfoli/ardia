@@ -63,8 +63,9 @@ export type FaviconLookResult = { tone: "opaque" | "darkOnClear" | "lightOnClear
 
 export const usableLook = (look: FaviconLookResult): boolean => look !== null && look.tone !== "blank";
 
-export async function firstUsable(candidates: readonly string[], look: (url: string) => Promise<FaviconLookResult>): Promise<{ url: string; backing: FaviconBacking } | null> {
+export async function firstUsable(candidates: readonly string[], look: (url: string) => Promise<FaviconLookResult>, stillWanted: () => boolean = () => true): Promise<{ url: string; backing: FaviconBacking } | null> {
   for (const url of candidates) {
+    if (!stillWanted()) return null;
     const found = await look(url).catch(() => null);
     if (usableLook(found)) return { url, backing: found!.backing };
   }

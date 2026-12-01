@@ -18,6 +18,7 @@ pub mod list_motion;
 pub mod live_folders;
 pub mod model;
 pub mod motion_clock;
+pub mod mouse_buttons;
 pub mod overflow_menu;
 pub mod pager;
 pub mod paint_log;
@@ -26,6 +27,7 @@ pub mod pinned_grid;
 pub mod resize;
 pub mod row_look;
 pub mod scroll_edge;
+pub mod scroll_hold;
 pub mod search_tabs;
 pub mod selected_pill;
 pub mod sort_tabs;
@@ -219,13 +221,15 @@ impl ScrollCadence {
 }
 
 pub(crate) fn forget_window(window: &str) {
+    scroll_hold::forget_window(window);
     DOCKED.with(|m| crate::window::forget::drop_window_keys(&mut m.borrow_mut(), window));
     LIST_OFFSETS.with(|m| crate::window::forget::drop_window_keys(&mut m.borrow_mut(), window));
 }
 
 #[cfg(test)]
 pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![
+    let mut kept = scroll_hold::kept_for(window);
+    kept.extend([
         (
             "sidebar::DOCKED",
             DOCKED.with(|m| crate::window::forget::count_window_keys(&m.borrow(), window)),
@@ -234,12 +238,13 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
             "sidebar::LIST_OFFSETS",
             LIST_OFFSETS.with(|m| crate::window::forget::count_window_keys(&m.borrow(), window)),
         ),
-    ]
+    ]);
+    kept
 }
 
 pub const SCROLL_SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
-fn list_scrolling(key: &str, offset: f32, now: Instant) -> bool {
+fn list_scrolling(window: &str, key: &str, offset: f32, now: Instant) -> bool {
     LIST_OFFSETS.with(|offsets| {
         let mut offsets = offsets.borrow_mut();
         match offsets.get_mut(key) {
@@ -247,6 +252,7 @@ fn list_scrolling(key: &str, offset: f32, now: Instant) -> bool {
                 if (*seen - offset).abs() > f32::EPSILON {
                     *seen = offset;
                     *moved = now;
+                    scroll_hold::note_scrolled(window, now);
                     if let Some(field) =
                         LIST_CADENCE.with(|c| c.borrow_mut().scrolled(now, offset, key))
                     {
@@ -370,16 +376,22 @@ fn address_field(c: &Chrome) -> AnyElement {
         }))
         .map(|this| {
             if empty {
-                this.pl(px(12.0)).child(
-                    div()
-                        .ml(px(-2.0))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(crate::primitives::tokens::type_size::body()))
-                        .text_color(p.placeholder)
-                        .child(SharedString::new_static(FIELD_PLACEHOLDER)),
-                )
+                this.pl(px(12.0))
+                    .on_hover({
+                        let emit = c.emit.clone();
+                        move |hovered, window, cx| emit.send(Msg::UrlHover(*hovered), window, cx)
+                    })
+                    .child(
+                        div()
+                            .ml(px(-2.0))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(crate::primitives::tokens::type_size::body()))
+                            .text_color(p.placeholder)
+                            .child(SharedString::new_static(FIELD_PLACEHOLDER)),
+                    )
+                    .children(empty_field_extensions(c))
             } else {
                 this.pr(px(FIELD_CONTROL_INSET))
                     .on_hover({
@@ -412,6 +424,26 @@ fn address_field(c: &Chrome) -> AnyElement {
 
 pub fn field_load_width(sidebar_width: f32) -> f32 {
     (sidebar_width - 2.0 * sidebar::INSET).max(0.0)
+}
+
+fn empty_field_extensions(c: &Chrome) -> Option<AnyElement> {
+    let tab = c.active?;
+    if !crate::content::toolbar::sidebar_field_extensions_shown(c, c.ui.url_hover) {
+        return None;
+    }
+    let row = crate::content::toolbar::sidebar_field_extensions(
+        c,
+        tab,
+        field_load_width(c.layout.sidebar_width),
+        Some("empty_tab_sidebar_extension_presses"),
+    )?;
+    Some(
+        div()
+            .flex_none()
+            .pr(px(ardia_theme::tokens::space::XS))
+            .child(row)
+            .into_any_element(),
+    )
 }
 
 fn field_load(c: &Chrome, tab: &ardia_state::tabs::Tab) -> AnyElement {
@@ -600,6 +632,16 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
             SharedString::new_static("Site Controls"),
             site,
         ));
+    }
+    if crate::content::toolbar::sidebar_field_extensions_shown(c, hovered)
+        && let Some(row) = crate::content::toolbar::sidebar_field_extensions(
+            c,
+            tab,
+            field_load_width(c.layout.sidebar_width),
+            None,
+        )
+    {
+        out.push(row);
     }
     out
 }
@@ -884,7 +926,12 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32) -> AnyElement {
     };
     let glow_room = list_glow_room(scrolled_past_top(span.offset), lift, has_tiles && fixed);
     let side_room = list_side_room(paging_index(c).is_some());
-    let scrolling = list_scrolling(&key, span.offset, Instant::now());
+    let scrolling = list_scrolling(
+        c.window.id.as_str(),
+        &key,
+        span.offset,
+        crate::sidebar::motion_clock::now(),
+    );
     if scrolling {
         crate::window::parts::note_building_activity();
     }
@@ -1263,8 +1310,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
     let page_height = (c.layout.height - c.layout.header - field - footer_height(c)).max(0.0);
     let moving = pager_moving || footer_moving(&window_key, now);
     let swipe: SwipeHandler = std::rc::Rc::new(swipe_handler(c, c.layout.sidebar_width));
-    div()
-        .id("sidebar-body")
+    mouse_buttons::switch_profiles(div().id("sidebar-body"), c)
         .size_full()
         .flex()
         .flex_col()
@@ -1301,6 +1347,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
 }
 
 pub fn docked_sidebar(c: &Chrome, rect: Rect) -> AnyElement {
+    drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".into())
@@ -1317,6 +1364,7 @@ pub const PEEK_SHADOW_Y: f32 = 6.0;
 pub const PEEK_SHADOW_RADIUS: f32 = 20.0;
 
 pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyElement {
+    drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
     let radius = c.layout.frame.peek.radius;
     let emit = c.emit.clone();
     let window_size = [c.layout.width, c.layout.height];
@@ -1417,15 +1465,19 @@ mod tests {
     fn a_sidebar_list_that_moves_counts_one_scroll() {
         let sharing = crate::tests::sharing::on("sidebar-list-scrolls");
         let t0 = std::time::Instant::now();
+        let window = "sidebar-scroll-test";
         let key = "sidebar-scroll-test:p";
-        assert!(!super::list_scrolling(key, 0.0, t0));
-        assert!(!super::list_scrolling(key, 0.0, t0));
-        assert!(super::list_scrolling(
-            key,
-            12.0,
-            t0 + std::time::Duration::from_millis(5)
-        ));
+        assert!(!super::list_scrolling(window, key, 0.0, t0));
+        assert!(!super::list_scrolling(window, key, 0.0, t0));
+        assert!(super::scroll_hold::settle_left(window, t0).is_zero());
+        let moved = t0 + std::time::Duration::from_millis(5);
+        assert!(super::list_scrolling(window, key, 12.0, moved));
         assert_eq!(sharing.taken("sidebar_scrolls"), 1);
+        assert_eq!(
+            super::scroll_hold::settle_left(window, moved),
+            super::scroll_hold::ROWS_SETTLE
+        );
+        super::forget_window(window);
     }
     use super::*;
 

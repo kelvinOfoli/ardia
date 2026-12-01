@@ -8,7 +8,7 @@ Blacksmith's cache without any change to the steps.
 | Label | Machine | Used for |
 | - | - | - |
 | `blacksmith-2vcpu-ubuntu-2404` | 2 vCPU, 8 GB | gates, bots, `which checks run`, vouch, CLA, stale, linked-issue, caches, preflights |
-| `blacksmith-4vcpu-ubuntu-2404` | 4 vCPU, 16 GB | the `browser tests` shares, `repository, vouch and stale tests`, the phone's typecheck, node tests and render tests, site and service deploys, the Linux update helper, the Windows JavaScript bundle and source checks |
+| `blacksmith-4vcpu-ubuntu-2404` | 4 vCPU, 16 GB | the `browser tests` shares, `repository, vouch and stale tests`, the phone's typecheck and node tests, site and service deploys, the Linux update helper, the Windows JavaScript bundle and source checks |
 | `blacksmith-8vcpu-ubuntu-2404` | 8 vCPU, 32 GB | `typecheck, tests and Mac bundle`, Linux `checks` and `package`, the Android app, `core-rs (ubuntu-latest)`, the Linux release build |
 | `blacksmith-6vcpu-macos-27` | M4, 6 vCPU, 24 GB | Swift tests, iPhone packages, release checks and signing |
 | `blacksmith-12vcpu-macos-27` | M4, 12 vCPU, 48 GB | the Mac app, the iPhone app, the Mac release build, the iPhone release |

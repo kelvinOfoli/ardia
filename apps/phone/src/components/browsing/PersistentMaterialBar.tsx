@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, type TextInputInstance } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import Animated, { useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
+import Animated, { useAnimatedProps, useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -36,6 +36,7 @@ type Registration = {
   gesture?: ReturnType<typeof Gesture.Race>;
   hidden?: boolean;
   blocked?: boolean;
+  fenced?: SharedValue<boolean>;
   collapse?: BarCollapse;
   fold?: BarFold;
   siteSettingsSheet?: ReactNode;
@@ -130,6 +131,15 @@ function MaterialBarHost({ store, enabled }: { store: ReturnType<typeof makeStor
     const scale = 1 + (shrink - 1) * folding;
     return { opacity: (1 - progress) * (1 - folding), transform: [{ translateY: progress * travelValue.value + (materialBottomBar.height / 2) * (1 - scale) }, { scale }] };
   }, [collapseProgress, foldProgress, shrink]);
+  const blockedValue = useSharedValue(Boolean(blocked));
+  useLayoutEffect(() => {
+    blockedValue.value = Boolean(blocked);
+  }, [blocked, blockedValue]);
+  const fenced = entry?.fenced ?? null;
+  const inputFence = useAnimatedProps<{ pointerEvents: "none" | "auto"; importantForAccessibility: "no-hide-descendants" | "auto" }>(() => {
+    const off = blockedValue.value || (fenced ? fenced.value : false);
+    return { pointerEvents: off ? "none" : "auto", importantForAccessibility: off ? "no-hide-descendants" : "auto" };
+  }, [fenced]);
   const pillStyle = useMaterialPillFold(foldProgress);
   useEffect(() => {
     collapseRevision.value += 1;
@@ -168,6 +178,7 @@ function MaterialBarHost({ store, enabled }: { store: ReturnType<typeof makeStor
             pointerEvents: blocked ? "none" : "auto",
             importantForAccessibility: blocked ? "no-hide-descendants" : "auto",
             accessibilityElementsHidden: Boolean(blocked),
+            animatedProps: inputFence,
             style: barStyles,
           }}
         />

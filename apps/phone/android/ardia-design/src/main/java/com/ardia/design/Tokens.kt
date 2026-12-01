@@ -1,6 +1,7 @@
 package com.ardia.design
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 object Palette {
@@ -29,6 +30,8 @@ object Radius {
     val field = 16.dp
     val card = 20.dp
     val sheet = 32.dp
+
+    fun concentric(outer: Dp, inset: Dp): Dp = (outer - inset).coerceAtLeast(0.dp)
 }
 
 object Layout {

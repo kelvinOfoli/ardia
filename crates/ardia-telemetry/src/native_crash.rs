@@ -528,6 +528,19 @@ fn report_time(value: Option<&Value>) -> Option<f64> {
     Some(seconds as f64 * 1000.0)
 }
 
+fn report_time_exact(value: Option<&Value>) -> Option<f64> {
+    let whole = report_time(value)?;
+    let fraction = value
+        .and_then(Value::as_str)
+        .and_then(|raw| raw.split_whitespace().nth(1))
+        .and_then(|clock| clock.split_once('.'))
+        .map(|(_, digits)| digits)
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|digits| format!("0.{digits}").parse::<f64>().ok())
+        .unwrap_or(0.0);
+    Some(whole + fraction * 1000.0)
+}
+
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -809,7 +822,7 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
     let launched = report_time(body.get("procLaunch"));
     let captured = report_time(body.get("captureTime"));
     Some(Report {
-        time: captured.unwrap_or(modified_ms),
+        time: report_time_exact(body.get("captureTime")).unwrap_or(modified_ms),
         file_time: modified_ms,
         process: process.to_owned(),
         frames,
@@ -990,7 +1003,13 @@ pub fn properties(report: &Report, now: i64) -> (Map<String, Value>, Map<String,
     (props, raw)
 }
 
-pub fn report_new(client: &Client, owner: &Owner, dir: &Path, consent: Option<&Consent>) -> usize {
+pub fn report_new(
+    client: &Client,
+    owner: &Owner,
+    dir: &Path,
+    consent: Option<&Consent>,
+    context: &dyn Fn(&Report) -> Map<String, Value>,
+) -> usize {
     let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
     let reports = read_since(dir, since, owner);
     let now = now_ms();
@@ -998,7 +1017,8 @@ pub fn report_new(client: &Client, owner: &Owner, dir: &Path, consent: Option<&C
     let mut sent = 0;
     for report in &reports {
         latest = latest.max(report.file_time);
-        let (props, raw) = properties(report, now);
+        let (mut props, raw) = properties(report, now);
+        props.extend(context(report));
         if client.capture(
             "$exception",
             &props,
@@ -1247,6 +1267,21 @@ mod tests {
         report.fatal_at = Some(format!("{}.cc:1", "x".repeat(71)));
         assert_eq!(crash_details(&report)["crash_fatal_at"], Value::Null);
         assert!(exceptions(&Report::default()).entries.len() == 1);
+    }
+
+    #[test]
+    fn a_crash_time_keeps_its_fraction_of_a_second() {
+        let at = |text: &str| report_time_exact(Some(&json!(text)));
+        let whole = at("2026-11-26 10:00:30 +0000").expect("parsed");
+        let near = |got: Option<f64>, want: f64| got.is_some_and(|got| (got - want).abs() < 0.001);
+        assert!(near(at("2026-11-26 10:00:30.8 +0000"), whole + 800.0));
+        assert!(near(at("2026-11-26 10:00:30.1234 +0000"), whole + 123.4));
+        assert_eq!(at("2026-11-26 10:00:30.x +0000"), Some(whole));
+        assert_eq!(
+            report_time(Some(&json!("2026-11-26 10:00:30.8 +0000"))),
+            Some(whole),
+            "uptime keeps reading whole seconds, as the old app did"
+        );
     }
 
     #[test]

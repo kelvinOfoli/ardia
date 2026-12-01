@@ -49,7 +49,7 @@ pub fn forget_window(window: &WindowId, cx: &mut App) {
     crate::sidebar::list_motion::forget_window(key);
     crate::sidebar::group_list::forget_window(key);
     crate::sidebar::forget_window(key);
-    crate::sidebar::tab_switcher::cancel(key);
+    crate::sidebar::tab_switcher::forget_window(key);
     crate::sidebar::search_tabs::close(key);
     crate::sidebar::hover_card::forget_window(key);
     crate::sidebar::icon_picker::close(key);

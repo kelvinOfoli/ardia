@@ -249,25 +249,22 @@ pub fn with_pager<R>(window: &str, f: impl FnOnce(&mut Pager) -> R) -> R {
     })
 }
 
-pub fn tint_toward(
-    order: &[ProfileId],
-    current: &ProfileId,
-    position: f32,
-) -> Option<(ProfileId, f32)> {
-    let index = order.iter().position(|id| id == current)? as f32;
-    let delta = position - index;
-    if delta.abs() < REST {
-        return None;
-    }
-    let neighbour = if delta > 0.0 {
-        index + 1.0
+pub fn tint_between(order: &[ProfileId], position: f32) -> Option<(ProfileId, ProfileId, f32)> {
+    let last = order.len().checked_sub(1)?;
+    let at = position.clamp(0.0, last as f32);
+    let below = at.floor();
+    let fraction = at - below;
+    let lower = below as usize;
+    let page = |index: usize| order.get(index.min(last)).cloned();
+    if fraction < REST {
+        let only = page(lower)?;
+        Some((only.clone(), only, 0.0))
+    } else if fraction > 1.0 - REST {
+        let only = page(lower + 1)?;
+        Some((only.clone(), only, 0.0))
     } else {
-        index - 1.0
-    };
-    let neighbour = order
-        .get(neighbour.max(0.0) as usize)
-        .filter(|_| neighbour >= 0.0)?;
-    Some((neighbour.clone(), delta.abs().min(1.0)))
+        Some((page(lower)?, page(lower + 1)?, fraction))
+    }
 }
 
 pub fn paging(window: &str) -> bool {
@@ -301,19 +298,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_backdrop_blends_toward_the_page_coming_into_view() {
+    fn the_backdrop_blends_the_two_pages_either_side_of_the_pager() {
         let order: Vec<ProfileId> = ["a", "b", "c"].into_iter().map(ProfileId::new).collect();
-        assert_eq!(tint_toward(&order, &order[1], 1.0), None);
+        let (a, b, c) = (order[0].clone(), order[1].clone(), order[2].clone());
+        assert_eq!(tint_between(&order, 1.0), Some((b.clone(), b.clone(), 0.0)));
         assert_eq!(
-            tint_toward(&order, &order[1], 1.25),
-            Some((order[2].clone(), 0.25))
+            tint_between(&order, 1.25),
+            Some((b.clone(), c.clone(), 0.25))
         );
+        assert_eq!(tint_between(&order, 0.5), Some((a.clone(), b.clone(), 0.5)));
         assert_eq!(
-            tint_toward(&order, &order[1], 0.5),
-            Some((order[0].clone(), 0.5))
+            tint_between(&order, -0.2),
+            Some((a.clone(), a.clone(), 0.0))
         );
-        assert_eq!(tint_toward(&order, &order[0], -0.2), None);
-        assert_eq!(tint_toward(&order, &order[2], 2.3), None);
+        assert_eq!(tint_between(&order, 2.3), Some((c.clone(), c, 0.0)));
+        assert_eq!(
+            tint_between(&order, 0.2),
+            Some((a, b, 0.2)),
+            "a jump across a page starts from the page it left, not from the target's neighbour"
+        );
+        assert_eq!(tint_between(&[], 0.5), None);
     }
 
     #[test]

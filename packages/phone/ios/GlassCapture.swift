@@ -32,6 +32,7 @@ final class GlassCapture {
     let follow: (web: WKWebView, offset: CGPoint)?
     let privately: Bool
     let consentWindow: Int?
+    let signature: Int?
   }
 
   private static let queue = DispatchQueue(label: "ardia.glass.capture", qos: .userInitiated)
@@ -118,6 +119,7 @@ final class GlassCapture {
   var presence = LiquidGlassRules.PagePresence()
 
   func drop() {
+    tone.cancelPending()
     token += 1
     flying = false
     landed = nil
@@ -155,14 +157,22 @@ final class GlassCapture {
         for sublayer in view.layer.sublayers ?? [] { Self.walk(sublayer, into: &hasher, budget: &budget, depth: depth) }
       }
     }
-    note(hasher.finalize())
+    note(hasher.finalize(), settleFrames: shiftable ? 1 : LiquidGlassRules.settleFrames)
   }
 
-  private func note(_ value: Int) {
+  private var surveyChanged = false
+
+  func takeSurveyChange() -> Bool {
+    defer { surveyChanged = false }
+    return surveyChanged
+  }
+
+  private func note(_ value: Int, settleFrames: Int) {
     signatureValue = value
+    surveyChanged = value != signature
     if value != signature {
       signature = value
-      settle = LiquidGlassRules.settleFrames
+      settle = settleFrames
       quiet = 0
     } else {
       quiet += 1
@@ -178,8 +188,12 @@ final class GlassCapture {
       return true
     }
     if settle > 0 { return GlassFlowRules.recaptureNow(changed: true, quietFrames: quiet, sinceCapture: now - capturedAt, gap: gap) }
-    return now - capturedAt > LiquidGlassRules.idleRefresh
+    return need == nil && now - capturedAt > LiquidGlassRules.idleRefresh
   }
+
+  var hasWork: Bool { flying || landed != nil || settle > 0 }
+
+  func waits(now: CFTimeInterval) -> Bool { now < retryAt }
 
   func restyle(_ blur: Blur) {
     guard texture != nil, let heldBlur, heldBlur != blur else { return }
@@ -229,6 +243,7 @@ final class GlassCapture {
     let token = self.token
     flying = true
     let follow = web.map { (web: $0, offset: $0.scrollView.contentOffset) }
+    let surveyed = signature
     let box = GlassPixels(pixels)
     let slow = GlassLaunch.slowCopy
     Self.queue.async {
@@ -243,7 +258,7 @@ final class GlassCapture {
             return
           }
           self.flying = false
-          self.landed = Landed(blur: blur, pixels: box.pixels, rect: captured, valid: wanted, inked: inked, ms: ms, askedAt: now, follow: follow, privately: privately, consentWindow: consentWindow)
+          self.landed = Landed(blur: blur, pixels: box.pixels, rect: captured, valid: wanted, inked: inked, ms: ms, askedAt: now, follow: follow, privately: privately, consentWindow: consentWindow, signature: surveyed)
           GlassFrames.shared.schedule()
         }
       }
@@ -262,6 +277,7 @@ final class GlassCapture {
     scrollWeb = landed.follow?.web
     pageFollow.installed(following: landed.follow != nil)
     capturedScroll = landed.follow?.offset ?? .zero
+    if landed.signature != signature { settle = max(settle, 1) }
     return .captured
   }
 

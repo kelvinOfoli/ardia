@@ -1,4 +1,5 @@
 import AppKit
+import ArdiaCore
 
 final class MouseShortcuts {
   static let shared = MouseShortcuts()
@@ -9,6 +10,10 @@ final class MouseShortcuts {
   private(set) var installs = 0
 
   var isInstalled: Bool { monitor != nil }
+
+  private init() {
+    ArdiaSwipe.yieldMouseSideButtons { [weak self] event in ShortcutRecorder.shared.isRecording || self?.binding(for: event) != nil }
+  }
 
   func update(_ bindings: [String: [String]]) {
     table = MouseShortcutTable(bindings)
@@ -51,15 +56,26 @@ final class MouseShortcuts {
       return nil
     }
     heldButtons.remove(button)
-    guard !ShortcutRecorder.shared.isRecording,
-      let id = table.command(button: button, modifierFlags: event.modifierFlags.rawValue),
-      let window = event.window, let windowId = MouseShortcuts.browserWindowId(of: window),
-      let item = MainMenu.commandItem(shortcutId: id)
-    else { return event }
+    guard let bound = binding(for: event) else { return event }
     heldButtons.insert(button)
-    if window !== NSApp.keyWindow || MenuTarget.shared.validateMenuItem(item) {
-      MenuTarget.shared.perform(item, in: window, windowId: windowId, mouseButton: MouseShortcutTable.telemetryNames[button])
+    if bound.window !== NSApp.keyWindow || MenuTarget.shared.validateMenuItem(bound.item) {
+      MenuTarget.shared.perform(bound.item, in: bound.window, windowId: bound.windowId, mouseButton: MouseShortcutTable.telemetryNames[button])
     }
     return nil
+  }
+
+  private struct Binding {
+    let item: CommandItem
+    let window: NSWindow
+    let windowId: String
+  }
+
+  private func binding(for event: NSEvent) -> Binding? {
+    guard !ShortcutRecorder.shared.isRecording,
+      let id = table.command(button: event.buttonNumber, modifierFlags: event.modifierFlags.rawValue),
+      let window = event.window, let windowId = MouseShortcuts.browserWindowId(of: window),
+      let item = MainMenu.commandItem(shortcutId: id)
+    else { return nil }
+    return Binding(item: item, window: window, windowId: windowId)
   }
 }

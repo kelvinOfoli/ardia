@@ -11,6 +11,7 @@ export type SwipeEvent = {
   velocity: number;
   available: boolean;
   width: number;
+  mouseButton?: boolean;
 };
 
 export type SwipeStep = {
@@ -53,6 +54,7 @@ export type SwipeAreaProps = ViewProps & {
   tracksUnavailableDirections?: boolean;
   allowsVerticalMotion?: boolean;
   isPager?: boolean;
+  mouseSideButtons?: boolean;
   onSwipe: (event: SwipeEvent) => void;
   nativePager?: NativePagerConfig;
   onPagerPosition?: (event: { nativeEvent: { position: number } }) => void;

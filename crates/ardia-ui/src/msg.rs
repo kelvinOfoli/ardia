@@ -107,6 +107,10 @@ pub enum Msg {
         tabs: Vec<TabId>,
         window: Option<WindowId>,
     },
+    TearOff {
+        tabs: Vec<TabId>,
+        at: (f32, f32),
+    },
     ToggleOpenWhenDone(String),
     TrashDownload(Box<ardia_state::downloads::TrashRequest>),
     Permission {
@@ -116,6 +120,7 @@ pub enum Msg {
     },
     Password {
         tab: TabId,
+        generation: u64,
         action: String,
         username: Option<String>,
     },
@@ -325,9 +330,10 @@ impl Msg {
             } => host.resolve_permission(request, result, remember),
             Msg::Password {
                 tab,
+                generation,
                 action,
                 username,
-            } => host.resolve_password_prompt(tab, action, username, None),
+            } => host.resolve_shown_password_prompt(tab, generation, action, username, None),
             Msg::Autofill {
                 tab,
                 prompt,

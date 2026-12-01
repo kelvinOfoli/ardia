@@ -125,6 +125,7 @@
   "adaptTextToColor": true,
   "defaultProfileId": "default",
   "showProfileDots": true,
+  "mouseButtonsSwitchProfiles": true,
   "shortcuts": {},
   "mouseShortcuts": {},
   "openLinksInLittleArdia": true,

@@ -10,10 +10,11 @@ NSView *HitView(NSWindow *window, NSPoint locationInWindow) {
   return [frame hitTest:locationInWindow];
 }
 
-NSView<ArdiaSwipeTarget> *TargetAt(NSWindow *window, NSPoint locationInWindow, NSView *hit, NSMutableArray *why) {
+NSView<ArdiaSwipeTarget> *TargetAt(NSWindow *window, NSPoint locationInWindow, NSView *hit, NSMutableArray *why, BOOL mouseSideButtonsOnly) {
   if (!hit) return nil;
   NSView<ArdiaSwipeTarget> *best = nil;
   for (NSView<ArdiaSwipeTarget> *target in Targets()) {
+    if (mouseSideButtonsOnly && !target.mouseSideButtons) continue;
     NSView *container = target.superview;
     NSString *miss = target.window != window                    ? @"otherWindow"
                      : !container                                ? @"noSuperview"
@@ -69,13 +70,14 @@ NSView *ReactRoot(NSView *view, NSWindow *window) {
   return view;
 }
 
-NSView<ArdiaSwipeTarget> *MisroutedRendererTarget(NSWindow *window, NSPoint location, NSView *hit) {
+NSView<ArdiaSwipeTarget> *MisroutedRendererTarget(NSWindow *window, NSPoint location, NSView *hit, BOOL mouseSideButtonsOnly) {
   if (![ArdiaCorePageView isPageView:hit] || NSPointInRect([hit convertPoint:location fromView:nil], hit.bounds)) return nil;
   NSView *root = ReactRoot(hit, window);
   NSView<ArdiaSwipeTarget> *best = nil;
   for (NSView<ArdiaSwipeTarget> *target in Targets()) {
     NSView *container = target.superview;
     if (target.window != window || !container || target.isHiddenOrHasHiddenAncestor || !IsPager(target)) continue;
+    if (mouseSideButtonsOnly && !target.mouseSideButtons) continue;
     if (!NSPointInRect([target convertPoint:location fromView:nil], target.bounds)) continue;
     if (ReactRoot(target, window) != root) continue;
     if (!best || [container isDescendantOf:best.superview]) best = target;
@@ -83,19 +85,19 @@ NSView<ArdiaSwipeTarget> *MisroutedRendererTarget(NSWindow *window, NSPoint loca
   return best;
 }
 
-NSView *ResolveHit(NSWindow *window, NSPoint location, NSView<ArdiaSwipeTarget> *__strong *target, BOOL *fallback) {
+NSView *ResolveHit(NSWindow *window, NSPoint location, NSView<ArdiaSwipeTarget> *__strong *target, BOOL *fallback, BOOL mouseSideButtonsOnly) {
   NSView *hit = HitView(window, location);
   if (gTrace && gWrongRendererHit) hit = FirstRenderer(window.contentView) ?: hit;
-  *target = TargetAt(window, location, hit);
+  *target = TargetAt(window, location, hit, nil, mouseSideButtonsOnly);
   *fallback = NO;
   if (*target || (gTrace && gLegacyHitRouting)) return hit;
-  NSView<ArdiaSwipeTarget> *pager = MisroutedRendererTarget(window, location, hit);
+  NSView<ArdiaSwipeTarget> *pager = MisroutedRendererTarget(window, location, hit, mouseSideButtonsOnly);
   if (!pager) return hit;
   NSView *container = pager.superview;
   NSView *inner = [container hitTest:[container.superview convertPoint:location fromView:nil]];
   if (!inner || [ArdiaCorePageView isPageView:inner] || inner.window != window || ![inner isDescendantOf:container]) return hit;
   if (!NSPointInRect([inner convertPoint:location fromView:nil], inner.bounds)) return hit;
-  if (TargetAt(window, location, inner) != pager) return hit;
+  if (TargetAt(window, location, inner, nil, mouseSideButtonsOnly) != pager) return hit;
   *target = pager;
   *fallback = YES;
   return inner;

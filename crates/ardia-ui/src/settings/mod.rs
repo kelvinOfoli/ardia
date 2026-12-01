@@ -216,6 +216,9 @@ pub struct SettingsWindowView {
     pub(crate) theme_stop: usize,
     previewing: bool,
     preview_task: Option<gpui::Task<()>>,
+    search_settle: Option<gpui::Task<()>>,
+    keyword_settle: Option<gpui::Task<()>>,
+    search_empty_noted: bool,
     blocker_outage_noted: bool,
     pub(crate) rename_input: Entity<TextInput>,
     pub(crate) rename_sheet: Option<ardia_state::ProfileId>,
@@ -392,6 +395,9 @@ impl SettingsWindowView {
             theme_stop: 0,
             previewing: false,
             preview_task: None,
+            search_settle: None,
+            keyword_settle: None,
+            search_empty_noted: false,
             blocker_outage_noted: false,
             rename_input,
             rename_sheet: None,
@@ -1306,15 +1312,23 @@ impl SettingsWindowView {
         match event {
             InputEvent::Changed { .. } => {
                 self.shortcut_query = input.read(cx).text().to_owned();
-                if !self.shortcut_query.trim().is_empty() {
+                let typed_keys =
+                    ardia_state::shortcuts::Shortcut::parse_glyphs(self.shortcut_query.trim())
+                        .is_some();
+                if typed_keys {
                     let empty = panes::shortcut_entries(self).is_empty();
-                    count_when_settled(cx, "shortcuts_key_searches_typed", empty);
+                    count_when_settled(self, cx, "shortcuts_key_searches_typed", empty);
+                } else {
+                    self.search_settle = None;
                 }
+                let found = panes::shortcuts_found_by_keyword(self);
+                count_keyword_find_when_settled(self, cx, found);
                 cx.notify();
             }
             InputEvent::Cancel => {
                 input.update(cx, |input, cx| input.set_text("", false, cx));
                 self.shortcut_query.clear();
+                self.keyword_settle = None;
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
@@ -1471,6 +1485,7 @@ impl SettingsWindowView {
                 view.key_searching = false;
                 view.interceptor = None;
                 view.shortcut_query = keys.clone();
+                view.keyword_settle = None;
                 view.shortcut_search
                     .update(cx, |input, cx| input.set_text(keys, false, cx));
                 ardia_telemetry::counts::count("shortcuts_key_searches_recorded");
@@ -1634,6 +1649,7 @@ impl SettingsWindowView {
                 let keys = other[KEYS_COMMAND.len()..].to_owned();
                 self.go_to(Pane::Shortcuts, cx);
                 self.shortcut_query = keys.clone();
+                self.keyword_settle = None;
                 self.shortcut_search
                     .update(cx, |input, cx| input.set_text(keys, false, cx));
                 cx.notify();
@@ -2395,53 +2411,66 @@ impl PaneHistory {
     }
 }
 
-static SEARCH_EMPTY_NOTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-static SEARCH_SETTLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const SEARCH_SETTLE_MS: u64 = 600;
 
 fn note_search_typed(
-    view: &SettingsWindowView,
+    view: &mut SettingsWindowView,
     started: bool,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    use std::sync::atomic::Ordering;
     let query = view.query.trim();
     if query.is_empty() {
         return;
     }
     if started {
-        SEARCH_EMPTY_NOTED.store(false, Ordering::Relaxed);
+        view.search_empty_noted = false;
         ardia_telemetry::counts::count("settings_searches");
     }
     let keys = panes::key_hits(view);
     if keys.is_empty()
         && query.chars().count() >= 2
         && panes::result_rows(view).is_empty()
-        && !SEARCH_EMPTY_NOTED.swap(true, Ordering::Relaxed)
+        && !std::mem::replace(&mut view.search_empty_noted, true)
     {
         ardia_telemetry::counts::count("settings_searches_empty");
     }
     if !keys.is_empty() {
-        count_when_settled(cx, "settings_search_key_searches", false);
+        count_when_settled(view, cx, "settings_search_key_searches", false);
     }
 }
 
-fn count_when_settled(cx: &mut Context<SettingsWindowView>, field: &'static str, empty: bool) {
-    use std::sync::atomic::Ordering;
-    let generation = SEARCH_SETTLE.fetch_add(1, Ordering::Relaxed) + 1;
-    cx.spawn(async move |_, cx| {
+pub(crate) const KEYWORD_SETTLE_MS: u64 = 1000;
+
+fn count_keyword_find_when_settled(
+    view: &mut SettingsWindowView,
+    cx: &mut Context<SettingsWindowView>,
+    found: bool,
+) {
+    view.keyword_settle = found.then(|| {
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(KEYWORD_SETTLE_MS))
+                .await;
+            ardia_telemetry::counts::count("shortcuts_keyword_finds");
+        })
+    });
+}
+
+fn count_when_settled(
+    view: &mut SettingsWindowView,
+    cx: &mut Context<SettingsWindowView>,
+    field: &'static str,
+    empty: bool,
+) {
+    view.search_settle = Some(cx.spawn(async move |_, cx| {
         cx.background_executor()
             .timer(std::time::Duration::from_millis(SEARCH_SETTLE_MS))
             .await;
-        if SEARCH_SETTLE.load(Ordering::Relaxed) == generation {
-            ardia_telemetry::counts::count(field);
-            if empty {
-                ardia_telemetry::counts::count("shortcuts_key_searches_empty");
-            }
+        ardia_telemetry::counts::count(field);
+        if empty {
+            ardia_telemetry::counts::count("shortcuts_key_searches_empty");
         }
-    })
-    .detach();
+    }));
 }
 
 fn note_search_reveal(keyboard: bool, rank: usize, unshown: bool) {

@@ -133,6 +133,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("spacesFollowAppearance", "must be true or false"),
     ("adaptTextToColor", "must be true or false"),
     ("showProfileDots", "must be true or false"),
+    ("mouseButtonsSwitchProfiles", "must be true or false"),
     ("compactCliPill", "must be true or false"),
     ("shortcuts", "must be an object"),
     ("mouseShortcuts", "must be an object"),
@@ -754,11 +755,15 @@ impl crate::coordinator::AppCoordinator {
             return;
         }
         ardia_telemetry::counts::count("config_settings_applies");
+        let launch_actions = patch.iter().any(|(key, _)| key == "launchActions");
         if let Err(error) = self.dispatch_action(ardia_state::Action::UpdateSettings {
             patch: ardia_state::settings::SettingsPatch(patch),
             from_sync: false,
         }) {
             log::warn!("[config] config.json's settings weren't applied: {error}");
+        }
+        if launch_actions {
+            self.check_approval_notices(true);
         }
     }
 }
