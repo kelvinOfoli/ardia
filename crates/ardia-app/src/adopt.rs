@@ -1486,11 +1486,13 @@ pub fn ask_in_window(
     ))));
     let finish = {
         let shared = shared.clone();
+        let carried = crate::counted::carried();
         move |answer: Answer, cx: &mut gpui::App| {
             let taken = shared.borrow_mut().take();
             if let Some((refusal, answered)) = taken {
+                let carried = carried.clone();
                 cx.defer(move |cx| {
-                    cx.set_quit_mode(quit_mode);
+                    let _counting = carried.enter();
                     answered(answer, refusal, cx)
                 });
             }
@@ -1527,10 +1529,29 @@ pub fn ask_in_window(
             }
         }
     };
-    if let Err(problem) = ardia_ui::alert::open_alert(cx, spec, on_choice) {
-        log::error!("couldn't show the backup refusal dialog, so not starting: {problem:#}");
-        finish(Answer::Quit, cx);
+    match ardia_ui::alert::open_alert(cx, spec, on_choice) {
+        Ok(handle) => restore_quit_mode_once_closed(cx, handle.window_id(), quit_mode),
+        Err(problem) => {
+            log::error!("couldn't show the backup refusal dialog, so not starting: {problem:#}");
+            cx.set_quit_mode(quit_mode);
+            finish(Answer::Quit, cx);
+        }
     }
+}
+
+fn restore_quit_mode_once_closed(
+    cx: &mut gpui::App,
+    dialog: gpui::WindowId,
+    quit_mode: gpui::QuitMode,
+) {
+    let restored = std::rc::Rc::new(std::cell::Cell::new(false));
+    cx.on_window_closed(move |cx, closed| {
+        if closed != dialog || restored.replace(true) {
+            return;
+        }
+        cx.defer(move |cx| cx.set_quit_mode(quit_mode));
+    })
+    .detach();
 }
 
 pub fn take_for_start_in(
@@ -3308,6 +3329,29 @@ mod tests {
             cx.update(|cx| cx.quit_mode()),
             gpui::QuitMode::LastWindowClosed,
             "the app's own quit policy is back once answered"
+        );
+    }
+
+    #[gpui::test]
+    fn the_quit_mode_holds_until_a_closed_dialog_is_gone(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::LastWindowClosed));
+        let (heard, mut visual) = ask_drawn(cx);
+        assert!(
+            visual.simulate_close(),
+            "the close button closes the dialog"
+        );
+        visual.run_until_parked();
+        assert_eq!(*heard.borrow(), vec![(Answer::Quit, true)]);
+        assert_eq!(
+            cx.update(|cx| cx.quit_mode()),
+            gpui::QuitMode::Explicit,
+            "answered from the close button, the dialog is still there"
+        );
+        visual.update(|window, _| window.remove_window());
+        visual.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.quit_mode()),
+            gpui::QuitMode::LastWindowClosed
         );
     }
 
