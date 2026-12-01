@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
 --- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
 +++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
-@@ -45,6 +45,10 @@
+@@ -47,6 +47,10 @@
  #include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
  #endif
  
@@ -12,7 +12,19 @@ diff --git a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helpe
  using OcclusionState =
      AutoPictureInPictureWindowOcclusionHelperBase::OcclusionState;
  
-@@ -789,6 +793,9 @@ bool AutoPictureInPictureTabHelper::MeetsMediaEngagementConditions() const {
+@@ -729,9 +733,9 @@ bool AutoPictureInPictureTabHelper::IsEligibleForAutoPictureInPicture(
+     return false;
+   }
+ 
+-  // Only https:// or file:// may autopip.
++  // Only http(s):// or file:// may autopip (Ardia: plain-http media apps too).
+   const GURL url = web_contents()->GetLastCommittedURL();
+-  if (!url.SchemeIs(url::kHttpsScheme) && !url.SchemeIsFile()) {
++  if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile()) {
+     return false;
+   }
+ 
+@@ -846,6 +850,9 @@ bool AutoPictureInPictureTabHelper::MeetsMediaEngagementConditions() const {
  }
  
  ContentSetting AutoPictureInPictureTabHelper::GetCurrentContentSetting() const {
