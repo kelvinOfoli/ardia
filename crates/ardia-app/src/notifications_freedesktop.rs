@@ -159,7 +159,7 @@ pub fn install_responder(responder: Responder) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Service {
     owner: Option<String>,
-    markup: bool,
+    markup: Option<bool>,
 }
 
 struct Shared {
@@ -182,13 +182,15 @@ impl Shared {
         self.service.lock().owner.clone()
     }
 
-    fn adopt(&self, next: Service) -> Service {
+    fn adopt(&self, owner: Option<String>) {
         let mut known = self.service.lock();
-        if known.owner != next.owner {
+        if known.owner != owner {
             self.tracked.lock().forget_all();
-            *known = next;
+            *known = Service {
+                owner,
+                markup: None,
+            };
         }
-        known.clone()
     }
 
     fn answer(&self, response: NotificationResponse) {
@@ -269,14 +271,7 @@ fn listen(shared: &Arc<Shared>) {
                     .build();
                 let mut stream =
                     zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-                let first = service_owner(&connection).await;
-                if heard.owner() != first {
-                    let markup = first.is_some() && markup_capable(&connection).await;
-                    heard.adopt(Service {
-                        owner: first,
-                        markup,
-                    });
-                }
+                heard.adopt(service_owner(&connection).await);
                 let _ = ready.send(());
                 while let Some(message) = stream.next().await {
                     let Ok(message) = message else { continue };
@@ -284,13 +279,7 @@ fn listen(shared: &Arc<Shared>) {
                     let sender = header.sender().map(|name| name.as_str().to_owned());
                     if sender.is_none() || sender != heard.owner() {
                         let current = service_owner(&connection).await;
-                        if heard.owner() != current {
-                            let markup = current.is_some() && markup_capable(&connection).await;
-                            heard.adopt(Service {
-                                owner: current.clone(),
-                                markup,
-                            });
-                        }
+                        heard.adopt(current.clone());
                         if sender.is_none() || sender != current {
                             continue;
                         }
@@ -351,15 +340,23 @@ async fn markup_capable(connection: &zbus::Connection) -> bool {
 
 fn current_service(shared: &Arc<Shared>, connection: &zbus::Connection) -> Service {
     let owner = run(async { Ok(service_owner(connection).await) }).unwrap_or(None);
-    {
-        let known = shared.service.lock();
-        if known.owner == owner {
-            return known.clone();
-        }
+    shared.adopt(owner.clone());
+    if let Some(markup) = shared.service.lock().markup {
+        return Service {
+            owner,
+            markup: Some(markup),
+        };
     }
     let markup =
         owner.is_some() && run(async { Ok(markup_capable(connection).await) }).unwrap_or(false);
-    shared.adopt(Service { owner, markup })
+    let mut known = shared.service.lock();
+    if known.owner == owner {
+        known.markup = Some(markup);
+    }
+    Service {
+        owner,
+        markup: Some(markup),
+    }
 }
 
 fn show(
@@ -371,7 +368,7 @@ fn show(
     let service = current_service(shared, connection);
     let replaces = shared.tracked.lock().server_of(&note.id).unwrap_or(0);
     let summary = cut(&note.title, MAX_TITLE_BYTES);
-    let body = if service.markup {
+    let body = if service.markup == Some(true) {
         escaped(&shown_body(note))
     } else {
         shown_body(note)
@@ -728,6 +725,9 @@ mod tests {
                             let (server,): (u32,) = message.body().deserialize()?;
                             let _ = heard.send(Heard::Close(server));
                             connection.reply(&header, &()).await?;
+                        }
+                        Some("GetCapabilities") => {
+                            connection.reply(&header, &(vec!["body"],)).await?;
                         }
                         Some("Quit") => {
                             connection.release_name(DESTINATION).await?;
