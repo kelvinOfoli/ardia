@@ -158,7 +158,9 @@ unsafe fn start(api: *const ArdiaEngineApi) -> anyhow::Result<()> {
             host,
         })
     });
-    if let Some(engine_dir) = engine.host_user_data_dir() {
+    if config.scratch
+        && let Some(engine_dir) = engine.host_user_data_dir()
+    {
         anyhow::ensure!(
             ardia_app::cli::same_folder(
                 std::path::Path::new(&engine_dir),

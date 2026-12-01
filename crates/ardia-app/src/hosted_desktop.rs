@@ -138,31 +138,56 @@ pub fn request_quit() {
 }
 
 pub fn stop() -> bool {
-    let Some(mut hosted) = HOSTED.with_borrow_mut(Option::take) else {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let Some(hosted) = HOSTED.with_borrow_mut(Option::take) else {
         return true;
     };
-    let drained = drain_profile_writers_within(&hosted.coordinator, QUIT_DRAIN);
-    if !drained {
+    let Hosted {
+        instance,
+        coordinator,
+        app,
+        kept,
+    } = hosted;
+    let drained = catch_unwind(AssertUnwindSafe(|| {
+        drain_profile_writers_within(&coordinator, QUIT_DRAIN)
+    }))
+    .unwrap_or(false);
+    let instance = if drained {
+        Some(instance)
+    } else {
         log::warn!(
             "the profile writers weren't drained before the engine stopped; the data folder stays locked until the process ends"
         );
-    }
-    hosted.coordinator.begin_shutdown();
-    hosted.coordinator.detach_app_windows();
-    if let Some(app) = hosted.app.take() {
-        app.update(|cx| {
-            for window in cx.windows() {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
-            }
-        });
-        drop(app);
-    }
-    hosted.kept.clear();
-    crate::profiling::stop();
-    let Hosted { instance, .. } = hosted;
-    if !drained {
         std::mem::forget(instance);
-    }
+        None
+    };
+    let step = |what: &str, run: &mut dyn FnMut()| {
+        if catch_unwind(AssertUnwindSafe(run)).is_err() {
+            log::error!("the app panicked while it {what}");
+        }
+    };
+    step("detached its windows", &mut || {
+        coordinator.detach_app_windows()
+    });
+    step("shut the coordinator down", &mut || {
+        coordinator.begin_shutdown();
+    });
+    let mut app = app;
+    step("closed its windows", &mut || {
+        if let Some(app) = app.take() {
+            app.update(|cx| {
+                for window in cx.windows() {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        }
+    });
+    let mut kept = kept;
+    step("stopped its services", &mut || {
+        kept.clear();
+        crate::profiling::stop();
+    });
+    drop(instance);
     log::info!("the engine is stopping: the app has let go of its windows and writers");
     drained
 }

@@ -56,7 +56,8 @@ fn is_private_of(name: &str, original: &str) -> bool {
 
 fn opened_tab(answer: &Value) -> Result<bool, String> {
     match answer.get("tab") {
-        None | Some(Value::Null) if answer.is_null() || answer.is_object() => Ok(false),
+        _ if answer.is_null() => Ok(false),
+        Some(Value::Null) => Ok(false),
         Some(tab) if tab.as_i64().is_some_and(|tab| i32::try_from(tab).is_ok()) => Ok(true),
         _ => Err(format!("opening a tab answered {answer}")),
     }
@@ -440,6 +441,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         let answer = self.sync("window.op", payload, native);
         let opened = match &answer {
             Ok(answer) => opened_tab(answer),
+            Err(EngineError::BadReply(problem)) => Err(problem.clone()),
             Err(_) => Ok(false),
         };
         if !matches!(opened, Ok(true)) {
@@ -885,7 +887,11 @@ mod tests {
             }
         }
 
-        fn engine_call(&self, _: &ServiceName, _: &str, _: ServiceArgs) -> Reply<Value> {
+        fn engine_call(&self, name: &ServiceName, profile: &str, _: ServiceArgs) -> Reply<Value> {
+            self.0
+                .calls
+                .lock()
+                .push((name.as_str().into(), json!({ "profile": profile }), 0));
             Reply::ok(json!({ "ok": true }))
         }
 
@@ -1289,6 +1295,7 @@ mod tests {
             json!({ "tab": "42" }),
             json!({ "tab": 2_147_483_648_i64 }),
             json!(true),
+            json!({ "ok": true }),
         ] {
             answer(&s.host, "window.op restoreTab", reply.clone());
             assert!(
@@ -1344,6 +1351,31 @@ mod tests {
         );
         assert_eq!(s.engine.profile_info(default).unwrap().path, "Default");
         assert_eq!(s.engine.profile_info(named).unwrap().path, "Profile p-1");
+    }
+
+    #[test]
+    fn services_get_the_profile_name_the_tabs_use() {
+        let s = setup(true);
+        for (folder, wire) in [
+            ("Default", ""),
+            ("Profile p-1", "p-1"),
+            ("C:\\Users\\me\\Chromium\\Default", ""),
+            ("@Work", "@Work"),
+            ("", ""),
+        ] {
+            let _ = s
+                .engine
+                .call_service("ac_downloads_list", folder, "{}")
+                .block();
+            assert_eq!(last(&s.host).1["profile"], wire, "{folder}");
+        }
+    }
+
+    #[test]
+    fn stopping_detaches_every_attached_window() {
+        let s = setup(true);
+        s.engine.stop();
+        assert_eq!(*s.host.detached.lock(), vec![WINDOW]);
     }
 
     #[test]

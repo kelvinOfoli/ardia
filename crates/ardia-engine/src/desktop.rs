@@ -92,6 +92,19 @@ pub fn wire_profile_name(folder: &str) -> &str {
     }
 }
 
+fn service_profile(profile_dir: &str) -> &str {
+    let folder = profile_dir
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|folder| !folder.is_empty())
+        .unwrap_or(profile_dir);
+    if folder == "Default" || folder.starts_with("Profile ") {
+        wire_profile_name(folder)
+    } else {
+        profile_dir
+    }
+}
+
 pub fn profile_folder(name: &str) -> String {
     if name.is_empty() {
         "Default".to_owned()
@@ -1234,6 +1247,17 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             return;
         }
         self.transport.remove_sink();
+        let attached: Vec<u64> = {
+            let mut state = self.shared.state.lock();
+            state
+                .windows
+                .values_mut()
+                .filter_map(|window| std::mem::take(&mut window.attached).then_some(window.native))
+                .collect()
+        };
+        for native in attached {
+            self.transport.detach_surface(native);
+        }
         {
             let mut state = self.shared.state.lock();
             state.keys.clear();
@@ -2212,7 +2236,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             .on_owner()
             .and_then(|_| Ok((ServiceName::new(name)?, ServiceArgs::json(args_json)?)));
         match prepared {
-            Ok((name, args)) => self.transport.engine_call(&name, profile_dir, args),
+            Ok((name, args)) => {
+                self.transport
+                    .engine_call(&name, service_profile(profile_dir), args)
+            }
             Err(error) => Reply::err(error),
         }
     }
@@ -2227,7 +2254,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             .on_owner()
             .and_then(|_| Ok((ServiceName::new(name)?, ServiceArgs::secret(args_json)?)));
         match prepared {
-            Ok((name, args)) => self.transport.engine_call_secret(&name, profile_dir, args),
+            Ok((name, args)) => {
+                self.transport
+                    .engine_call_secret(&name, service_profile(profile_dir), args)
+            }
             Err(error) => Reply::err(error),
         }
     }
