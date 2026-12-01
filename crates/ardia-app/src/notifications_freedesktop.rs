@@ -75,6 +75,7 @@ pub enum Signal {
 pub struct Tracked {
     shown: VecDeque<Shown>,
     early: VecDeque<(u32, Signal)>,
+    posting: bool,
 }
 
 pub struct Added {
@@ -85,6 +86,15 @@ pub struct Added {
 impl Tracked {
     pub fn forget_all(&mut self) {
         self.shown.clear();
+        self.finish_post();
+    }
+
+    fn begin_post(&mut self) {
+        self.posting = true;
+    }
+
+    fn finish_post(&mut self) {
+        self.posting = false;
         self.early.clear();
     }
 
@@ -130,6 +140,9 @@ impl Tracked {
 
     pub fn response(&mut self, server: u32, signal: Signal) -> Option<NotificationResponse> {
         let Some(at) = self.shown.iter().position(|s| s.server == server) else {
+            if !self.posting {
+                return None;
+            }
             self.early.push_back((server, signal));
             while self.early.len() > MAX_EARLY {
                 self.early.pop_front();
@@ -178,10 +191,6 @@ async fn bus_of(address: Option<&str>) -> zbus::Result<zbus::Connection> {
 }
 
 impl Shared {
-    fn owner(&self) -> Option<String> {
-        self.service.lock().owner.clone()
-    }
-
     fn adopt(&self, owner: Option<String>) {
         let mut known = self.service.lock();
         if known.owner != owner {
@@ -206,6 +215,17 @@ enum Job {
     Remove(Vec<String>),
 }
 
+impl Job {
+    fn fail(self) {
+        if let Self::Show(_, Some(done)) = self {
+            done(PostReport {
+                failed: true,
+                ..PostReport::default()
+            });
+        }
+    }
+}
+
 pub struct DesktopNotifications {
     shared: Arc<Shared>,
     jobs: Mutex<Option<mpsc::Sender<crate::counted::Counted<Job>>>>,
@@ -226,10 +246,10 @@ fn run<T>(work: impl std::future::Future<Output = zbus::Result<T>>) -> zbus::Res
     }))
 }
 
-async fn close(connection: &zbus::Connection, server: u32) -> zbus::Result<()> {
+async fn close(connection: &zbus::Connection, owner: &str, server: u32) -> zbus::Result<()> {
     connection
         .call_method(
-            Some(DESTINATION),
+            Some(owner),
             PATH,
             Some(INTERFACE),
             "CloseNotification",
@@ -253,6 +273,20 @@ async fn service_owner(connection: &zbus::Connection) -> Option<String> {
     reply.body().deserialize::<String>().ok()
 }
 
+async fn activate_service(connection: &zbus::Connection) -> Option<String> {
+    connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "StartServiceByName",
+            &(DESTINATION, 0u32),
+        )
+        .await
+        .ok()?;
+    service_owner(connection).await
+}
+
 fn listen(shared: &Arc<Shared>) {
     if shared.listening.swap(true, Ordering::AcqRel) {
         return;
@@ -271,24 +305,19 @@ fn listen(shared: &Arc<Shared>) {
                     .build();
                 let mut stream =
                     zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-                heard.adopt(service_owner(&connection).await);
                 let _ = ready.send(());
                 while let Some(message) = stream.next().await {
                     let Ok(message) = message else { continue };
                     let header = message.header();
-                    let sender = header.sender().map(|name| name.as_str().to_owned());
-                    if sender.is_none() || sender != heard.owner() {
-                        let current = service_owner(&connection).await;
-                        heard.adopt(current.clone());
-                        if sender.is_none() || sender != current {
-                            continue;
-                        }
-                    }
+                    let Some(sender) = header.sender() else {
+                        continue;
+                    };
                     let signal = match header.member().map(|m| m.as_str()) {
                         Some("ActionInvoked") => message
                             .body()
                             .deserialize::<(u32, String)>()
                             .ok()
+                            .filter(|(_, action)| action == "default")
                             .map(|(server, _)| (server, Signal::Invoked)),
                         Some("NotificationClosed") => message
                             .body()
@@ -300,7 +329,13 @@ fn listen(shared: &Arc<Shared>) {
                     let Some((server, signal)) = signal else {
                         continue;
                     };
-                    let response = heard.tracked.lock().response(server, signal);
+                    let response = {
+                        let service = heard.service.lock();
+                        if service.owner.as_deref() != Some(sender.as_str()) {
+                            continue;
+                        }
+                        heard.tracked.lock().response(server, signal)
+                    };
                     if let Some(response) = response {
                         heard.answer(response);
                     }
@@ -319,15 +354,9 @@ fn listen(shared: &Arc<Shared>) {
     let _ = readied.recv_timeout(LISTENER_WAIT);
 }
 
-async fn markup_capable(connection: &zbus::Connection) -> bool {
+async fn markup_capable(connection: &zbus::Connection, owner: &str) -> bool {
     let Ok(reply) = connection
-        .call_method(
-            Some(DESTINATION),
-            PATH,
-            Some(INTERFACE),
-            "GetCapabilities",
-            &(),
-        )
+        .call_method(Some(owner), PATH, Some(INTERFACE), "GetCapabilities", &())
         .await
     else {
         return false;
@@ -338,8 +367,15 @@ async fn markup_capable(connection: &zbus::Connection) -> bool {
         .is_ok_and(|capabilities| capabilities.iter().any(|c| c == "body-markup"))
 }
 
-fn current_service(shared: &Arc<Shared>, connection: &zbus::Connection) -> Service {
-    let owner = run(async { Ok(service_owner(connection).await) }).unwrap_or(None);
+fn current_service(shared: &Arc<Shared>, connection: &zbus::Connection, activate: bool) -> Service {
+    let owner = run(async {
+        let mut owner = service_owner(connection).await;
+        if owner.is_none() && activate {
+            owner = activate_service(connection).await;
+        }
+        Ok(owner)
+    })
+    .unwrap_or(None);
     shared.adopt(owner.clone());
     if let Some(markup) = shared.service.lock().markup {
         return Service {
@@ -347,8 +383,9 @@ fn current_service(shared: &Arc<Shared>, connection: &zbus::Connection) -> Servi
             markup: Some(markup),
         };
     }
-    let markup =
-        owner.is_some() && run(async { Ok(markup_capable(connection).await) }).unwrap_or(false);
+    let markup = owner.as_deref().is_some_and(|owner| {
+        run(async { Ok(markup_capable(connection, owner).await) }).unwrap_or(false)
+    });
     let mut known = shared.service.lock();
     if known.owner == owner {
         known.markup = Some(markup);
@@ -365,8 +402,10 @@ fn show(
     note: &RichNotification,
 ) -> zbus::Result<()> {
     listen(shared);
-    let service = current_service(shared, connection);
-    let replaces = shared.tracked.lock().server_of(&note.id).unwrap_or(0);
+    let service = current_service(shared, connection, true);
+    let owner = service.owner.as_deref().ok_or_else(|| {
+        zbus::Error::Failure("no desktop notification service owns the bus name".into())
+    })?;
     let summary = cut(&note.title, MAX_TITLE_BYTES);
     let body = if service.markup == Some(true) {
         escaped(&shown_body(note))
@@ -384,10 +423,15 @@ fn show(
     if note.silent {
         hints.insert("suppress-sound", Value::from(true));
     }
-    let server: u32 = run(async {
+    let replaces = {
+        let mut tracked = shared.tracked.lock();
+        tracked.begin_post();
+        tracked.server_of(&note.id).unwrap_or(0)
+    };
+    let server = run(async {
         let reply = connection
             .call_method(
-                Some(DESTINATION),
+                Some(owner),
                 PATH,
                 Some(INTERFACE),
                 "Notify",
@@ -404,25 +448,31 @@ fn show(
             )
             .await?;
         reply.body().deserialize()
-    })?;
-    let added = shared
-        .tracked
-        .lock()
-        .add(&note.id, server, note.dismissible, note.info.clone());
+    });
+    let added = {
+        let mut tracked = shared.tracked.lock();
+        let added =
+            server.map(|server| tracked.add(&note.id, server, note.dismissible, note.info.clone()));
+        tracked.finish_post();
+        added?
+    };
     if let Some(response) = added.answered {
         shared.answer(response);
     }
     for old in added.evicted {
-        let _ = run(close(connection, old));
+        let _ = run(close(connection, owner, old));
     }
     Ok(())
 }
 
 fn remove(shared: &Arc<Shared>, connection: &zbus::Connection, ids: &[String]) {
-    current_service(shared, connection);
+    let service = current_service(shared, connection, false);
+    let Some(owner) = service.owner.as_deref() else {
+        return;
+    };
     let servers = shared.tracked.lock().take_ids(ids);
     for server in servers {
-        if let Err(problem) = run(close(connection, server)) {
+        if let Err(problem) = run(close(connection, owner, server)) {
             log::warn!("[notifications] a notification wasn't removed: {problem}");
         }
     }
@@ -492,14 +542,18 @@ impl DesktopNotifications {
             );
             if let Err(problem) = started {
                 log::warn!("[notifications] notifications can't be shown: {problem}");
+                drop(jobs);
+                job.fail();
                 return;
             }
             *jobs = Some(sender);
         }
         if let Some(sender) = jobs.as_ref()
-            && sender.send(crate::counted::Counted::new(job)).is_err()
+            && let Err(problem) = sender.send(crate::counted::Counted::new(job))
         {
             *jobs = None;
+            drop(jobs);
+            problem.0.into_inner().fail();
         }
     }
 }
@@ -617,6 +671,14 @@ mod tests {
     #[test]
     fn a_click_heard_before_its_notification_was_recorded_still_answers() {
         let mut tracked = Tracked::default();
+        assert_eq!(tracked.response(899, Signal::Invoked), None);
+        tracked.begin_post();
+        assert!(
+            tracked
+                .add("old", 899, false, Vec::new())
+                .answered
+                .is_none()
+        );
         assert_eq!(tracked.response(900, Signal::Invoked), None);
         for foreign in 0..(MAX_EARLY as u32 + 4) {
             assert_eq!(tracked.response(1000 + foreign, Signal::Closed(1)), None);
@@ -709,17 +771,16 @@ mod tests {
                                 replaces,
                             });
                             connection.reply(&header, &(next,)).await?;
-                            if next == 42 {
-                                connection
-                                    .emit_signal(
-                                        None::<()>,
-                                        PATH,
-                                        INTERFACE,
-                                        "ActionInvoked",
-                                        &(next, "default"),
-                                    )
-                                    .await?;
-                            }
+                            let action = if next == 42 { "default" } else { "other" };
+                            connection
+                                .emit_signal(
+                                    None::<()>,
+                                    PATH,
+                                    INTERFACE,
+                                    "ActionInvoked",
+                                    &(next, action),
+                                )
+                                .await?;
                         }
                         Some("CloseNotification") => {
                             let (server,): (u32,) = message.body().deserialize()?;
@@ -847,7 +908,8 @@ mod tests {
         notifier.remove(&["kept".to_owned()]);
         assert!(matches!(
             hearing.recv_timeout(wait).unwrap(),
-            Heard::Close(_)
+            Heard::Close(43)
         ));
+        assert!(clicks.try_recv().is_err());
     }
 }
