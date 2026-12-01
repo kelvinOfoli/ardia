@@ -574,7 +574,15 @@ struct GateState {
     waiting_streams: HashMap<u64, Stream>,
     #[cfg(unix)]
     live: HashMap<u64, LiveConnection>,
+    #[cfg(windows)]
+    live_same_user: HashMap<u64, WindowsPeer>,
     prompts: PromptQueue,
+}
+
+#[cfg(windows)]
+struct WindowsPeer {
+    ardia: bool,
+    pipe: std::fs::File,
 }
 
 #[cfg(unix)]
@@ -1036,6 +1044,40 @@ impl AppCoordinator {
         self.control_gate().state.lock().live.remove(&connection);
     }
 
+    #[cfg(windows)]
+    pub(crate) fn admit_same_user_peer(
+        &self,
+        connection: u64,
+        ardia: bool,
+        pipe: std::fs::File,
+    ) -> Result<(), Outcome> {
+        let gate = self.control_gate();
+        let mut state = gate.state.lock();
+        if !ardia && !self.program_control_on() {
+            ardia_telemetry::counts::count("cli_socket_admissions_after_off");
+            return Err(Outcome::Off);
+        }
+        gate.served_programs.store(true, Ordering::Release);
+        state
+            .live_same_user
+            .insert(connection, WindowsPeer { ardia, pipe });
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn control_closed(&self, connection: u64) {
+        self.control_gate()
+            .state
+            .lock()
+            .live_same_user
+            .remove(&connection);
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub(crate) fn control_closed(&self, connection: u64) {
+        let _ = connection;
+    }
+
     pub(crate) fn control_connection_live(&self, connection: u64) -> bool {
         #[cfg(unix)]
         {
@@ -1058,7 +1100,17 @@ impl AppCoordinator {
             }
             !expired
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            connection == 0
+                || self
+                    .control_gate()
+                    .state
+                    .lock()
+                    .live_same_user
+                    .contains_key(&connection)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             connection == 0
         }
@@ -1074,7 +1126,16 @@ impl AppCoordinator {
                 .get(&connection)
                 .is_some_and(|live| live.instance && !live.retired)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            self.control_gate()
+                .state
+                .lock()
+                .live_same_user
+                .get(&connection)
+                .is_some_and(|peer| peer.ardia)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = connection;
             false
@@ -1084,18 +1145,31 @@ impl AppCoordinator {
     pub(crate) fn retire_control_programs(&self) {
         self.clear_file_arms();
         let gate = self.control_gate();
+        #[cfg(windows)]
+        let mut windows_connections: Vec<u64> = Vec::new();
         let ended = {
             let mut state = gate.state.lock();
+            #[cfg(windows)]
+            windows_connections.extend(state.live_same_user.keys().copied());
             #[cfg(unix)]
             for live in state.live.values_mut().filter(|live| !live.instance) {
                 live.retire();
             }
+            #[cfg(windows)]
+            state.live_same_user.retain(|_, peer| {
+                if !peer.ardia {
+                    crate::ipc::socket::hang_up(&peer.pipe);
+                }
+                peer.ardia
+            });
             state.doorbell.stop()
         };
         self.deliver(&gate, ended);
         #[cfg(unix)]
         let connections: Vec<u64> = gate.state.lock().live.keys().copied().collect();
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let connections: Vec<u64> = windows_connections;
+        #[cfg(not(any(unix, windows)))]
         let connections: Vec<u64> = Vec::new();
         for connection in &connections {
             crate::control_events::retire_connection(*connection);
@@ -1227,17 +1301,86 @@ pub fn shown_window_unavailable(background: bool, policy: &Policy) -> bool {
 pub use present::{dismiss, present};
 
 #[cfg(not(target_os = "macos"))]
-pub fn present(
-    coordinator: &Arc<AppCoordinator>,
-    question: Question,
-    _: Option<ardia_state::WindowId>,
-    _: &mut gpui::App,
-) {
-    coordinator.answer_control_peer(question.ask, PromptResult::Unshown);
+thread_local! {
+    static OPEN_PROMPTS: std::cell::RefCell<HashMap<u64, std::sync::Weak<AppCoordinator>>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn dismiss(_: u64) {}
+fn settle_open_prompt(ask: u64, result: PromptResult) {
+    let opened = OPEN_PROMPTS.with(|open| open.borrow_mut().remove(&ask));
+    if let Some(coordinator) = opened.and_then(|weak| weak.upgrade()) {
+        coordinator.answer_control_peer(ask, result);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn prompt_buttons(question: &Question) -> Vec<gpui::PromptButton> {
+    let cancel = question.cancel_choice();
+    question
+        .titles()
+        .into_iter()
+        .enumerate()
+        .map(|(index, title)| {
+            if index == cancel {
+                gpui::PromptButton::cancel(title)
+            } else {
+                gpui::PromptButton::new(title)
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn present(
+    coordinator: &Arc<AppCoordinator>,
+    question: Question,
+    window: Option<ardia_state::WindowId>,
+    cx: &mut gpui::App,
+) {
+    let ask = question.ask;
+    let policy = coordinator.control_policy();
+    let parent = (!shown_window_unavailable(coordinator.config().background, &policy))
+        .then_some(window)
+        .flatten()
+        .and_then(|window| coordinator.gpui_window(&window));
+    let buttons = prompt_buttons(&question);
+    let message = question.message();
+    let asked = parent.and_then(|handle| {
+        handle
+            .update(cx, |_, window, cx| {
+                window.prompt(
+                    gpui::PromptLevel::Warning,
+                    TITLE,
+                    Some(&message),
+                    &buttons,
+                    cx,
+                )
+            })
+            .ok()
+    });
+    let Some(answer) = asked else {
+        let _counting = question.asked_under.enter();
+        coordinator.answer_control_peer(ask, PromptResult::Unshown);
+        return;
+    };
+    OPEN_PROMPTS.with(|open| {
+        open.borrow_mut().insert(ask, Arc::downgrade(coordinator));
+    });
+    let count = buttons.len();
+    let carried = question.asked_under;
+    cx.spawn(async move |_| {
+        let choice = answer.await.ok().filter(|index| *index < count);
+        let _counting = carried.enter();
+        settle_open_prompt(ask, PromptResult::Chose(choice));
+    })
+    .detach();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn dismiss(ask: u64) {
+    settle_open_prompt(ask, PromptResult::Chose(None));
+}
 
 #[cfg(target_os = "macos")]
 mod present {
@@ -1390,6 +1533,30 @@ mod present {
 mod tests {
     use super::*;
     use crate::control_peer::Signer;
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn the_desktop_prompt_offers_the_mac_choices_with_the_last_one_as_cancel() {
+        for remember in [true, false] {
+            let question = Question {
+                ask: 1,
+                name: "ardia".into(),
+                signed_by: "Not signed".into(),
+                path: "/usr/bin/ardia".into(),
+                identifier: "ardia".into(),
+                remember,
+                deadline: 0.0,
+                asked_under: crate::counted::carried(),
+            };
+            let buttons = prompt_buttons(&question);
+            let labels: Vec<&str> = buttons.iter().map(|b| b.label().as_ref()).collect();
+            assert_eq!(labels, question.titles());
+            let cancels: Vec<usize> = (0..buttons.len())
+                .filter(|&index| buttons[index].is_cancel())
+                .collect();
+            assert_eq!(cancels, vec![question.cancel_choice()]);
+        }
+    }
 
     fn peer(identifier: &str) -> ControlPeer {
         ControlPeer {
