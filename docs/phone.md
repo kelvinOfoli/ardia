@@ -4680,27 +4680,37 @@ titles and phrases that post links instead.
   builds.
 - **The mini player on Android** (#5789). The same mini player, from the same page media script: its plain JavaScript
   is `ArdiaShared/Scripts/PageMedia/ardia-page-media.js`, which the Swift package copies as a resource and
-  `packages/phone/android/build.gradle` adds as an asset, and only how it reaches native is per phone
-  (`PageMediaScript.transport` in Swift and in Kotlin). Android injects it in every frame at document start; a frame
+  `packages/phone/android/build.gradle` adds as an asset. The media logic is the same on both; the transport wrapper
+  each phone puts around it differs (`PageMediaScript.transport` in Swift and in Kotlin: how it posts, and how a command
+  reaches it), and only Android sends the `report` command, which asks a frame to report its state again. Android injects it in every frame at document start; a frame
   posts `ardiaMedia:<json>` over the `ardiaPage` listener, `PageMediaMessage` validates it, `PageMediaFrames` keeps
   the page's frames and picks the one shown as `WebMedia` does, and a command goes back only to that frame's own
-  `JavaScriptReplyProxy`, so a cross-origin iframe player is controlled where it plays. `mediaCommand` takes play,
+  `JavaScriptReplyProxy`, so a cross-origin iframe player is controlled where it plays. Each frame holds one current
+  token and can't speak for another frame's, and messages pass a per-page gate (`PageMediaGate`: one batch per 100 ms,
+  the latest message of each frame). `mediaCommand` takes play,
   pause, skip, previous and next; Picture in Picture is reported unavailable (#5791). The script runs with Keep
   playing off, so a page hidden by a tab switch decides for itself whether to pause, and there is no Settings page
-  yet (#5790). A page playing media is never evicted past the six live pages or by memory pressure, and the two
-  most recently paused are kept past the limit for 10 minutes (`PageMediaRetention`, `LivePageRoster`).
+  yet (#5790). What a page says keeps it live only within bounds (`PageMediaKeeper`, `LivePageRoster`): the newest two
+  playing pages stay past the six live pages for a minute that only another report renews (native asks for one every
+  20 s), the two most recently paused for 10 minutes, and memory pressure keeps only the newest playing one; the
+  engine trims again and schedules the next check whenever that changes, so a lapsed page leaves without a tab change.
   - **What a tab you left does** (measured on the Pixel 9 emulator, System WebView 124, 2026-12-01). Its WebView
     leaves the window and Chromium hides it: `<audio>` plays on, but a playing video with sound is paused 2 ms after
     the `visibilitychange`, and a `play()` while hidden is paused again 3 ms later; shown again, Chromium resumes the
     video it paused. So a page whose media is a playing video is parked once its WebView leaves the window, in an
     invisible holder behind the app's content (`PageMediaParking`: alpha 0, no touches, no focus, hidden from
     TalkBack, at the page's size), where it stays visible to Chromium and plays; it is released when the media pauses
-    or ends, a play from the mini player parks it first, and a page view coming back takes its WebView back. Every
+    or ends or its claim lapses, a play from the mini player parks it for at most 3 s unless a playing report confirms
+    it, and a page view coming back takes its WebView back. Moving the WebView (into the holder or back) hides it for a
+    few milliseconds, and Chromium pauses and resumes the video; a pause reported within 600 ms of a move is held, and
+    a resume in that time continues the same playing session, so a closed mini player stays closed and
+    `mini_player_shown` isn't counted again. Every
     other background page stays detached and hidden as before, and leaving Ardia still pauses every WebView (#5571).
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
     buttons. Its buttons draw Material Symbols Rounded (`materialMiniPlayerGlyph`); Material has no 15 s skip glyph,
-    so 15 s uses the numberless `replay` and `forward_media`. Android's glass fades only its own plate, so the card's
-    content fades in JavaScript (`CarriedContent` in `LookViews.tsx`).
+    so 15 s uses the numberless `replay` and `forward_media`. Android's glass doesn't carry its content, so the card's
+    glass and content fade together as one view in JavaScript (`FadesTogether` in `LookViews.tsx`), the native plate
+    switching off once the fade lands.
 - **Settings › Picture in Picture:** Keep playing in the background (on), Mini player (on), Show in every space (off;
   shown with spaces, the Mac's Keep Playing now across profiles) and Skip length (10, 15 or 30 s, 15), each with one
   short footer line and no section headers (the owner's "too much text keep it simple", #4845). A demo session (`-ArdiaDemo`) keeps its database in memory, so
