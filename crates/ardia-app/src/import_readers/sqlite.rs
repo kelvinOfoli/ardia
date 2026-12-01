@@ -77,6 +77,34 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+#[cfg(test)]
+pub(crate) fn write_database(path: &Path, sql: &str) {
+    const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
+    let name = CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    let statements = CString::new(sql).unwrap();
+    let mut db = std::ptr::null_mut();
+    let opened = unsafe {
+        sqlite3_open_v2(
+            name.as_ptr(),
+            &mut db,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(opened, SQLITE_OK, "the test database opens");
+    let ran = unsafe {
+        sqlite3_exec(
+            db,
+            statements.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    unsafe { sqlite3_close(db) };
+    assert_eq!(ran, SQLITE_OK, "the test database's statements run");
+}
+
 pub struct Snapshot {
     db: *mut RawDb,
     dir: Option<PathBuf>,
@@ -110,6 +138,12 @@ impl Row<'_> {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    pub fn byte_len(&self, name: &str) -> Option<usize> {
+        let index = self.present(name)?;
+        let length = unsafe { sqlite3_column_bytes(self.stmt, index) };
+        Some(length.max(0) as usize)
+    }
+
     pub fn blob(&self, name: &str) -> Option<Vec<u8>> {
         let index = self.present(name)?;
         unsafe {
@@ -137,12 +171,33 @@ fn bounded_copy(source: &Path, to: &Path, limit: u64) -> std::io::Result<()> {
     if meta.len() > limit {
         return Err(too_large());
     }
-    let mut out = std::fs::File::create(to)?;
+    let mut out = private_file(to)?;
     let copied = std::io::copy(&mut file.take(limit.saturating_add(1)), &mut out)?;
     if copied > limit {
         return Err(too_large());
     }
     Ok(())
+}
+
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
 }
 
 fn unique_dir() -> PathBuf {
@@ -253,7 +308,7 @@ impl Snapshot {
             return Err(format!("{name} not found"));
         }
         let dir = unique_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't copy {name}: {e}"))?;
+        private_dir(&dir).map_err(|e| format!("Couldn't copy {name}: {e}"))?;
         let copy = dir.join("db.sqlite");
         if let Err(e) = bounded_copy(source, &copy, DATABASE_BYTES) {
             let _ = std::fs::remove_dir_all(&dir);
@@ -504,6 +559,21 @@ mod tests {
         drop(db);
         assert_eq!(std::fs::read(&source).unwrap(), before);
         assert!(Snapshot::copying(&fixture("nope.db")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_database_is_private_to_this_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let profile = tempfile::tempdir().unwrap();
+        let source = profile.path().join("Login Data");
+        std::fs::copy(fixture("home/Library/Safari/History.db"), &source).unwrap();
+        let snapshot = Snapshot::copying(&source).unwrap();
+        let dir = snapshot.dir.clone().expect("a copy on disk");
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("db.sqlite")), 0o600);
     }
 
     #[cfg(unix)]

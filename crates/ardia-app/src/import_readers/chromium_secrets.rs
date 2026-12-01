@@ -32,7 +32,7 @@ pub const LINUX_EMPTY_KEY: [u8; 16] = [
 pub enum Key {
     Keychain(Zeroizing<[u8; 16]>),
     Keyring(Option<Zeroizing<[u8; 16]>>),
-    LocalState(Zeroizing<[u8; 32]>),
+    LocalState(Option<Zeroizing<[u8; 32]>>),
 }
 
 impl Key {
@@ -41,7 +41,8 @@ impl Key {
             Key::Keychain(key) => &key[..],
             Key::Keyring(Some(key)) => &key[..],
             Key::Keyring(None) => &[],
-            Key::LocalState(key) => &key[..],
+            Key::LocalState(Some(key)) => &key[..],
+            Key::LocalState(None) => &[],
         }
     }
 }
@@ -87,22 +88,34 @@ pub fn local_state_key(raw: &[u8]) -> Option<Key> {
     let mut key = Zeroizing::new([0u8; 32]);
     (raw.len() == key.len()).then(|| {
         key.copy_from_slice(raw);
-        Key::LocalState(key)
+        Key::LocalState(Some(key))
     })
 }
 
+pub const MAX_SECRET_FIELD_BYTES: usize = 1024 * 1024;
+
 pub fn is_encrypted(value: &[u8]) -> bool {
-    value.len() > PREFIX.len()
-        && [PREFIX, KEYRING_PREFIX, PORTAL_PREFIX, APP_BOUND_PREFIX]
-            .contains(&&value[..PREFIX.len()])
+    value.len() > PREFIX.len() && value.starts_with(PREFIX)
 }
 
 fn is_dpapi_blob(value: &[u8]) -> bool {
     value.len() > DPAPI_HEADER.len() && value.starts_with(&DPAPI_HEADER)
 }
 
+fn tags(key: &Key) -> &'static [&'static [u8]] {
+    match key {
+        Key::Keychain(_) => &[],
+        Key::Keyring(_) => &[PREFIX, KEYRING_PREFIX, PORTAL_PREFIX],
+        Key::LocalState(_) => &[PREFIX, APP_BOUND_PREFIX],
+    }
+}
+
 fn sealed_for(value: &[u8], key: &Key) -> bool {
-    is_encrypted(value) || (matches!(key, Key::LocalState(_)) && is_dpapi_blob(value))
+    match key {
+        Key::Keychain(_) => is_encrypted(value),
+        Key::LocalState(_) if is_dpapi_blob(value) => true,
+        _ => tags(key).iter().any(|tag| value.starts_with(tag)),
+    }
 }
 
 fn cbc_open(body: &[u8], key: &[u8; 16]) -> Option<Zeroizing<Vec<u8>>> {
@@ -142,34 +155,36 @@ fn dpapi_open(_value: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     None
 }
 
-fn opened_by_each_key(value: &[u8], key: &Key) -> Vec<Zeroizing<Vec<u8>>> {
-    if !sealed_for(value, key) {
-        return Vec::new();
+fn opened_by_each_key<'a>(
+    value: &'a [u8],
+    key: &'a Key,
+) -> Box<dyn Iterator<Item = Zeroizing<Vec<u8>>> + 'a> {
+    if !sealed_for(value, key) || value.len() > MAX_SECRET_FIELD_BYTES {
+        return Box::new(std::iter::empty());
     }
     if matches!(key, Key::LocalState(_)) && is_dpapi_blob(value) {
-        return dpapi_open(value).into_iter().collect();
+        return Box::new(dpapi_open(value).into_iter());
     }
-    let (prefix, body) = value.split_at(PREFIX.len());
-    let candidates: Vec<&[u8; 16]> = match key {
+    let (prefix, body) = value.split_at(PREFIX.len().min(value.len()));
+    let candidates: Vec<&'a [u8; 16]> = match key {
         Key::Keychain(key) if prefix == PREFIX => vec![key],
-        Key::Keyring(keyring) if prefix == PREFIX => [&LINUX_BASIC_KEY, &LINUX_EMPTY_KEY]
-            .into_iter()
-            .chain(keyring.as_deref())
-            .collect(),
-        Key::Keyring(Some(keyring)) if prefix == KEYRING_PREFIX => vec![keyring],
-        Key::LocalState(key) if prefix == PREFIX => {
-            return gcm_open(body, key).into_iter().collect();
+        Key::Keyring(_) if prefix == PREFIX => vec![&LINUX_BASIC_KEY, &LINUX_EMPTY_KEY],
+        Key::Keyring(Some(keyring)) if prefix == KEYRING_PREFIX => vec![keyring, &LINUX_EMPTY_KEY],
+        Key::Keyring(None) if prefix == KEYRING_PREFIX => vec![&LINUX_EMPTY_KEY],
+        Key::LocalState(Some(key)) if prefix == PREFIX => {
+            return Box::new(gcm_open(body, key).into_iter());
         }
         _ => Vec::new(),
     };
-    candidates
-        .into_iter()
-        .filter_map(|candidate| cbc_open(body, candidate))
-        .collect()
+    Box::new(
+        candidates
+            .into_iter()
+            .filter_map(move |candidate| cbc_open(body, candidate)),
+    )
 }
 
 pub fn decrypt_bytes(value: &[u8], key: &Key) -> Option<Zeroizing<Vec<u8>>> {
-    opened_by_each_key(value, key).into_iter().next()
+    opened_by_each_key(value, key).next()
 }
 
 pub fn decrypt(value: &[u8], key: &Key) -> Option<Zeroizing<String>> {
@@ -200,9 +215,7 @@ pub fn decrypt_secret(
     key: &Key,
     host_key: Option<&str>,
 ) -> Option<Zeroizing<String>> {
-    opened_by_each_key(value, key)
-        .iter()
-        .find_map(|plain| checked_text(plain, host_key))
+    opened_by_each_key(value, key).find_map(|plain| checked_text(&plain, host_key))
 }
 
 #[cfg(target_os = "macos")]
@@ -260,7 +273,7 @@ pub fn encrypted_key_in(local_state: &[u8]) -> Result<Zeroizing<Vec<u8>>, String
 }
 
 #[cfg(windows)]
-pub fn unlock(_browser: &str, user_data: Option<&Path>) -> Result<Key, String> {
+fn local_state_aes_key(user_data: Option<&Path>) -> Result<Key, String> {
     let file = user_data
         .and_then(local_state_file)
         .ok_or("The browser's Local State isn't there")?;
@@ -271,6 +284,14 @@ pub fn unlock(_browser: &str, user_data: Option<&Path>) -> Result<Key, String> {
         .ok_or("Windows didn't open the browser's encryption key for this user")?;
     local_state_key(&raw)
         .ok_or_else(|| "The browser's encryption key has the wrong size".to_owned())
+}
+
+#[cfg(windows)]
+pub fn unlock(_browser: &str, user_data: Option<&Path>) -> Result<Key, String> {
+    Ok(local_state_aes_key(user_data).unwrap_or_else(|problem| {
+        log::warn!("[import] {problem}; only values sealed by DPAPI alone can be read");
+        Key::LocalState(None)
+    }))
 }
 
 #[cfg(target_os = "linux")]
@@ -331,6 +352,13 @@ fn logins_in(
             return false;
         }
         if row.int("blacklisted_by_user").unwrap_or(0) != 0 {
+            return true;
+        }
+        if row
+            .byte_len("password_value")
+            .is_some_and(|length| length > MAX_SECRET_FIELD_BYTES)
+        {
+            out.undecryptable += 1;
             return true;
         }
         let Some(blob) = row.blob("password_value").filter(|b| !b.is_empty()) else {
@@ -522,6 +550,14 @@ pub fn cookies(
         if expires.is_some_and(|at| at < now_ms) {
             return true;
         }
+        let oversized = ["value", "encrypted_value"].iter().any(|field| {
+            row.byte_len(field)
+                .is_some_and(|n| n > MAX_SECRET_FIELD_BYTES)
+        });
+        if oversized {
+            out.undecryptable += 1;
+            return true;
+        }
         let plain = row.blob("value").unwrap_or_default();
         let encrypted = row.blob("encrypted_value").unwrap_or_default();
         let value = match (plain.is_empty(), encrypted.is_empty()) {
@@ -704,12 +740,7 @@ mod tests {
                 "INSERT INTO cookies VALUES ('{host}', '{name}', '', X'{hex}', '/', 0);"
             ));
         }
-        let made = std::process::Command::new("/usr/bin/sqlite3")
-            .arg(dir.path().join("Cookies"))
-            .arg(&sql)
-            .status()
-            .unwrap();
-        assert!(made.success());
+        super::super::sqlite::write_database(&dir.path().join("Cookies"), &sql);
         dir
     }
 
@@ -803,31 +834,48 @@ mod tests {
         assert!(decrypt(&v11, &without).is_none());
         assert!(decrypt(&v11, &fixture_key()).is_none());
         assert!(decrypt(b"v12portal-data!!", &keyring).is_none());
-        assert!(decrypt(b"v12portal-data!!", &fixture_key()).is_none());
+        assert!(decrypt(b"v10", &keyring).is_none());
+        let empty_v11 = cbc_sealed(KEYRING_PREFIX, &LINUX_EMPTY_KEY, b"old empty key");
+        assert_eq!(
+            decrypt(&empty_v11, &without).unwrap().as_str(),
+            "old empty key"
+        );
+        let keyring_v10 = cbc_sealed(PREFIX, keyring_bytes, b"not chromium's");
+        assert_ne!(
+            decrypt(&keyring_v10, &keyring)
+                .as_deref()
+                .map(String::as_str),
+            Some("not chromium's")
+        );
     }
 
     #[test]
     fn a_wrong_key_that_pads_cleanly_falls_through_to_the_key_that_checks_out() {
-        let keyring_bytes = *pbkdf2_key(b"keyring-password", 1);
-        let keyring = keyring_key(Some(b"keyring-password"));
+        let keyring = keyring_key(None);
         let host = Sha256::digest(b".example.com");
         let plain = [&host[..], b"cookie-value"].concat();
         let (sealed, real) = (0u32..)
             .map(|n| {
                 let real = [plain.as_slice(), n.to_string().as_bytes()].concat();
-                let sealed = cbc_sealed(PREFIX, &keyring_bytes, &real);
+                let sealed = cbc_sealed(PREFIX, &LINUX_EMPTY_KEY, &real);
                 (sealed, real)
             })
-            .find(|(sealed, _)| {
-                cbc_open(&sealed[3..], &LINUX_BASIC_KEY)
-                    .or_else(|| cbc_open(&sealed[3..], &LINUX_EMPTY_KEY))
-                    .is_some()
-            })
+            .find(|(sealed, _)| cbc_open(&sealed[3..], &LINUX_BASIC_KEY).is_some())
             .unwrap();
         assert!(decrypt_bytes(&sealed, &keyring).is_some_and(|first| first.as_slice() != real));
         let opened = decrypt_secret(&sealed, &keyring, Some(".example.com"))
-            .expect("the keyring key opens it once the built-in keys fail the host check");
+            .expect("the empty key opens it once the built-in key fails the host check");
         assert!(opened.starts_with("cookie-value"));
+    }
+
+    #[test]
+    fn mac_keeps_reading_plaintext_that_only_looks_like_another_platforms_tag() {
+        for plain in ["v11password", "v12password", "v20password", "v10"] {
+            assert_eq!(
+                decrypt(plain.as_bytes(), &fixture_key()).unwrap().as_str(),
+                plain
+            );
+        }
     }
 
     #[test]
@@ -939,7 +987,10 @@ mod tests {
         assert_eq!(decrypt(&password, &key).unwrap().as_str(), "from windows");
         let legacy = crate::os_secrets::dpapi::protect(b"legacy", None, "Chromium test").unwrap();
         assert_eq!(decrypt(&legacy, &key).unwrap().as_str(), "legacy");
-        assert!(unlock("chrome", Some(&dir.path().join("Missing").join("Default"))).is_err());
+        let keyless = unlock("chrome", Some(&dir.path().join("Missing").join("Default"))).unwrap();
+        assert!(matches!(keyless, Key::LocalState(None)));
+        assert_eq!(decrypt(&legacy, &keyless).unwrap().as_str(), "legacy");
+        assert!(decrypt(&password, &keyless).is_none());
     }
 
     #[test]

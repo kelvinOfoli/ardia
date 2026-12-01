@@ -365,10 +365,7 @@ pub fn windows_data_path(id: &str) -> Option<&'static str> {
 }
 
 fn local_app_data(home: &Path) -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("AppData/Local"))
+    home.join("AppData").join("Local")
 }
 
 pub fn user_home() -> Option<PathBuf> {

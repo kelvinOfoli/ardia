@@ -121,21 +121,26 @@ impl SealedFolder {
     pub fn save(&self, account: &str, secret: &[u8]) -> Result<(), String> {
         let target = self.path(account)?;
         let sealed = self.sealer.seal(secret, &self.entropy(account))?;
+        if sealed.len() as u64 > MAX_SEALED_BYTES {
+            return Err("The secret is too large to keep.".into());
+        }
         std::fs::create_dir_all(&self.dir)
             .map_err(|error| format!("Ardia's secrets folder can't be made: {error}"))?;
         let staging = self
             .dir
             .join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
-        let written = (|| -> std::io::Result<()> {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staging)?;
-            file.write_all(&sealed)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&staging, &target)
-        })();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)
+            .map_err(|error| format!("The secret couldn't be saved: {error}"))?;
+        let written = file
+            .write_all(&sealed)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| {
+                drop(file);
+                std::fs::rename(&staging, &target)
+            });
         if let Err(error) = written {
             let _ = std::fs::remove_file(&staging);
             return Err(format!("The secret couldn't be saved: {error}"));
@@ -255,5 +260,8 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(folder(dir.path(), false).load("b").is_err());
+        let huge = vec![b'x'; MAX_SEALED_BYTES as usize];
+        assert!(folder(dir.path(), false).save("c", &huge).is_err());
+        assert!(folder(dir.path(), false).load("c").unwrap().is_none());
     }
 }

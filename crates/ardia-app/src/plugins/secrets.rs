@@ -250,8 +250,20 @@ mod keychain {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
+fn text_of(found: Option<&[u8]>) -> Result<Option<String>, String> {
+    found
+        .map(|bytes| {
+            std::str::from_utf8(bytes)
+                .map(str::to_owned)
+                .map_err(|_| "The saved secret isn't text, so Ardia leaves it alone.".to_owned())
+        })
+        .transpose()
+}
+
 #[cfg(target_os = "linux")]
 mod keychain {
+    use super::text_of;
     use crate::os_secrets::secret_service::{self, CONNECTED_ACCOUNTS};
 
     pub const INDEX_UNREADABLE: &str =
@@ -273,8 +285,8 @@ mod keychain {
 
     pub fn get(account: &str) -> Result<Option<String>, String> {
         secret_service::lookup(&CONNECTED_ACCOUNTS, account)
-            .map(|found| found.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
             .map_err(|failure| failure.message())
+            .and_then(|found| text_of(found.as_deref().map(Vec::as_slice)))
     }
 
     pub fn set(account: &str, value: &str) -> Result<(), String> {
@@ -289,6 +301,7 @@ mod keychain {
 
 #[cfg(windows)]
 mod keychain {
+    use super::text_of;
     use crate::os_secrets::sealed_folder::{CONNECTED_ACCOUNTS, SealedFolder};
 
     pub const INDEX_UNREADABLE: &str =
@@ -312,7 +325,7 @@ mod keychain {
     pub fn get(account: &str) -> Result<Option<String>, String> {
         folder()
             .load(account)
-            .map(|found| found.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+            .and_then(|found| text_of(found.as_deref().map(Vec::as_slice)))
     }
 
     pub fn set(account: &str, value: &str) -> Result<(), String> {

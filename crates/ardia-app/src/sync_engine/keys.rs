@@ -257,6 +257,53 @@ impl KeyStore for SealedKeyStore {
     }
 }
 
+pub struct AdoptingKeyStore {
+    secure: Box<dyn KeyStore>,
+    legacy: FileKeyStore,
+}
+
+impl AdoptingKeyStore {
+    pub fn new(secure: Box<dyn KeyStore>, legacy_directory: &Path) -> Self {
+        AdoptingKeyStore {
+            secure,
+            legacy: FileKeyStore::new(legacy_directory),
+        }
+    }
+}
+
+impl KeyStore for AdoptingKeyStore {
+    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
+        if let Some(found) = self.secure.load(account) {
+            return Some(found);
+        }
+        let legacy = self.legacy.load(account)?;
+        let adopted = self.secure.save(&legacy, account)
+            && self
+                .secure
+                .load(account)
+                .is_some_and(|stored| stored.as_slice() == legacy.as_slice());
+        if adopted {
+            self.legacy.delete(account);
+        } else {
+            log::warn!("[sync] the sync key couldn't move into the system's secret store yet");
+        }
+        Some(legacy)
+    }
+
+    fn save(&self, secret: &[u8], account: &str) -> bool {
+        let saved = self.secure.save(secret, account);
+        if saved {
+            self.legacy.delete(account);
+        }
+        saved
+    }
+
+    fn delete(&self, account: &str) {
+        self.secure.delete(account);
+        self.legacy.delete(account);
+    }
+}
+
 pub fn uses_keychain(data_dir: &Path, scratch: bool) -> bool {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -273,13 +320,19 @@ pub fn store_for(data_dir: &Path, scratch: bool) -> Box<dyn KeyStore> {
     }
     #[cfg(target_os = "linux")]
     if uses_keychain(data_dir, scratch) {
-        return Box::new(SecretServiceKeyStore);
+        return Box::new(AdoptingKeyStore::new(
+            Box::new(SecretServiceKeyStore),
+            data_dir,
+        ));
     }
     #[cfg(windows)]
-    return Box::new(SealedKeyStore::new(
+    return Box::new(AdoptingKeyStore::new(
+        Box::new(SealedKeyStore::new(
+            data_dir,
+            !uses_keychain(data_dir, scratch),
+            Box::new(crate::os_secrets::dpapi::Dpapi),
+        )),
         data_dir,
-        !uses_keychain(data_dir, scratch),
-        Box::new(crate::os_secrets::dpapi::Dpapi),
     ));
     #[cfg(not(windows))]
     Box::new(FileKeyStore::new(data_dir))
@@ -416,6 +469,49 @@ mod tests {
         assert!(!store.save(&[1], "../escape"));
         store.delete("DEVICE1");
         assert!(store.load("DEVICE1").is_none());
+    }
+
+    struct Refusing;
+
+    impl KeyStore for Refusing {
+        fn load(&self, _account: &str) -> Option<Zeroizing<Vec<u8>>> {
+            None
+        }
+
+        fn save(&self, _secret: &[u8], _account: &str) -> bool {
+            false
+        }
+
+        fn delete(&self, _account: &str) {}
+    }
+
+    #[test]
+    fn an_earlier_plaintext_key_moves_into_the_secure_store_only_once_it_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = FileKeyStore::new(dir.path());
+        assert!(legacy.save(&[4u8; 32], "DEVICE3"));
+        let sealed = || {
+            Box::new(SealedKeyStore::new(
+                dir.path(),
+                false,
+                Box::new(crate::os_secrets::sealed_folder::MixingSealer),
+            ))
+        };
+        let refusing = AdoptingKeyStore::new(Box::new(Refusing), dir.path());
+        assert_eq!(refusing.load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(dir.path().join("sync-key-DEVICE3").is_file());
+        let adopting = AdoptingKeyStore::new(sealed(), dir.path());
+        assert_eq!(adopting.load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(!dir.path().join("sync-key-DEVICE3").exists());
+        assert_eq!(sealed().load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(legacy.save(&[5u8; 32], "DEVICE3"));
+        assert!(adopting.save(&[6u8; 32], "DEVICE3"));
+        assert!(!dir.path().join("sync-key-DEVICE3").exists());
+        assert_eq!(adopting.load("DEVICE3").unwrap().as_slice(), &[6u8; 32]);
+        assert!(legacy.save(&[7u8; 32], "DEVICE3"));
+        adopting.delete("DEVICE3");
+        assert!(adopting.load("DEVICE3").is_none());
+        assert!(!dir.path().join("sync-key-DEVICE3").exists());
     }
 
     #[cfg(windows)]

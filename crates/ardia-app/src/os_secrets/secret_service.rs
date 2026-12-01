@@ -53,8 +53,32 @@ impl std::fmt::Display for Failure {
     }
 }
 
+fn absent(error: &oo7::zbus::Error) -> bool {
+    match error {
+        oo7::zbus::Error::Address(_) => true,
+        oo7::zbus::Error::InputOutput(io) => matches!(
+            io.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+        ),
+        oo7::zbus::Error::MethodError(name, _, _) => {
+            name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+                || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner"
+        }
+        _ => false,
+    }
+}
+
 pub fn connect_failure(error: oo7::dbus::Error) -> Failure {
-    Failure::NoService(error.to_string())
+    let missing = match &error {
+        oo7::dbus::Error::ZBus(inner) => absent(inner),
+        oo7::dbus::Error::Service(ServiceError::ZBus(inner)) => absent(inner),
+        _ => false,
+    };
+    if missing {
+        Failure::NoService(error.to_string())
+    } else {
+        Failure::Failed(error.to_string())
+    }
 }
 
 pub fn failure_of(error: oo7::dbus::Error) -> Failure {
@@ -122,7 +146,14 @@ async fn secret_of(item: &Item) -> Result<Zeroizing<Vec<u8>>, Failure> {
     if item.is_locked().await.map_err(failure_of)? {
         item.unlock(None).await.map_err(failure_of)?;
     }
-    let secret = item.secret().await.map_err(failure_of)?;
+    let secret = {
+        use futures::FutureExt;
+        std::panic::AssertUnwindSafe(item.secret())
+            .catch_unwind()
+            .await
+            .map_err(|_| Failure::Failed("the keyring sent a malformed secret".into()))?
+            .map_err(failure_of)?
+    };
     if secret.as_bytes().len() > MAX_SECRET_BYTES {
         return Err(Failure::TooLarge);
     }
@@ -162,10 +193,15 @@ pub fn store(schema: &Schema, account: &str, secret: &[u8]) -> Result<(), Failur
             .create_item(schema.label, &attributes, value, true, None)
             .await
             .map_err(failure_of)?;
-        for stale in matching(&service, &attributes).await? {
-            if stale.path() != kept.path() {
-                stale.delete(None).await.map_err(failure_of)?;
+        match matching(&service, &attributes).await {
+            Ok(found) => {
+                for stale in found.iter().filter(|stale| stale.path() != kept.path()) {
+                    if let Err(problem) = stale.delete(None).await {
+                        log::warn!("[secrets] an older copy stayed in the keyring: {problem}");
+                    }
+                }
             }
+            Err(problem) => log::warn!("[secrets] older copies weren't looked for: {problem}"),
         }
         Ok(())
     })
@@ -218,6 +254,24 @@ pub mod chromium {
             })
     }
 
+    pub fn with_kwallet_fallback(
+        secret_service: Result<Option<Zeroizing<Vec<u8>>>, Failure>,
+        kwallet: impl FnOnce() -> Result<Option<Zeroizing<Vec<u8>>>, Failure>,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, Failure> {
+        match secret_service {
+            Ok(Some(secret)) => Ok(Some(secret)),
+            Ok(None) => match kwallet() {
+                Err(Failure::NoService(_)) => Ok(None),
+                other => other,
+            },
+            Err(Failure::NoService(detail)) => match kwallet() {
+                Err(Failure::NoService(_)) => Err(Failure::NoService(detail)),
+                other => other,
+            },
+            Err(other) => Err(other),
+        }
+    }
+
     pub fn keyring_secret(storage: SafeStorage) -> Result<Option<Zeroizing<Vec<u8>>>, Failure> {
         let secret_service = run(async {
             for schema in [Some(SCHEMA_V2), Some(SCHEMA_V1), None] {
@@ -231,19 +285,7 @@ pub mod chromium {
             }
             Ok(None)
         });
-        match secret_service {
-            Ok(Some(secret)) => Ok(Some(secret)),
-            Ok(None) => match super::kwallet::read(storage) {
-                Ok(found) => Ok(found),
-                Err(_) => Ok(None),
-            },
-            Err(Failure::NoService(detail)) => match super::kwallet::read(storage) {
-                Ok(found) => Ok(found),
-                Err(Failure::NoService(_)) => Err(Failure::NoService(detail)),
-                Err(other) => Err(other),
-            },
-            Err(other) => Err(other),
-        }
+        with_kwallet_fallback(secret_service, || super::kwallet::read(storage))
     }
 }
 
@@ -278,17 +320,16 @@ mod kwallet {
             let connection = zbus::Connection::session()
                 .await
                 .map_err(|error| Failure::NoService(error.to_string()))?;
-            let mut last = Failure::NoService("no KWallet daemon".into());
             for (name, path) in DAEMONS {
                 let proxy = zbus::Proxy::new(&connection, name, path, INTERFACE)
                     .await
                     .map_err(failed)?;
                 let wallet: String = match proxy.call("networkWallet", &()).await {
                     Ok(wallet) => wallet,
-                    Err(error) => {
-                        last = failed(error);
-                        continue;
-                    }
+                    Err(error) => match failed(error) {
+                        Failure::NoService(_) => continue,
+                        other => return Err(other),
+                    },
                 };
                 let handle: i32 = proxy
                     .call("open", &(wallet.as_str(), 0i64, APP_ID))
@@ -297,31 +338,42 @@ mod kwallet {
                 if handle < 0 {
                     return Err(Failure::Locked);
                 }
-                let folder = format!("{} Keys", storage.product);
-                let key = format!("{} Safe Storage", storage.product);
-                let present: bool = proxy
-                    .call("hasEntry", &(handle, folder.as_str(), key.as_str(), APP_ID))
-                    .await
-                    .map_err(failed)?;
-                let secret = if present {
-                    let password: String = proxy
-                        .call(
-                            "readPassword",
-                            &(handle, folder.as_str(), key.as_str(), APP_ID),
-                        )
-                        .await
-                        .map_err(failed)?;
-                    let password = Zeroizing::new(password);
-                    (!password.is_empty() && password.len() <= MAX_SECRET_BYTES)
-                        .then(|| Zeroizing::new(password.as_bytes().to_vec()))
-                } else {
-                    None
-                };
+                let read = entry(&proxy, handle, storage).await;
                 let _: Result<i32, _> = proxy.call("close", &(handle, false, APP_ID)).await;
-                return Ok(secret);
+                return read;
             }
-            Err(last)
+            Err(Failure::NoService("no KWallet daemon".into()))
         })
+    }
+
+    async fn entry(
+        proxy: &zbus::Proxy<'_>,
+        handle: i32,
+        storage: SafeStorage,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, Failure> {
+        let folder = format!("{} Keys", storage.product);
+        let key = format!("{} Safe Storage", storage.product);
+        let present: bool = proxy
+            .call("hasEntry", &(handle, folder.as_str(), key.as_str(), APP_ID))
+            .await
+            .map_err(failed)?;
+        if !present {
+            return Ok(None);
+        }
+        let password: String = proxy
+            .call(
+                "readPassword",
+                &(handle, folder.as_str(), key.as_str(), APP_ID),
+            )
+            .await
+            .map_err(failed)?;
+        let password = Zeroizing::new(password);
+        if password.is_empty() || password.len() > MAX_SECRET_BYTES {
+            return Err(Failure::Failed(
+                "KWallet holds an empty or oversized Safe Storage key".into(),
+            ));
+        }
+        Ok(Some(Zeroizing::new(password.as_bytes().to_vec())))
     }
 }
 
@@ -423,11 +475,54 @@ mod tests {
     }
 
     #[test]
+    fn kwallet_is_asked_only_when_the_secret_service_has_nothing_and_its_refusals_count() {
+        use chromium::with_kwallet_fallback as fallback;
+        let key = || Ok(Some(Zeroizing::new(b"k".to_vec())));
+        let none = || Ok(None);
+        let absent = || Err(Failure::NoService("kwalletd".into()));
+        let locked = || Err(Failure::Locked);
+        let unasked = || -> Result<Option<Zeroizing<Vec<u8>>>, Failure> {
+            panic!("KWallet isn't asked once the Secret Service answered")
+        };
+        assert!(fallback(key(), unasked).unwrap().is_some());
+        assert_eq!(
+            fallback(Err(Failure::Locked), unasked),
+            Err(Failure::Locked)
+        );
+        assert!(fallback(none(), key).unwrap().is_some());
+        assert_eq!(fallback(none(), none), Ok(None));
+        assert_eq!(fallback(none(), absent), Ok(None));
+        assert_eq!(fallback(none(), locked), Err(Failure::Locked));
+        assert!(fallback(absent(), key).unwrap().is_some());
+        assert_eq!(fallback(absent(), locked), Err(Failure::Locked));
+        assert!(matches!(
+            fallback(absent(), absent),
+            Err(Failure::NoService(_))
+        ));
+    }
+
+    #[test]
     fn a_missing_service_is_an_explicit_error_not_an_empty_store() {
         let failure = connect_failure(oo7::dbus::Error::ZBus(oo7::zbus::Error::Address(
             "no session bus".into(),
         )));
         assert!(matches!(failure, Failure::NoService(_)));
+        assert!(matches!(
+            connect_failure(oo7::dbus::Error::ZBus(oo7::zbus::Error::InputOutput(
+                std::sync::Arc::new(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+            ))),
+            Failure::NoService(_)
+        ));
+        assert!(matches!(
+            connect_failure(oo7::dbus::Error::ZBus(oo7::zbus::Error::InputOutput(
+                std::sync::Arc::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            ))),
+            Failure::Failed(_)
+        ));
+        assert!(matches!(
+            connect_failure(oo7::dbus::Error::Deleted),
+            Failure::Failed(_)
+        ));
         assert!(failure.message().contains("No Secret Service is running"));
         assert_eq!(failure_of(oo7::dbus::Error::Dismissed), Failure::Locked);
         assert!(chromium::safe_storage("braveBeta").is_some());
