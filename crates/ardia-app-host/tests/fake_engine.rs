@@ -240,19 +240,35 @@ mod fake {
     }
 
     fn library_path() -> PathBuf {
-        let name = if cfg!(windows) {
-            "ardia_app_host.dll"
+        let (prefix, suffix) = if cfg!(windows) {
+            ("ardia_app_host", ".dll")
         } else {
-            "libardia_app_host.so"
+            ("libardia_app_host", ".so")
         };
         let exe = std::env::current_exe().expect("the harness knows where it is");
-        exe.ancestors()
-            .skip(1)
-            .flat_map(|dir| [dir.join(name), dir.join("deps").join(name)])
-            .find(|path| path.is_file())
+        let mut folders = Vec::new();
+        for dir in exe.ancestors().skip(1) {
+            folders.push(dir.to_path_buf());
+            folders.push(dir.join("deps"));
+            if let Ok(builds) = std::fs::read_dir(dir.join("build").join("ardia-app-host")) {
+                folders.extend(builds.flatten().map(|build| build.path().join("out")));
+            }
+        }
+        folders
+            .iter()
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .flat_map(|entries| entries.flatten())
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(prefix) && name.ends_with(suffix)
+            })
+            .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+            .max_by_key(|(modified, _)| *modified)
+            .map(|(_, path)| path)
             .unwrap_or_else(|| {
                 panic!(
-                    "the app library {name} wasn't built in any folder above {}",
+                    "the app library {prefix}*{suffix} wasn't built near {}",
                     exe.display()
                 )
             })
