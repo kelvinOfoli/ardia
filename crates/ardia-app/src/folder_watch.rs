@@ -388,10 +388,14 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
+    use std::sync::mpsc;
+
     use super::*;
     use notify::event::{AccessKind, AccessMode};
     use notify::{EventKind, RecursiveMode, Watcher};
     use parking_lot::Mutex;
+
+    const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
     struct State {
         watcher: Option<notify::RecommendedWatcher>,
@@ -399,10 +403,16 @@ mod platform {
         roots: Vec<Root>,
     }
 
+    enum Delivery {
+        Hits(Vec<String>),
+        Flush(mpsc::SyncSender<()>),
+    }
+
+    type Deliveries = mpsc::Sender<crate::counted::Counted<Delivery>>;
+
     struct Shared {
         roots: Mutex<Vec<Root>>,
-        delivering: Mutex<()>,
-        on_change: OnChange,
+        deliveries: Mutex<Option<Deliveries>>,
     }
 
     pub struct FolderWatcher {
@@ -422,7 +432,7 @@ mod platform {
         }
     }
 
-    fn deliver(shared: &Shared, event: notify::Result<notify::Event>) {
+    fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
         let event = match event {
             Ok(event) => event,
             Err(problem) => {
@@ -438,22 +448,48 @@ mod platform {
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        let _delivering = shared.delivering.lock();
         let hit = hits(&shared.roots.lock(), &changed);
-        if !hit.is_empty() {
-            let was = DELIVERING.with(|d| d.replace(true));
-            (shared.on_change)(hit);
-            DELIVERING.with(|d| d.set(was));
+        if hit.is_empty() {
+            return;
+        }
+        if let Some(deliveries) = shared.deliveries.lock().as_ref() {
+            let _ = deliveries.send(crate::counted::Counted::new(Delivery::Hits(hit)));
+        }
+    }
+
+    fn deliver_each(
+        on_change: OnChange,
+        deliveries: mpsc::Receiver<crate::counted::Counted<Delivery>>,
+    ) {
+        for delivery in deliveries {
+            delivery.run(|delivery| match delivery {
+                Delivery::Hits(hit) => {
+                    DELIVERING.with(|d| d.set(true));
+                    on_change(hit);
+                    DELIVERING.with(|d| d.set(false));
+                }
+                Delivery::Flush(done) => {
+                    let _ = done.send(());
+                }
+            });
         }
     }
 
     impl FolderWatcher {
         pub fn new(on_change: OnChange) -> FolderWatcher {
+            let (sender, receiver) = mpsc::channel();
+            let started = crate::counted::thread_under(
+                "ardia-folder-watch",
+                crate::counted::token(),
+                move || deliver_each(on_change, receiver),
+            );
+            if let Err(problem) = &started {
+                log::warn!("[watch] folder changes can't be delivered: {problem}");
+            }
             FolderWatcher {
                 shared: Arc::new(Shared {
                     roots: Mutex::new(Vec::new()),
-                    delivering: Mutex::new(()),
-                    on_change,
+                    deliveries: Mutex::new(started.ok().map(|()| sender)),
                 }),
                 state: Mutex::new(State {
                     watcher: None,
@@ -481,7 +517,7 @@ mod platform {
             let shared = Arc::downgrade(&self.shared);
             let made = notify::recommended_watcher(move |event| {
                 if let Some(shared) = shared.upgrade() {
-                    deliver(&shared, event);
+                    noticed(&shared, event);
                 }
             });
             let mut watcher = match made {
@@ -527,8 +563,22 @@ mod platform {
         }
 
         pub fn flush(&self) {
-            if !DELIVERING.with(|d| d.get()) {
-                drop(self.shared.delivering.lock());
+            if DELIVERING.with(|d| d.get()) {
+                return;
+            }
+            let (done, flushed) = mpsc::sync_channel(1);
+            let sent = self
+                .shared
+                .deliveries
+                .lock()
+                .as_ref()
+                .is_some_and(|deliveries| {
+                    deliveries
+                        .send(crate::counted::Counted::new(Delivery::Flush(done)))
+                        .is_ok()
+                });
+            if sent {
+                let _ = flushed.recv_timeout(FLUSH_WAIT);
             }
         }
 
@@ -543,6 +593,7 @@ mod platform {
             state.roots.clear();
             self.shared.roots.lock().clear();
             Self::stop_streams(&mut state);
+            self.shared.deliveries.lock().take();
         }
     }
 }
@@ -630,6 +681,51 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(800)).is_err());
         drop(watcher);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_change_handler_can_rewatch_and_flush_without_waiting_on_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("plugins");
+        std::fs::create_dir_all(&folder).unwrap();
+        let other = dir.path().join("themes");
+        std::fs::create_dir_all(&other).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let tx = parking_lot::Mutex::new(tx);
+        let slot: Arc<parking_lot::Mutex<Option<Arc<FolderWatcher>>>> = Arc::default();
+        let inner = slot.clone();
+        let other_path = other.to_str().unwrap().to_owned();
+        let watcher = Arc::new(FolderWatcher::new(Box::new(move |paths| {
+            if let Some(watcher) = inner.lock().clone() {
+                watcher.watch(vec![other_path.clone()]);
+                watcher.flush();
+            }
+            let _ = tx.lock().send(paths);
+        })));
+        *slot.lock() = Some(watcher.clone());
+        watcher.watch(vec![folder.to_str().unwrap().to_owned()]);
+        let mut got = None;
+        write_until_seen(
+            |touch| std::fs::write(folder.join("p.json"), touch.to_string()).unwrap(),
+            || {
+                got = rx.try_recv().ok();
+                got.is_some()
+            },
+            "a change while the handler rewatches",
+        );
+        assert!(watcher.watching());
+        let mut again = None;
+        write_until_seen(
+            |touch| std::fs::write(other.join("t.json"), touch.to_string()).unwrap(),
+            || {
+                again = rx.try_recv().ok();
+                again.is_some()
+            },
+            "a change in the folder the handler switched to",
+        );
+        slot.lock().take();
+        watcher.stop();
     }
 
     #[test]
