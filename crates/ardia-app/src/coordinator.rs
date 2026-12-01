@@ -288,6 +288,15 @@ pub(crate) struct EngineSide {
     parked: Vec<LocalTask>,
 }
 
+#[cfg(target_os = "macos")]
+impl Drop for EngineSide {
+    fn drop(&mut self) {
+        for (_, view) in self.hosted.values() {
+            crate::hidden_pages::mac::forget_host(view.handle().as_ptr());
+        }
+    }
+}
+
 pub const PLUGIN_START_MS: &str = "plugin_start_ms";
 
 pub struct AppCoordinator {

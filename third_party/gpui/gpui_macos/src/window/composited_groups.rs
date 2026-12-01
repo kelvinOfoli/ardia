@@ -211,12 +211,14 @@ impl CompositedLayer {
             return;
         }
         let [x, y, width, height] = placement.frame;
-        self.container
-            .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
-        self.content.setFrame(NSRect::new(
-            NSPoint::new(0., 0.),
-            NSSize::new(width, height),
-        ));
+        let container_frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+        if self.container.frame() != container_frame {
+            self.container.setFrame(container_frame);
+        }
+        let content_frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height));
+        if self.content.frame() != content_frame {
+            self.content.setFrame(content_frame);
+        }
         if self.container.alphaValue() != placement.alpha {
             self.container.setAlphaValue(placement.alpha);
         }

@@ -48,8 +48,11 @@ pub mod mac {
         if page.is_null() {
             return;
         }
+        let Some(kept) = (unsafe { Retained::retain(page) }) else {
+            return;
+        };
         let homeless = unsafe {
-            let superview: *mut AnyObject = msg_send![page, superview];
+            let superview: *mut AnyObject = msg_send![&*kept, superview];
             superview.is_null()
         };
         if !homeless {
@@ -60,17 +63,26 @@ pub mod mac {
         };
         unsafe {
             let bounds: NSRect = msg_send![&*shelf, bounds];
-            let _: () = msg_send![page, setFrame: bounds];
-            let _: () = msg_send![page, setAutoresizingMask: FILLS_SUPERVIEW];
+            let _: () = msg_send![&*kept, setFrame: bounds];
+            let _: () = msg_send![&*kept, setAutoresizingMask: FILLS_SUPERVIEW];
             if shown_first {
-                let _: () = msg_send![host.cast::<AnyObject>(), addSubview: page];
+                let _: () = msg_send![host.cast::<AnyObject>(), addSubview: &*kept];
             }
-            let _: () = msg_send![&*shelf, addSubview: page];
+            let _: () = msg_send![&*shelf, addSubview: &*kept];
         }
-        let Some(kept) = (unsafe { Retained::retain(page) }) else {
-            return;
-        };
-        PARKED.with(|parked| parked.borrow_mut().insert(tab, (host as usize, kept)));
+        let previous = PARKED.with(|parked| parked.borrow_mut().insert(tab, (host as usize, kept)));
+        if let Some((old_host, old_page)) = previous
+            && !std::ptr::eq(Retained::as_ptr(&old_page), page)
+            && let Some(old_shelf) =
+                SHELVES.with(|shelves| shelves.borrow().get(&old_host).cloned())
+        {
+            unsafe {
+                let superview: *mut AnyObject = msg_send![&*old_page, superview];
+                if std::ptr::eq(superview, &*old_shelf) {
+                    let _: () = msg_send![&*old_page, removeFromSuperview];
+                }
+            }
+        }
     }
 
     pub fn release_closed(still_bound: impl Fn(EngineTabId) -> bool) {

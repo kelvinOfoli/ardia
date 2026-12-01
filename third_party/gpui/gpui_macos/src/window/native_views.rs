@@ -806,10 +806,12 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                     .iter()
                     .map(|subview| Retained::as_ptr(&subview))
                     .collect();
-                content_view.sortSubviewsUsingFunction_context(
-                    compare_stacking,
-                    (&raw mut stacking).cast(),
-                );
+                if subviews_need_sort(&stacking) {
+                    content_view.sortSubviewsUsingFunction_context(
+                        compare_stacking,
+                        (&raw mut stacking).cast(),
+                    );
+                }
             }
         }
     }
@@ -833,11 +835,16 @@ fn place_view(view: &NSView, container: &NSView, placement: &Placement) -> bool 
     let to_rect = |[x, y, width, height]: [f64; 4]| {
         NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
     };
-    container.setFrame(to_rect(placement.container));
+    let container_frame = to_rect(placement.container);
+    if container.frame() != container_frame {
+        container.setFrame(container_frame);
+    }
     placement.transform_container(container);
     let frame = to_rect(placement.view);
     if is_in_container(view, container) {
-        view.setFrame(frame);
+        if view.frame() != frame {
+            view.setFrame(frame);
+        }
         return true;
     }
     for placeholder in container.subviews().iter() {
@@ -1244,6 +1251,13 @@ impl Stacking {
             (0, self.back_layers.len() + place(view).unwrap_or_default())
         }
     }
+}
+
+fn subviews_need_sort(stacking: &Stacking) -> bool {
+    stacking
+        .current
+        .windows(2)
+        .any(|pair| stacking.rank(pair[0]) > stacking.rank(pair[1]))
 }
 
 unsafe extern "C-unwind" fn compare_stacking(
@@ -2178,15 +2192,17 @@ pub(super) fn gpui_view_is_focused(state: &MacWindowState) -> bool {
 /// Tells the accessibility adapter whether the GPUI view is first responder,
 /// which the window does not report correctly while that is changing.
 fn update_accessibility_focus(window_state: &Rc<Mutex<MacWindowState>>, is_first_responder: bool) {
-    let events = {
-        let Some(mut lock) = window_state.try_lock() else {
+    let (a11y, is_focused) = {
+        let Some(lock) = window_state.try_lock() else {
             return;
         };
         let is_focused = is_first_responder && lock.native_window().isKeyWindow();
-        lock.accesskit_adapter
-            .as_mut()
-            .and_then(|adapter| adapter.update_view_focus_state(is_focused))
+        (lock.accesskit_adapter.clone(), is_focused)
     };
+    let events = a11y.and_then(|a11y| {
+        let mut state = a11y.try_borrow_mut().ok()?;
+        state.adapter.update_view_focus_state(is_focused)
+    });
     if let Some(events) = events {
         events.raise();
     }

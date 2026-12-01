@@ -258,15 +258,34 @@ impl<V: Clone, K: PoolKey, P: Clone + PartialEq> Pool<V, K, P> {
 
 fn is_finite(region: &LiquidGlassRegion) -> bool {
     let bounds = region.bounds;
-    [
+    let mask = region.content_mask;
+    let values_finite = [
         bounds.origin.x,
         bounds.origin.y,
         bounds.size.width,
         bounds.size.height,
+        mask.origin.x,
+        mask.origin.y,
+        mask.size.width,
+        mask.size.height,
         region.corner_radius,
     ]
     .iter()
-    .all(|value| value.0.is_finite())
+    .all(|value| value.0.is_finite());
+    if !values_finite
+        || bounds.size.width.0 <= 0.
+        || bounds.size.height.0 <= 0.
+        || region.corner_radius.0 < 0.
+    {
+        return false;
+    }
+    let visible = region.visible_bounds();
+    visible.origin.x.0.is_finite()
+        && visible.origin.y.0.is_finite()
+        && visible.size.width.0.is_finite()
+        && visible.size.height.0.is_finite()
+        && visible.size.width.0 > 0.
+        && visible.size.height.0 > 0.
 }
 
 fn native_alpha(region: &LiquidGlassRegion) -> f32 {
@@ -504,6 +523,12 @@ impl GlassLayout {
         groups_available: bool,
     ) -> Self {
         let mut layout = Self::default();
+        if !scale_factor.is_finite()
+            || scale_factor <= 0.
+            || !gpui_frame.iter().all(|value| value.is_finite())
+        {
+            return layout;
+        }
         let mut runs = GroupRuns::default();
         let mut occluders = occluders.into_iter().peekable();
         for region in regions.iter().filter(|region| is_finite(region)) {
@@ -854,7 +879,10 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
         }
         if previous.is_none_or(|previous| previous.frame != placement.frame) {
             note("frame");
-            view.setFrame(rect(placement.frame));
+            let target = rect(placement.frame);
+            if view.frame() != target {
+                view.setFrame(target);
+            }
         }
         if previous.is_none_or(|previous| previous.appearance != placement.appearance) {
             note("appearance");
@@ -945,10 +973,20 @@ impl PoolOps<Retained<NSView>, ([f64; 4], f64)> for GroupOps<'_> {
         }
         if previous.is_none_or(|(previous, _)| previous != frame) {
             note("group frame");
-            container.setFrame(rect(*frame));
+            let target = rect(*frame);
+            if container.frame() != target {
+                container.setFrame(target);
+            }
             let slot: Option<Retained<NSView>> = unsafe { msg_send![&**container, contentView] };
             if let Some(slot) = slot {
-                slot.setFrame(container.bounds());
+                let translates: Bool =
+                    unsafe { msg_send![&*slot, translatesAutoresizingMaskIntoConstraints] };
+                if translates.as_bool() {
+                    let bounds = container.bounds();
+                    if slot.frame() != bounds {
+                        slot.setFrame(bounds);
+                    }
+                }
             }
         }
         if previous.is_none_or(|(_, previous)| previous != alpha) {
@@ -1554,6 +1592,9 @@ mod tests {
         );
         let clips: Bool = unsafe { msg_send![&**container, clipsToBounds] };
         assert!(clips.as_bool());
+        unsafe {
+            let _: () = msg_send![&**container, layoutSubtreeIfNeeded];
+        }
         let slot: Retained<NSView> = unsafe { msg_send![&**container, contentView] };
         assert_eq!(slot.frame().size.width, 140.);
         let members = slot
@@ -1603,6 +1644,72 @@ mod tests {
             ungrouped.units(&views, &[]),
             [(1, "two"), (3, "one"), (4, "four"), (5, "three")]
         );
+    }
+
+    #[test]
+    fn glass_layout_rejects_non_finite_mask_and_non_positive_size() {
+        let mut nan_mask = masked(region(1, 1, 0., Some(9)), sidebar_mask());
+        nan_mask.content_mask.size.width = ScaledPixels(f32::NAN);
+
+        let mut zero_width = region(2, 2, 0., None);
+        zero_width.bounds.size.width = ScaledPixels(0.);
+
+        let mut negative_height = region(3, 3, 0., None);
+        negative_height.bounds.size.height = ScaledPixels(-10.);
+
+        let mut negative_radius = region(4, 4, 0., None);
+        negative_radius.corner_radius = ScaledPixels(-2.);
+
+        let empty_clip = masked(
+            region(5, 5, 500., None),
+            Bounds {
+                origin: point(ScaledPixels(0.), ScaledPixels(0.)),
+                size: size(ScaledPixels(100.), ScaledPixels(100.)),
+            },
+        );
+
+        let valid = region(6, 6, 20., None);
+        let regions = [
+            nan_mask,
+            zero_width,
+            negative_height,
+            negative_radius,
+            empty_clip,
+            valid,
+        ];
+        let layout = GlassLayout::with_groups(&regions, [], 2., [0., 0., 800., 600.], None, true);
+        assert_eq!(layout.regions.len(), 1);
+        assert_eq!(layout.regions[0].0, 6);
+    }
+
+    #[test]
+    fn group_apply_respects_autolayout_managed_slot() {
+        let mut fixture = GlassFixture::new();
+        if group_class().is_none() {
+            return;
+        }
+        let regions = [
+            masked(region(1, 1, 0., Some(9)), sidebar_mask()),
+            masked(region(2, 2, 240., Some(9)), sidebar_mask()),
+        ];
+        let layout = GlassLayout::new(&regions, [], 2., [0., 0., 400., 300.], None);
+        let units = with_disabled_actions(|| {
+            fixture
+                .glass
+                .sync(&layout, &fixture.host, &fixture.gpui_view)
+        });
+        assert_eq!(units.len(), 1);
+        let (_, container) = &units[0];
+        let slot: Retained<NSView> = unsafe { msg_send![&**container, contentView] };
+        let translates: Bool =
+            unsafe { msg_send![&*slot, translatesAutoresizingMaskIntoConstraints] };
+        assert!(!translates.as_bool());
+        assert_eq!(slot.frame().size.width, 0.);
+        unsafe {
+            let _: () = msg_send![&**container, layoutSubtreeIfNeeded];
+        }
+        assert_eq!(slot.frame().size.width, 140.);
+        fixture.glass.remove();
     }
 
     #[test]

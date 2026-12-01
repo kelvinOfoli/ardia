@@ -256,7 +256,7 @@ impl EffectPlacement {
             width,
             height,
         ];
-        if !frame.iter().all(|value| value.is_finite()) {
+        if !frame.iter().all(|value| value.is_finite()) || width <= 0. || height <= 0. {
             return None;
         }
         let clip = region.is_clipped().then(|| {
@@ -269,6 +269,9 @@ impl EffectPlacement {
                 visible_height,
             ]
         });
+        if clip.is_some_and(|clip| !clip.iter().all(|value| value.is_finite())) {
+            return None;
+        }
         let radii = region.corner_radii;
         let radii = [
             radii.top_left,
@@ -512,7 +515,10 @@ impl PoolOps<EffectView, EffectPlacement> for EffectOps<'_> {
             }
         }
         if previous.is_none_or(|previous| previous.frame != placement.frame) {
-            view.setFrame(rect(placement.frame));
+            let target = rect(placement.frame);
+            if view.frame() != target {
+                view.setFrame(target);
+            }
         }
         if let Some(effect) = view.downcast_ref::<NSVisualEffectView>() {
             if previous.is_none_or(|previous| previous.material != placement.material) {
