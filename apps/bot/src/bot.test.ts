@@ -141,7 +141,8 @@ test("Codex transport rechecks Discord permissions before attempts and credentia
       expires_in: 3600,
     });
   });
-  const codexFetch = createCodexFetch(auth, "instructions", async () => {
+  const codexFetch = createCodexFetch(auth, "instructions", async (_input, init) => {
+    assert.equal(init?.redirect, "error");
     networkCalls += 1;
     return new Response("unauthorized", { status: 401 });
   }, async () => maySendContext);

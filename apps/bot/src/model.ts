@@ -8,7 +8,7 @@ export type ModelFactory = (canSendContext?: () => Promise<boolean>) => Language
 function guardModelFetch(canSendContext?: () => Promise<boolean>, baseFetch: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
     if (canSendContext && !await canSendContext()) throw new Error("Discord context permissions changed");
-    return baseFetch(input, init);
+    return baseFetch(input, { ...init, redirect: "error" });
   };
 }
 
