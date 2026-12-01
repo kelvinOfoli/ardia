@@ -30,6 +30,35 @@ class LivePageRosterTest {
     }
 
     @Test
+    fun aPagePlayingMediaIsNeverTheOneDroppedPastTheLimitOrUnderMemoryPressure() {
+        var now = 0L
+        val media = HashMap<String, PageMediaRetention.Candidate>()
+        val roster = LivePageRoster<FakePage>(6) { PageMediaRetention.kept(media.values, now) }
+        val pages = List(9) { FakePage().also { page -> roster.register(page, "t$it") } }
+        for (index in 0 until 6) roster.activate("t$index")
+        media["t0"] = PageMediaRetention.Candidate("t0", playing = true, startedAt = 0, pausedAt = null)
+        media["t1"] = PageMediaRetention.Candidate("t1", playing = false, startedAt = 0, pausedAt = 0)
+        roster.activate("t6")
+        assertTrue(pages[0].isLive)
+        assertTrue(pages[1].isLive)
+        assertFalse(pages[2].isLive)
+        now = PageMediaRetention.PAUSED_FOR_MS
+        roster.activate("t7")
+        assertTrue(pages[0].isLive)
+        assertFalse(pages[1].isLive)
+        media["t1"] = PageMediaRetention.Candidate("t1", playing = false, startedAt = 0, pausedAt = now)
+        roster.activate("t1")
+        roster.activate("t8")
+        roster.discardAll(except = "t8")
+        assertEquals(listOf("t0", "t8"), roster.liveIds)
+        assertFalse(pages[1].isLive)
+        assertEquals(0, pages[0].discarded)
+        media.clear()
+        roster.discardAll(except = "t8")
+        assertEquals(listOf("t8"), roster.liveIds)
+    }
+
+    @Test
     fun registeringDoesNotMakeAPageLive() {
         val (roster, pages) = roster(limit = 2, count = 3)
         assertTrue(pages.none { it.isLive })

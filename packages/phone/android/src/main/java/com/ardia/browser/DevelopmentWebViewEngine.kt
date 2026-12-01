@@ -41,7 +41,9 @@ class DevelopmentWebViewEngine(
     internal val appContext: Context = context.applicationContext
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val scripts = PageScriptSources(appContext.assets)
-    private val roster = LivePageRoster<WebViewPage>(liveLimit)
+    private val mediaCandidates = HashMap<String, PageMediaRetention.Candidate>()
+    private val roster = LivePageRoster<WebViewPage>(liveLimit) { PageMediaRetention.kept(mediaCandidates.values, android.os.SystemClock.uptimeMillis()) }
+    var onPageMedia: ((Map<String, Any?>) -> Unit)? = null
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
     private var pageContext: PageThemeContext? = null
@@ -219,6 +221,13 @@ class DevelopmentWebViewEngine(
     }
 
     override fun existing(id: String): Page? = roster.page(id)
+
+    internal fun mediaChanged(pageId: String, candidate: PageMediaRetention.Candidate?, payload: Map<String, Any?>) {
+        if (candidate == null) mediaCandidates.remove(pageId) else mediaCandidates[pageId] = candidate
+        onPageMedia?.invoke(payload)
+    }
+
+    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = roster.page(pageId)?.media?.command(command, seconds) ?: false
 
     override fun close(id: String) {
         val page = roster.remove(id) ?: return

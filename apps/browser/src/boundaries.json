@@ -2956,6 +2956,21 @@
    "detected": false
   },
   {
+   "id": "phone-page-media:android-ardiaMedia",
+   "source": "main-world",
+   "guard": "Android: the shared page media script (ArdiaShared/Scripts/PageMedia/ardia-page-media.js, with PageMediaScript.transport) posts over the ardiaPage listener from every frame, and the page itself can post on that bridge too, so every field is the page's own claim. Only messages with the ardiaMedia: prefix are read, at most 16,384 characters after it, parsed as one JSON object (PageMediaMessage.parse); only the media, hello and gone types with a 6 to 16 character lowercase token and a known state are taken; titles and artists are one 200-character line without control, format (bar a joining ZWJ), separator, surrogate, private-use or unassigned characters; artwork is only a plain https address of printable ASCII with a host and no credentials; durations are clamped to a week, positions to the duration, rates to 16 and play counts to a million, and flags must be real booleans; Picture in Picture is always reported false. A message is tied to its page by the WebView whose listener heard it and to its frame by that frame's reply proxy, never by anything it says; a page keeps at most 8 reporting and 16 known frames. Commands go back only to the reporting frame's own proxy as a JSON object native builds from the checked token, a fixed command name (play, pause, skip, previous, next; previous and next only when that frame said the site offers them) and an offered skip length of 10, 15 or 30 seconds. The shared hostile list runs through the parser into the pages.media event in PageMediaMessageTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun parse",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun cleanText",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun artwork",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaFrames.kt#fun order",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMedia.kt#fun heard",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaMessageTest.kt#everySharedHostileValueReachesTheMediaEventCleanOrNotAtAll",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaFramesTest.kt#commandsGoToTheFrameWhoseMediaThePageShows"
+   ],
+   "detected": false
+  },
+  {
    "id": "rust-webkit-handler:ardia-app/src/webkit/content_rules/scripts.rs",
    "source": "page",
    "guard": "The content blocker's cosmetic lookup (a reply handler in its own content world): lookup_request takes only a dictionary whose hostnames and entities are arrays of at most 64 and 256 strings of at most 255 UTF-16 units each, and anything missing, oversized or of another type gets no reply and never reaches CosmeticIndex::lookup; the reply holds only selectors from the installed lists",

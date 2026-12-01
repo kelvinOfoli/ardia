@@ -246,6 +246,13 @@ export const pages = {
       return false;
     }
   },
+  takesMediaSettings: (): boolean => {
+    try {
+      return typeof native().setMediaSettings === "function";
+    } catch {
+      return false;
+    }
+  },
   pictureInPictureSupported: (): boolean => {
     try {
       return native().pictureInPictureSupported?.() === true;

@@ -1,8 +1,5 @@
 package com.ardia.browser
 
-import java.io.File
-import java.util.concurrent.TimeUnit
-import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -141,14 +138,14 @@ class PageMadeDownloadsTest {
 
     @Test
     fun everySharedHostileValueReachesTheSinksCleanOrNotAtAll() {
-        val hostile = sharedHostileStrings()
+        val hostile = SharedHostileInputs.strings()
         assertTrue("the shared list loaded", hostile.size > 50)
         val lineTerminators = Regex("[\\n\\r\\u000c\\u000b\\u0085\\u2028\\u2029]")
         fun assertCleanName(id: String, name: String?) {
             if (name == null) return
             assertFalse("$id: $name", lineTerminators.containsMatchIn(name))
             assertFalse("$id: $name", name.any { it < ' ' || it in '\u007f'..'\u009f' || it in "/\\:*?\"<>|" || Character.getType(it) == Character.FORMAT.toInt() })
-            assertFalse("$id: $name", hasLoneSurrogate(name))
+            assertFalse("$id: $name", SharedHostileInputs.hasLoneSurrogate(name))
             assertFalse("$id: $name", name.startsWith(".") || name.isBlank())
             assertTrue("$id: ${name.length}", name.length <= 120)
         }
@@ -170,37 +167,5 @@ class PageMadeDownloadsTest {
         val control = PageMadeDownloads.parse("start $token 1 ${encode("text/plain")} ${encode("report.pdf")}") as BlobMessage.Start
         assertEquals("report.pdf", control.name)
         assertEquals("text/plain", control.mimeType)
-    }
-
-    private fun hasLoneSurrogate(text: String): Boolean {
-        var index = 0
-        while (index < text.length) {
-            val char = text[index]
-            if (Character.isHighSurrogate(char) && index + 1 < text.length && Character.isLowSurrogate(text[index + 1])) {
-                index += 2
-                continue
-            }
-            if (Character.isSurrogate(char)) return true
-            index += 1
-        }
-        return false
-    }
-
-    private fun sharedHostileStrings(): List<Pair<String, String>> {
-        var root: File? = File("").absoluteFile
-        while (root != null && !File(root, "scripts/security/hostile-inputs.mjs").exists()) root = root.parentFile
-        val module = File(root ?: error("the repo root was not found"), "scripts/security/hostile-inputs.mjs")
-        val process = ProcessBuilder(
-            "node",
-            "--input-type=module",
-            "-e",
-            "const m = await import(process.argv[1]); console.log(JSON.stringify(m.HOSTILE_STRINGS.map((v) => [v.id, v.value])))",
-            module.toURI().toString(),
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        assertTrue("node finished", process.waitFor(30, TimeUnit.SECONDS))
-        assertEquals(output, 0, process.exitValue())
-        val rows = JSONArray(output.trim())
-        return (0 until rows.length()).map { rows.getJSONArray(it).let { row -> row.getString(0) to row.getString(1) } }
     }
 }

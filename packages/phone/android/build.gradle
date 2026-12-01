@@ -107,6 +107,7 @@ androidComponents {
       lab.set(findProperty('ardiaLab') == 'true')
     }
     variant.sources.assets?.addGeneratedSourceDirectory(task, { CompileSyncBundle compile -> compile.outputDir })
+    variant.sources.assets?.addStaticSourceDirectory(file("${repository}/packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia").absolutePath)
     variant.packaging.jniLibs.excludes.addAll([
       "**/libc++_shared.so",
       "**/libfbjni.so",
