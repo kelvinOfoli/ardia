@@ -8,20 +8,22 @@ import { fileURLToPath } from "node:url";
 
 const ciStatus = join(dirname(fileURLToPath(import.meta.url)), "ci-status");
 const scratch = mkdtempSync(join(tmpdir(), "ci-status-test-"));
-test.after(() => rmSync(scratch, { recursive: true, force: true }));
+test.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 const bin = join(scratch, "bin");
 mkdirSync(bin);
 writeFileSync(
   join(bin, "gh"),
   `#!/bin/bash
 echo "$*" >> "$FAKE_GH_LOG"
-[ -n "$FAKE_GH_DOWN" ] && { echo "HTTP 403: API rate limit exceeded" >&2; exit 1; }
+[ -n "$FAKE_GH_DOWN" ] && { echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
+case "$*" in "api graphql"*) [ -n "$FAKE_GH_GRAPHQL_DOWN" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; } ;; esac
+[ "$*" = "api rate_limit" ] && { echo '{"resources":{"core":{"remaining":4000,"reset":0},"graphql":{"remaining":0,"reset":'$(( $(date +%s) + 3600 ))'}}}'; exit 0; }
 case "$*" in
   "api graphql"*"repo:other/repo"*) cat "$FAKE_GRAPHQL_OTHER" ;;
   "api graphql"*) cat "$FAKE_GRAPHQL" ;;
   *"actions/runs?per_page=50") cat "$FAKE_RUNS" ;;
-  *"actions/runs/"[0-9]*) last=\${@: -1}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
+  *"actions/runs/"[0-9]*) [ -n "$FAKE_GH_RUN_LIMIT" ] && { echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1; }; last=\${@: -1}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
   *) exit 1 ;;
 esac
 `,
@@ -87,7 +89,7 @@ function fixture(t) {
   const setRuns = (...runs) => writeFileSync(env.FAKE_RUNS, JSON.stringify({ workflow_runs: runs }));
   const run = (args, extra = {}) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
   const calls = () => (existsSync(env.FAKE_GH_LOG) ? readFileSync(env.FAKE_GH_LOG, "utf8").split("\n").filter(Boolean) : []);
-  t.after(() => rmSync(env.AC_CI_CACHE, { recursive: true, force: true }));
+  t.after(() => rmSync(env.AC_CI_CACHE, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   setPrs(pr(7));
   setRuns({ id: 900, name: "Agent check", path: ".github/workflows/agent-check.yml", display_title: "agent-check x", status: "completed", conclusion: "success", event: "workflow_dispatch", head_branch: "main", html_url: "https://example.invalid/runs/900" });
   return { env, dir, setPrs, setPrsIn, setRuns, run, calls };
@@ -240,6 +242,78 @@ test("a watched old run survives the 400-run cap, and one failed lookup doesn't 
   assert.equal(missing, 2, "the run whose lookup failed gets no answer");
 });
 
+for (const counted of [false, true]) test(`a wait whose run a running poller never refreshes falls back with 2 instead of hanging to its deadline${counted ? " (a poller that counts its polls, from a cold cache)" : ""}`, async (t) => {
+  const { env } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const stuckPoller = spawn(
+    "python3",
+    [
+      "-c",
+      `import fcntl, json, os, sys, time
+cache = sys.argv[1]
+lock = open(os.path.join(cache, "poller.lock"), "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+deadline = time.time() + 40
+count = 0
+while time.time() < deadline:
+    count += 1
+    if sys.argv[2] == "counted" and count <= 4:
+        time.sleep(0.5)
+        continue
+    status = {"repo": "example/repo", "fetched_at": time.time(), "errors": [], "failed": [], "prs": {}, "runs": {}}
+    if sys.argv[2] == "counted":
+        status["poll"] = count - 4
+    open(os.path.join(cache, "status.json.tmp"), "w").write(json.dumps(status))
+    os.replace(os.path.join(cache, "status.json.tmp"), os.path.join(cache, "status.json"))
+    time.sleep(0.5)`,
+      cache,
+      counted ? "counted" : "plain",
+    ],
+    { stdio: "ignore" },
+  );
+  t.after(() => stuckPoller.kill("SIGKILL"));
+  await until(() => existsSync(join(cache, counted ? "poller.lock" : "status.json")), 10_000, "the stuck poller to start");
+  const started = Date.now();
+  const result = spawnSync(ciStatus, ["--run", "777", "--wait", "--deadline", "120"], { env: { ...env, AC_CI_POLL: "1" }, encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /never refreshed run 777; ask GitHub instead/);
+  assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+});
+
+test("while GitHub's API limit is spent, a wait keeps waiting instead of falling back, and a plain read says when to retry", (t) => {
+  const { run, calls } = fixture(t);
+  const waited = run(["--run", "900", "--wait", "--deadline", "8"], { FAKE_GH_DOWN: "1" });
+  assert.equal(waited.status, 124, `a wait rides out the limit to its deadline, not exit 2: ${waited.stderr}`);
+  const plain = run(["7"], { FAKE_GH_DOWN: "1" });
+  assert.equal(plain.status, 2);
+  assert.match(plain.stderr, /API limit is spent until \d\d:\d\d/);
+  const graphql = calls().filter((line) => line.startsWith("api graphql")).length;
+  assert.ok(graphql <= 2, `the poller paused instead of polling into the limit (${graphql} GraphQL calls)`);
+});
+
+test("a spent GraphQL limit leaves REST polling running: a run wait still sees its run finish", (t) => {
+  const { run, setRuns, calls } = fixture(t);
+  setRuns({ id: 900, path: ".github/workflows/agent-check.yml", status: "in_progress", conclusion: null, display_title: "x" });
+  const first = run(["--run", "900"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(first.status, 0, first.stderr);
+  setRuns({ id: 900, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: "x" });
+  const done = run(["--run", "900", "--wait", "--deadline", "30"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /run 900 success/);
+  const graphql = calls().filter((line) => line.startsWith("api graphql")).length;
+  assert.ok(graphql <= 1, `GraphQL is left alone once its limit is known spent (${graphql} calls)`);
+  const pr = run(["7"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(pr.status, 2);
+  assert.match(pr.stderr, /API limit is spent until/);
+});
+
+test("a REST limit hit on one older run's lookup is ridden out, not answered with 2", (t) => {
+  const { run } = fixture(t);
+  const waited = run(["--run", "123", "--wait", "--deadline", "8"], { FAKE_GH_RUN_LIMIT: "1" });
+  assert.equal(waited.status, 124, `a wait rides out the limit to its deadline, not exit 2: ${waited.stderr}`);
+});
+
 test("one --deadline covers the first read too", (t) => {
   const { run } = fixture(t);
   const started = Date.now();
@@ -269,7 +343,7 @@ test("a wait gives up with 124 at its deadline, and an unreachable GitHub answer
   const late = run(["--wait", "7", "--until", "green", "--deadline", "3"]);
   assert.equal(late.status, 124, late.stderr);
   const down = fixture(t);
-  const failed = down.run(["7"], { FAKE_GH_DOWN: "1" });
+  const failed = down.run(["7"], { FAKE_GH_DOWN: "1", FAKE_GH_DOWN_MESSAGE: "dial tcp: connection refused" });
   assert.equal(failed.status, 2);
-  assert.match(failed.stderr, /no fresh answer for #7 \(graphql: HTTP 403: API rate limit exceeded; runs: HTTP 403/);
+  assert.match(failed.stderr, /no fresh answer for #7 \(graphql: dial tcp: connection refused; runs: dial tcp: connection refused/);
 });

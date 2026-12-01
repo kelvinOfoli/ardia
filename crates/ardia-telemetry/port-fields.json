@@ -155,16 +155,10 @@
   "usage_counts.little_ardia_link_windows_kept_on_open",
   "usage_counts.little_ardia_returns_dropped",
   "usage_counts.little_ardia_returns_to_app",
-  "usage_counts.official_migrations_kept",
   "usage_counts.pip_activation_hand_back_repeats",
   "usage_counts.pip_activation_hand_backs",
   "usage_counts.pip_activation_return_failures",
   "usage_counts.pip_activation_returns",
-  "usage_counts.plugin_adoptions_waiting",
-  "usage_counts.plugin_url_refusals_group_create",
-  "usage_counts.program_adoptions",
-  "usage_counts.program_after_update_quit_exits",
-  "usage_counts.program_after_update_quit_kills",
   "usage_counts.tab_strip_edge_scroll_drags",
   "usage_counts.tab_strip_held_close_stretches",
   "usage_counts.tab_strip_reveals_after_press",
@@ -246,6 +240,8 @@
   "usage_counts.update_button_clicks": "Clicks on the Update button, which install and relaunch, or open the updater when the update isn't downloaded yet",
   "usage_counts.update_checks_after_update": "Update checks run at once on the first launch of a newly installed version, whatever the last check's time",
   "usage_counts.update_checks_overdue_at_launch": "Update checks run at launch because the last one was longer ago than the channel's interval (the Mac was asleep or Ardia was quit)",
-  "usage_counts.update_stale_downloads_replaced": "Downloaded updates dropped before install because the feed already had a newer build for this channel, so the newer one was downloaded instead"
+  "usage_counts.update_stale_downloads_replaced": "Downloaded updates dropped before install because the feed already had a newer build for this channel, so the newer one was downloaded instead",
+  "tab_presses.drops_gap_pinned_row": "Of drops_gap, the accepted drops of a tab from the same profile that land it as a pinned row, beside a plain pinned row or at the pinned rows' end (joining a pinned group isn't counted; a tab from another profile is counted under drops_other_profile instead, as its move can still be cancelled)",
+  "tab_presses.drops_gap_under_pinned_group": "Of those pinned-row drops, a row dragged up from this profile's tab list (not a Top Apps tile, a split pane, another profile's tab or a pinned row) into the space under a pinned group, expanded or collapsed, that ends the pinned rows"
  }
 }

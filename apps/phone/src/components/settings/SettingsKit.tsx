@@ -8,6 +8,7 @@ import { MaterialBarButton, MaterialButtonRow, MaterialEmptyState, MaterialGroup
 import { duration, LookBackdrop, settingsBarInk, settingsMotion, useSheetFrame, font, ink, settingsLayout, space, Symbol, tabsLayout, rolesFor, ToggleRow as SharedToggleRow, Tappable, smoothCorners, slotAround, useDesign, useTheme, type MenuItem, type SymbolName } from "../ui";
 import { useMaterialTheme } from "../ui/materialTheme";
 import { revealInList, type SettingsReveal } from "./settingsReveal";
+import { SettingsPageOpenedContext } from "./settingsOpened";
 import { NoticeDot, withUpdateWords } from "./UpdateDot";
 
 export const SettingsHostedContext = createContext(false);
@@ -24,7 +25,8 @@ export function SettingsPage({ title, onBack, onClose, leading, trailing, childr
   const insets = useSafeAreaInsets();
   const { fontScale } = useWindowDimensions();
   const mediumTitleHeight = materialMediumTitleHeight(fontScale);
-  const [generation] = useState(() => useSettingsNav.getState().generation);
+  const generation = useSettingsNav((s) => s.generation);
+  const opened = useContext(SettingsPageOpenedContext);
   const [startOffset] = useState(() => ({ x: 0, y: settingsScroll(title) }));
   const frame = useSheetFrame();
   const [refreshing, setRefreshing] = useState(false);
@@ -42,6 +44,15 @@ export function SettingsPage({ title, onBack, onClose, leading, trailing, childr
   useImperativeHandle(revealRef, () => reveal, [reveal]);
   const [offset, setOffset] = useState(startOffset.y);
   useEffect(() => setOffset(lastY.current), [mediumTitleHeight]);
+  useEffect(() => {
+    if (!opened) return;
+    const y = settingsScroll(title);
+    if (Math.abs(lastY.current - y) < 1) return;
+    list.current?.scrollTo({ y, animated: false });
+    lastY.current = y;
+    setOffset(y);
+    setScrolled(y > 0);
+  }, [opened, generation]);
   const collapsed = offset >= mediumTitleHeight;
   const [scrolled, setScrolled] = useState(startOffset.y > 0);
   const [heroAway, setHeroAway] = useState(false);

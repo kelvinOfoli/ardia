@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import difflib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 PRE_PUSH = sys.argv[1:2] == ["--pre-push"]
 if PRE_PUSH:
@@ -577,6 +577,69 @@ def own_changes(directory, commit, inputs):
     return sorted(changes)
 
 
+ZERO_BLOB = "0" * 40
+
+
+def blob_bytes(directory, spec):
+    found = subprocess.run(["git", "-C", directory, "cat-file", "blob", spec], capture_output=True, timeout=30)
+    return found.stdout if found.returncode == 0 else None
+
+
+def replays_onto_main(directory, path, checked_base, checked_blob, pushed_base, pushed_blob):
+    if checked_base == pushed_base or ZERO_BLOB in (checked_blob, pushed_blob):
+        return False
+    checked = blob_bytes(directory, checked_blob)
+    pushed = blob_bytes(directory, pushed_blob)
+    before = blob_bytes(directory, f"{checked_base}:{path}")
+    after = blob_bytes(directory, f"{pushed_base}:{path}")
+    if None in (checked, pushed, before, after):
+        return False
+    with tempfile.TemporaryDirectory() as scratch:
+        sides = {}
+        for name, data in (("main", after), ("base", before), ("checked", checked)):
+            sides[name] = os.path.join(scratch, name)
+            with open(sides[name], "wb") as side:
+                side.write(data)
+        merged = subprocess.run(
+            ["git", "merge-file", "-p", sides["main"], sides["base"], sides["checked"]], capture_output=True, timeout=30
+        )
+    if merged.returncode != 0 or merged.stdout != pushed:
+        return False
+    return not main_touches_context(before, checked, after)
+
+
+REPLAY_CONTEXT = 3
+
+
+def changed_ranges(before, after):
+    matcher = difflib.SequenceMatcher(None, before.splitlines(True), after.splitlines(True), autojunk=False)
+    return [(start, end) for tag, start, end, _, _ in matcher.get_opcodes() if tag != "equal"]
+
+
+def main_touches_context(before, checked, after):
+    own = changed_ranges(before, checked)
+    main = changed_ranges(before, after)
+    return any(
+        main_start < own_end + REPLAY_CONTEXT and own_start - REPLAY_CONTEXT < max(main_end, main_start + 1)
+        for own_start, own_end in own
+        for main_start, main_end in main
+    )
+
+
+def same_own_changes(directory, recorded, recorded_base, pushed, pushed_base):
+    if recorded == pushed:
+        return True
+    recorded_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in recorded}
+    pushed_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in pushed}
+    if set(recorded_blobs) != set(pushed_blobs) or not recorded_base:
+        return False
+    return all(
+        pushed_blobs[path] == recorded_blobs[path]
+        or replays_onto_main(directory, path, recorded_base, recorded_blobs[path], pushed_base, pushed_blobs[path])
+        for path in pushed_blobs
+    )
+
+
 def changed_paths(changes):
     return [change.split(" ", 2)[2] for change in changes]
 
@@ -592,9 +655,10 @@ def checked_marker(directory):
         return None
     tested = next((line[len("tested") :].split() for line in lines if line.split(" ", 1)[0] == "tested"), [])
     changes = sorted(line for line in lines if line.startswith("change "))
-    if not any(line.startswith("base ") for line in lines):
+    base = next((line.split(" ", 1)[1].strip() for line in lines if line.startswith("base ")), None)
+    if not base:
         return None
-    return set(tested), changes
+    return set(tested), changes, base
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
@@ -787,7 +851,7 @@ def ci_checked(top, inputs):
             changes = own_changes(top, sha, inputs)
         except RuntimeError:
             continue
-        found.append((tested, changes))
+        found.append((tested, changes, sha))
     unanswered = [run_id for run_id in ids if run_id not in runs]
     unreachable = [detail for problem, detail in LOOKUP_PROBLEMS if problem == "unreachable"] if unanswered else []
     return found, limited and len(found) < len(ids), unreachable[-1] if unreachable else None
@@ -841,10 +905,15 @@ def judge_commit(top, commit, inputs):
         log_skip(top)
         return None
     marker = checked_marker(top)
-    if marker is None or marker[1] != pushed or untested(marker[0], touched):
+    pushed_base = merge_base(top, commit)
+    local_matches = marker is not None and same_own_changes(top, marker[1], marker[2], pushed, pushed_base)
+    if not local_matches or untested(marker[0], touched):
         ci_runs, rate_limited, unreachable = ci_checked(top, inputs)
-        if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_runs):
-            return None
+        for tested, changes, sha in ci_runs:
+            if untested(tested, touched):
+                continue
+            if same_own_changes(top, changes, merge_base(top, sha), pushed, pushed_base):
+                return None
         if rate_limited:
             return touched, (
                 "GitHub's API rate limit is spent, so the guard couldn't confirm the CI runs recorded in gpui-checks-ci "
@@ -859,8 +928,8 @@ def judge_commit(top, commit, inputs):
             )
     if marker is None:
         return touched, "no passing gpui-checks run is recorded in this checkout"
-    tested, changes = marker
-    if changes != pushed:
+    tested = marker[0]
+    if not local_matches:
         return touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
     missing_tests = untested(tested, touched)
     if missing_tests:

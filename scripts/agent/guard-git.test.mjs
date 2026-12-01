@@ -1414,6 +1414,91 @@ test("an old copy is recognised when its version only ever existed as a merge re
   assert.equal(refused.status, 65, refused.stderr);
 });
 
+const sharedLines = Array.from({ length: 30 }, (_, index) => `line ${String(index + 1).padStart(2, "0")}`);
+
+function sharedFileFixture() {
+  const fixture = rustFixture();
+  const { tree } = fixture;
+  rustGit(tree, "switch", "-q", "main");
+  write(tree, "crates/ardia-ui/fields.txt", `${sharedLines.join("\n")}\n`);
+  rustGit(tree, "add", "crates/ardia-ui/fields.txt");
+  rustGit(tree, "commit", "-q", "-m", "shared fields");
+  rustGit(tree, "push", "-q", "origin", "main");
+  rustGit(tree, "switch", "-q", "topic");
+  rustGit(tree, "merge", "-q", "--ff-only", "main");
+  return fixture;
+}
+
+function editLine(directory, number, text) {
+  const file = join(directory, "crates", "ardia-ui", "fields.txt");
+  const lines = readFileSync(file, "utf8").split("\n");
+  lines[number - 1] = text;
+  writeFileSync(file, lines.join("\n"));
+}
+
+function mainEditsSharedLine(fixture, number, text) {
+  if (!existsSync(fixture.other)) execFileSync("git", ["clone", "-q", fixture.origin, fixture.other], { env: quietEnv() });
+  rustGit(fixture.other, "pull", "-q", "--ff-only");
+  editLine(fixture.other, number, text);
+  rustGit(fixture.other, "commit", "-q", "-am", `main edits line ${number}`);
+  rustGit(fixture.other, "push", "-q", "origin", "HEAD:main");
+  rustGit(fixture.tree, "fetch", "-q", "origin");
+}
+
+test("merging a main that edited elsewhere in a file the branch changed keeps the record", () => {
+  const fixture = sharedFileFixture();
+  const { tree } = fixture;
+  editLine(tree, 3, "line 03 changed on the branch");
+  rustGit(tree, "commit", "-q", "-am", "branch edits line 3");
+  passingChecks(tree);
+  mainEditsSharedLine(fixture, 25, "line 25 changed on main");
+  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(tree), "allowed");
+  rustGit(tree, "reset", "-q", "--hard", "HEAD~1");
+  rustGit(tree, "rebase", "-q", "origin/main");
+  assert.equal(push(tree), "allowed");
+});
+
+test("only the checked edit replayed onto main counts: a moved or whitespace edit, or main in its context, needs a new run", () => {
+  const branchEditsLine3 = () => {
+    const fixture = sharedFileFixture();
+    editLine(fixture.tree, 3, "line 03 changed on the branch");
+    rustGit(fixture.tree, "commit", "-q", "-am", "branch edits line 3");
+    passingChecks(fixture.tree);
+    return fixture;
+  };
+
+  const nearby = branchEditsLine3();
+  mainEditsSharedLine(nearby, 5, "line 05 changed on main");
+  rustGit(nearby.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(nearby.tree), "blocked", "main's edit inside the checked edit's three lines of context");
+
+  const outside = branchEditsLine3();
+  mainEditsSharedLine(outside, 8, "line 08 changed on main");
+  rustGit(outside.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(outside.tree), "allowed", "main's edit outside the checked edit's context replays");
+
+  const whitespace = branchEditsLine3();
+  editLine(whitespace.tree, 3, "line 03  changed on the branch");
+  rustGit(whitespace.tree, "commit", "-q", "-am", "only whitespace changes");
+  assert.equal(push(whitespace.tree), "blocked", "a whitespace-only edit of the checked line");
+
+  const moved = branchEditsLine3();
+  editLine(moved.tree, 3, "line 03");
+  editLine(moved.tree, 20, "line 03 changed on the branch");
+  rustGit(moved.tree, "commit", "-q", "-am", "the same edit, somewhere else");
+  assert.equal(push(moved.tree), "blocked", "the same edit moved, with main standing still");
+
+  const movedAfterMerge = branchEditsLine3();
+  mainEditsSharedLine(movedAfterMerge, 25, "line 25 changed on main");
+  rustGit(movedAfterMerge.tree, "merge", "-q", "--no-edit", "origin/main");
+  editLine(movedAfterMerge.tree, 3, "line 03");
+  editLine(movedAfterMerge.tree, 10, "line 03 changed on the branch");
+  rustGit(movedAfterMerge.tree, "commit", "-q", "-am", "the same edit, moved after the merge");
+  assert.equal(push(movedAfterMerge.tree), "blocked", "the same edit moved, with main moved too");
+  assert.match(blockMessage(movedAfterMerge.tree), /different set of Rust changes/);
+});
+
 test("a CI lookup GitHub drops once is retried, and one it keeps dropping says so", () => {
   const flaky = githubFixtureWithCiRun();
   assert.equal(pushWithGh(flaky, { FAKE_GH_GRAPHQL: "1", FAKE_GH_FLAKY: "1" }), "allowed");
@@ -1437,4 +1522,17 @@ test("a dropped lookup is reported only while it leaves the push uncovered, and 
   const answered = blockMessageWithGh(answeredByRest, { FAKE_GH_GRAPHQL_DOWN: "1" });
   assert.doesNotMatch(answered, /couldn't reach GitHub/);
   assert.match(answered, /no passing gpui-checks run is recorded/);
+});
+
+test("a deletion never stands in for a checked empty file, or the other way round", () => {
+  const fixture = sharedFileFixture();
+  const { tree } = fixture;
+  writeFileSync(join(tree, "crates", "ardia-ui", "fields.txt"), "");
+  rustGit(tree, "commit", "-q", "-am", "branch empties the shared file");
+  passingChecks(tree);
+  rustGit(tree, "rm", "-q", "crates/ardia-ui/fields.txt");
+  rustGit(tree, "commit", "-q", "-m", "branch deletes it instead");
+  mainMovesOn(fixture, "deletion_main");
+  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(tree), "blocked");
 });

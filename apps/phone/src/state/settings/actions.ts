@@ -78,14 +78,10 @@ export const setCollapsesBottomBar = (on: boolean) => setPreference("collapsesBo
 export const setColorChoice = (choice: ColorChoice) => setPreference("colorChoice", choice);
 export const setDynamicColors = (on: boolean) => setPreference("dynamicColors", on);
 
-export function retireMaterialYou() {
-  if (!currentPreferences().materialYou) return;
-  try {
-    setPreference("materialYou", false);
-    countUsage("material_you_turned_off");
-  } catch {
-    showPreference("materialYou", false);
-  }
+export function setMaterialYou(on: boolean) {
+  if (currentPreferences().materialYou === on) return;
+  setPreference("materialYou", on);
+  countUsage(on ? "material_you_turned_on" : "material_you_turned_off");
 }
 export const setInterfaceStyle = (choice: InterfaceStyleChoice) => setPreference("interfaceStyle", choice);
 export const setSchemeChoice = (choice: SchemeChoice) => setPreference("schemeChoice", choice);

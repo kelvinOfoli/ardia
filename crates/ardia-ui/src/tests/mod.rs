@@ -97,6 +97,7 @@ mod tile_glyph;
 mod tile_over_folder;
 mod tool_tour;
 mod typed_redirects;
+mod under_pinned_group;
 mod update_button;
 mod usage_counts;
 pub(crate) mod usage_sharing;

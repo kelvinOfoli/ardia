@@ -791,6 +791,9 @@ function pageEvent(event: PageEngineEvent) {
     case "pages.scriptlets":
       if (!event.isPrivate) countUsage("scriptlet_pages");
       return;
+    case "pages.tabWritesFailed":
+      countUsage("tab_writes_stalled");
+      return;
     default:
       return;
   }

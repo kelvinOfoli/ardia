@@ -38,6 +38,7 @@ mod tests {
 
     #[test]
     fn the_install_id_comes_from_the_saved_choice() {
+        let _scope = ardia_telemetry::scope::isolated();
         let dir = tempfile::tempdir().expect("dir");
         assert_eq!(install_id(dir.path()), None);
         std::fs::write(

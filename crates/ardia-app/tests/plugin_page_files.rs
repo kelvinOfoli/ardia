@@ -217,6 +217,7 @@ mod macos {
             url: Some("https://example.invalid/notes.tar.gz".into()),
             reserved_programs: Vec::new(),
             example: None,
+            legacy_install: None,
         };
         let store = Store::new(root.join("OfficialPlugins"));
         let scratch = store.make_scratch("notes", ".fetch-").unwrap();

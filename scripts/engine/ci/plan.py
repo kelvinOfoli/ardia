@@ -41,6 +41,7 @@ SEED_INPUTS = {
     "mac-arm64": (STEP3, ["engine/patches/build/ardia_resources.txt"]),
     "linux-x64": (STEP3, ["engine/patches/build/ardia_resources.txt"]),
     "win-x64": (STEP3 + WIN_STEP3, ["engine/patches/build/ardia_resources.txt", "scripts/windows/engine/ardia_resources_win.txt"]),
+    "win-arm64": (STEP3 + WIN_STEP3, ["engine/patches/build/ardia_resources.txt", "scripts/windows/engine/ardia_resources_win.txt"]),
 }
 
 
