@@ -41,8 +41,8 @@ class DevelopmentWebViewEngine(
     internal val appContext: Context = context.applicationContext
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val scripts = PageScriptSources(appContext.assets)
-    private val mediaCandidates = HashMap<String, PageMediaRetention.Candidate>()
-    private val roster = LivePageRoster<WebViewPage>(liveLimit) { PageMediaRetention.kept(mediaCandidates.values, android.os.SystemClock.uptimeMillis()) }
+    private val mediaKeeper = PageMediaKeeper()
+    private val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(android.os.SystemClock.uptimeMillis()) }
     var onPageMedia: ((Map<String, Any?>) -> Unit)? = null
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
@@ -224,16 +224,34 @@ class DevelopmentWebViewEngine(
 
     private val mediaParking = PageMediaParking({ hostActivity() }, { pageSize })
 
-    internal fun mediaChanged(pageId: String, candidate: PageMediaRetention.Candidate?, payload: Map<String, Any?>) {
-        if (candidate == null) mediaCandidates.remove(pageId) else mediaCandidates[pageId] = candidate
-        roster.page(pageId)?.let(::settleParking)
+    private val mediaSettle = Runnable { settleMedia() }
+
+    internal fun mediaChanged(pageId: String, claim: PageMediaKeeper.Claim?, payload: Map<String, Any?>) {
+        mediaKeeper.claim(pageId, claim, android.os.SystemClock.uptimeMillis())
         onPageMedia?.invoke(payload)
+        mediaSettleSoon()
     }
 
-    internal fun settleParking(page: WebViewPage, playing: Boolean = false) {
+    internal fun mediaSettleSoon() {
+        mainHandler.removeCallbacks(mediaSettle)
+        mainHandler.post(mediaSettle)
+    }
+
+    private fun settleMedia() {
+        mainHandler.removeCallbacks(mediaSettle)
+        val now = android.os.SystemClock.uptimeMillis()
+        roster.retrim()
+        for (page in roster.allPages) settleParking(page, now)
+        for (id in mediaKeeper.refreshDue(now)) {
+            mediaKeeper.refreshed(id, now)
+            roster.page(id)?.media?.refresh()
+        }
+        mediaKeeper.nextCheckAt(now)?.let { at -> mainHandler.postAtTime(mediaSettle, at) }
+    }
+
+    private fun settleParking(page: WebViewPage, now: Long) {
         val web = page.webViewOrNull ?: return
-        val candidate = mediaCandidates[page.id]
-        if (candidate?.hasVideo == true && (candidate.playing || playing)) mediaParking.park(web)
+        if (mediaKeeper.parks(page.id, now)) mediaParking.park(web)
         else if (mediaParking.holds(web)) mediaParking.release(web)
     }
 
@@ -241,11 +259,19 @@ class DevelopmentWebViewEngine(
 
     fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean {
         val page = roster.page(pageId) ?: return false
-        if (command == "play") settleParking(page, playing = true)
-        return page.media.command(command, seconds)
+        val now = android.os.SystemClock.uptimeMillis()
+        if (command == "play") {
+            mediaKeeper.playAsked(pageId, now)
+            settleParking(page, now)
+        }
+        val sent = page.media.command(command, seconds)
+        if (!sent && command == "play") mediaKeeper.playRefused(pageId)
+        mediaSettleSoon()
+        return sent
     }
 
     override fun close(id: String) {
+        mediaKeeper.forget(id)
         val page = roster.remove(id) ?: return
         page.release()
         if (page.isPrivate && roster.allPages.none { it.isPrivate }) endPrivateBrowsing()

@@ -465,6 +465,10 @@
       }
       case "sync":
         return true;
+      case "report":
+        lastSent = "";
+        schedule();
+        return true;
       case "keepPlaying":
         keepsPlaying = Number(seconds) === 1;
         if (!keepsPlaying) { leaving = null; release(); }

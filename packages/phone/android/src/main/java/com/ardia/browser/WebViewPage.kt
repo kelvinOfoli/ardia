@@ -96,7 +96,7 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
-    internal val media = PageMedia(id, isPrivate, engine::mediaChanged)
+    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaChanged)
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {
@@ -531,7 +531,10 @@ internal class WebViewPage(
             WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, PageBlobs.script, setOf("*"))
             PageMediaScript.load(engine.appContext.assets)?.let { WebViewCompat.addDocumentStartJavaScript(web, it, setOf("*")) }
-            PageMediaParking.whenDetached(web) { mainHandler.post { if (web === webView) engine.settleParking(this) } }
+            PageMediaParking.watch(web) {
+                media.transferring()
+                engine.mediaSettleSoon()
+            }
         }
         if (engine.supportsMessageListener) {
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->

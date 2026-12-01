@@ -8,7 +8,7 @@ interface DiscardablePage {
     fun discard()
 }
 
-class LivePageRoster<P : DiscardablePage>(limit: Int, private val kept: () -> PageMediaRetention.Kept = { PageMediaRetention.Kept.NONE }) {
+class LivePageRoster<P : DiscardablePage>(limit: Int, private val kept: () -> PageMediaKeeper.Kept = { PageMediaKeeper.Kept.NONE }) {
     val limit: Int = maxOf(1, limit)
     private val recency = ArrayList<String>()
     private val pages = LinkedHashMap<String, P>()
@@ -40,8 +40,12 @@ class LivePageRoster<P : DiscardablePage>(limit: Int, private val kept: () -> Pa
         return page
     }
 
+    fun retrim() {
+        recency.lastOrNull()?.let(::trim)
+    }
+
     fun discardAll(except: String?) {
-        val firm = kept().firm
+        val firm = kept().underPressure
         for (id in recency) {
             if (id == except || id in firm) continue
             val page = pages[id] ?: continue

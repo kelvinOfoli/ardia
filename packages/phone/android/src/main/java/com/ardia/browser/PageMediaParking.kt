@@ -23,11 +23,11 @@ internal class PageMediaParking(private val activity: () -> Activity?, private v
     private var lot: Lot? = null
 
     companion object {
-        fun whenDetached(view: View, detached: () -> Unit) {
+        fun watch(view: View, moved: () -> Unit) {
             view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(view: View) = Unit
+                override fun onViewAttachedToWindow(view: View) = moved()
 
-                override fun onViewDetachedFromWindow(view: View) = detached()
+                override fun onViewDetachedFromWindow(view: View) = moved()
             })
         }
     }

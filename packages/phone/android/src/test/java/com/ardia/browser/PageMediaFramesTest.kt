@@ -2,7 +2,9 @@ package com.ardia.browser
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PageMediaFramesTest {
@@ -55,5 +57,70 @@ class PageMediaFramesTest {
         frames.heard(PageMediaMessage.parse(PageMediaScript.PREFIX + """{"type":"media","token":"aaaaaaaa","state":"none"}""")!!, "a", 60, 60.0)
         assertEquals(40L, frames.best()!!.pausedAt)
         assertEquals(20L, frames.best()!!.startedAt)
+    }
+
+    @Test
+    fun aFrameCanOnlySpeakForItself() {
+        val frames = PageMediaFrames<String>()
+        heard(frames, "player", """{"type":"media","token":"aaaaaaaa","state":"playing","plays":1,"duration":900}""", 1)
+        heard(frames, "ad", """{"type":"media","token":"aaaaaaaa","state":"none"}""", 2)
+        heard(frames, "ad", """{"type":"media","token":"aaaaaaaa","state":"paused","plays":1,"duration":900}""", 3)
+        heard(frames, "ad", """{"type":"gone","token":"aaaaaaaa"}""", 4)
+        val best = frames.best()!!
+        assertEquals("player", best.reply)
+        assertEquals(PageMediaState.Playing, best.report.state)
+        assertEquals(1, frames.reporting)
+    }
+
+    @Test
+    fun aSenderHoldsOneRecordHoweverManyTokensItSends() {
+        val frames = PageMediaFrames<String>()
+        heard(frames, "player", """{"type":"media","token":"pppppppp","state":"paused","plays":1,"duration":900}""", 1)
+        for (index in 0 until 20) heard(frames, "ad", """{"type":"media","token":"ad${index.toString().padStart(6, '0')}","state":"paused","plays":1,"duration":60}""", 10L + index)
+        assertEquals(2, frames.reporting)
+        for (index in 0 until 20) heard(frames, "frame$index", """{"type":"media","token":"fr${index.toString().padStart(6, '0')}","state":"paused","plays":1,"duration":60}""", 100L + index)
+        assertTrue(frames.reporting <= PageMediaFrames.REPORTING_FRAMES)
+    }
+
+    @Test
+    fun aPauseAndResumeWhileTheWebViewMovesKeepTheSession() {
+        val frames = PageMediaFrames<String>()
+        heard(frames, "top", """{"type":"media","token":"aaaaaaaa","state":"playing","plays":1,"duration":900}""", 10)
+        frames.transferring(700)
+        heard(frames, "top", """{"type":"media","token":"aaaaaaaa","state":"paused","plays":1,"duration":900}""", 105)
+        assertEquals(PageMediaState.Playing, frames.best()!!.report.state)
+        heard(frames, "top", """{"type":"media","token":"aaaaaaaa","state":"playing","plays":2,"duration":900}""", 116)
+        assertEquals(10L, frames.best()!!.startedAt)
+        assertEquals(10.0, frames.best()!!.startedWallMs, 0.0)
+        assertFalse(frames.settle(700))
+        assertNull(frames.nextSettle)
+    }
+
+    @Test
+    fun aPauseThatOutlastsTheMoveEndsTheSessionAndALaterPlayStartsANewOne() {
+        val frames = PageMediaFrames<String>()
+        heard(frames, "top", """{"type":"media","token":"aaaaaaaa","state":"playing","plays":1,"duration":900}""", 10)
+        frames.transferring(700)
+        heard(frames, "top", """{"type":"media","token":"aaaaaaaa","state":"paused","plays":1,"duration":900}""", 105)
+        assertEquals(700L, frames.nextSettle)
+        assertFalse(frames.settle(699))
+        assertTrue(frames.settle(700))
+        assertEquals(PageMediaState.Paused, frames.best()!!.report.state)
+        assertEquals(105L, frames.best()!!.pausedAt)
+        heard(frames, "top", """{"type":"media","token":"aaaaaaaa","state":"playing","plays":2,"duration":900}""", 900)
+        assertEquals(900L, frames.best()!!.startedAt)
+        heard(frames, "top", """{"type":"media","token":"aaaaaaaa","state":"paused","plays":2,"duration":900}""", 950)
+        heard(frames, "top", """{"type":"media","token":"aaaaaaaa","state":"playing","plays":3,"duration":900}""", 960)
+        assertEquals(960L, frames.best()!!.startedAt)
+    }
+
+    @Test
+    fun aRefreshAsksTheShownFrameForItsStateAgain() {
+        val frames = PageMediaFrames<String>()
+        assertNull(frames.refreshOrder())
+        heard(frames, "player", """{"type":"media","token":"aaaaaaaa","state":"playing","plays":1}""", 1)
+        val refresh = frames.refreshOrder()!!
+        assertEquals("player", refresh.reply)
+        assertEquals("report", JSONObject(refresh.message.removePrefix(PageMediaScript.PREFIX)).getString("name"))
     }
 }

@@ -14,43 +14,89 @@ class PageMediaFrames<R : Any> {
 
     data class Order<R>(val reply: R, val message: String)
 
-    private val frames = LinkedHashMap<String, Frame<R>>()
-    private val known = LinkedHashMap<String, R>()
+    private class Held(val report: PageMediaReport, val at: Long, val wallMs: Double)
 
-    val isEmpty: Boolean get() = frames.isEmpty()
+    private val frames = LinkedHashMap<R, Frame<R>>()
+    private val known = LinkedHashMap<R, String>()
+    private val held = LinkedHashMap<R, Held>()
+    private var transferUntil = Long.MIN_VALUE
 
-    fun heard(message: PageMediaMessage, reply: R, now: Long, wallMs: Double) {
+    val reporting: Int get() = frames.size
+
+    val nextSettle: Long? get() = if (held.isEmpty()) null else transferUntil
+
+    fun transferring(until: Long) {
+        transferUntil = maxOf(transferUntil, until)
+    }
+
+    fun heard(message: PageMediaMessage, owner: R, now: Long, wallMs: Double) {
+        if (known.any { it.key != owner && it.value == message.token }) return
         when (message) {
-            is PageMediaMessage.Hello -> remember(message.token, reply)
-            is PageMediaMessage.Gone -> known.remove(message.token)
-            is PageMediaMessage.Report -> take(message.report, reply, now, wallMs)
+            is PageMediaMessage.Hello -> remember(owner, message.token)
+            is PageMediaMessage.Gone -> if (known[owner] == message.token) forget(owner)
+            is PageMediaMessage.Report -> {
+                remember(owner, message.report.token)
+                take(owner, message.report, now, wallMs)
+            }
         }
     }
 
-    private fun remember(token: String, reply: R) {
-        known.remove(token)
-        known[token] = reply
-        while (known.size > KNOWN_FRAMES) known.remove(known.keys.first())
+    fun settle(now: Long): Boolean {
+        if (held.isEmpty() || now < transferUntil) return false
+        val due = held.toList()
+        held.clear()
+        for ((owner, pause) in due) store(owner, pause.report, pause.at, pause.wallMs)
+        return true
     }
 
-    private fun take(report: PageMediaReport, reply: R, now: Long, wallMs: Double) {
-        remember(report.token, reply)
-        val previous = frames[report.token]
+    private fun remember(owner: R, token: String) {
+        if (known[owner] != token) {
+            frames.remove(owner)
+            held.remove(owner)
+        }
+        known.remove(owner)
+        known[owner] = token
+        while (known.size > KNOWN_FRAMES) forget(known.keys.first())
+    }
+
+    private fun forget(owner: R) {
+        known.remove(owner)
+        frames.remove(owner)
+        held.remove(owner)
+    }
+
+    private fun take(owner: R, report: PageMediaReport, now: Long, wallMs: Double) {
+        val previous = frames[owner]
         if (report.state == PageMediaState.None) {
-            frames.remove(report.token)
+            frames.remove(owner)
+            held.remove(owner)
             return
         }
-        val started = report.state == PageMediaState.Playing && (previous?.let { it.report.plays < report.plays } ?: true)
+        if (now < transferUntil && report.state == PageMediaState.Paused && previous?.report?.state == PageMediaState.Playing) {
+            held[owner] = Held(report, now, wallMs)
+            return
+        }
+        store(owner, report, now, wallMs)
+    }
+
+    private fun store(owner: R, report: PageMediaReport, now: Long, wallMs: Double) {
+        val previous = frames[owner]
+        val resumed = held.remove(owner) != null && report.state == PageMediaState.Playing && previous?.report?.state == PageMediaState.Playing
+        val started = report.state == PageMediaState.Playing && !resumed && (previous?.let { it.report.plays < report.plays } ?: true)
         val pausedAt = if (report.state == PageMediaState.Playing) null else (previous?.takeIf { it.report.state == report.state }?.pausedAt ?: now)
-        frames[report.token] = Frame(
+        frames.remove(owner)
+        frames[owner] = Frame(
             report = report,
-            reply = reply,
+            reply = owner,
             updatedAt = now,
             startedAt = if (started) now else previous?.startedAt ?: now,
             startedWallMs = if (started) wallMs else previous?.startedWallMs ?: wallMs,
             pausedAt = pausedAt,
         )
-        if (frames.size > REPORTING_FRAMES) frames.minByOrNull { it.value.updatedAt }?.key?.let(frames::remove)
+        while (frames.size > REPORTING_FRAMES) {
+            val idle = frames.entries.firstOrNull { it.key != owner && it.value.report.state != PageMediaState.Playing } ?: frames.entries.first { it.key != owner }
+            frames.remove(idle.key)
+        }
     }
 
     fun best(): Frame<R>? = frames.values.maxWithOrNull(
@@ -69,19 +115,28 @@ class PageMediaFrames<R : Any> {
             else -> false
         }
         if (!accepted) return null
-        val body = JSONObject().put("token", report.token).put("name", command)
-        if (command == "skip") body.put("seconds", skipSeconds(seconds))
+        return build(frame, command, if (command == "skip") skipSeconds(seconds) else null)
+    }
+
+    fun refreshOrder(): Order<R>? = best()?.let { build(it, REFRESH_COMMAND, null) }
+
+    private fun build(frame: Frame<R>, command: String, seconds: Int?): Order<R> {
+        val body = JSONObject().put("token", frame.report.token).put("name", command)
+        if (seconds != null) body.put("seconds", seconds)
         return Order(frame.reply, PageMediaScript.PREFIX + body)
     }
 
     fun clear() {
         frames.clear()
         known.clear()
+        held.clear()
+        transferUntil = Long.MIN_VALUE
     }
 
     companion object {
         const val REPORTING_FRAMES = 8
         const val KNOWN_FRAMES = 16
+        const val REFRESH_COMMAND = "report"
         val SKIP_CHOICES = listOf(10, 15, 30)
 
         fun skipSeconds(value: Double?): Int? {

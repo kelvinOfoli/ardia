@@ -648,3 +648,19 @@ test("the second redraw waits while the page is hidden and runs once it shows", 
   one.flush(2000);
   assert.deepEqual(one.video.displays.slice(2, 4), ["none", ""]);
 });
+
+test("a report command sends the current state again, so native can renew what a page said, and nothing else changes", () => {
+  const { Media, flush, sent, command } = page({ keepsPlaying: false });
+  const song = new Media();
+  song.play();
+  flush();
+  const before = sent.filter((body) => body.type === "media").length;
+  flush();
+  assert.equal(sent.filter((body) => body.type === "media").length, before);
+  assert.equal(command("report"), true);
+  flush();
+  const reports = sent.filter((body) => body.type === "media");
+  assert.equal(reports.length, before + 1);
+  assert.equal(reports.at(-1).state, "playing");
+  assert.equal(song.paused, false);
+});

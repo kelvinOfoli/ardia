@@ -30,32 +30,44 @@ class LivePageRosterTest {
     }
 
     @Test
-    fun aPagePlayingMediaIsNeverTheOneDroppedPastTheLimitOrUnderMemoryPressure() {
+    fun pagesKeptForTheirMediaAreBoundedAndLeaveWhenTheirClaimLapses() {
         var now = 0L
-        val media = HashMap<String, PageMediaRetention.Candidate>()
-        val roster = LivePageRoster<FakePage>(6) { PageMediaRetention.kept(media.values, now) }
-        val pages = List(9) { FakePage().also { page -> roster.register(page, "t$it") } }
-        for (index in 0 until 6) roster.activate("t$index")
-        media["t0"] = PageMediaRetention.Candidate("t0", playing = true, startedAt = 0, pausedAt = null)
-        media["t1"] = PageMediaRetention.Candidate("t1", playing = false, startedAt = 0, pausedAt = 0)
-        roster.activate("t6")
-        assertTrue(pages[0].isLive)
-        assertTrue(pages[1].isLive)
-        assertFalse(pages[2].isLive)
-        now = PageMediaRetention.PAUSED_FOR_MS
-        roster.activate("t7")
-        assertTrue(pages[0].isLive)
-        assertFalse(pages[1].isLive)
-        media["t1"] = PageMediaRetention.Candidate("t1", playing = false, startedAt = 0, pausedAt = now)
-        roster.activate("t1")
-        roster.activate("t8")
-        roster.discardAll(except = "t8")
-        assertEquals(listOf("t0", "t8"), roster.liveIds)
-        assertFalse(pages[1].isLive)
-        assertEquals(0, pages[0].discarded)
-        media.clear()
-        roster.discardAll(except = "t8")
-        assertEquals(listOf("t8"), roster.liveIds)
+        val keeper = PageMediaKeeper()
+        val roster = LivePageRoster<FakePage>(6) { keeper.kept(now) }
+        val pages = List(12) { FakePage().also { page -> roster.register(page, "t$it") } }
+        for (index in 0 until 8) {
+            roster.activate("t$index")
+            keeper.claim("t$index", PageMediaKeeper.Claim(playing = true, hasVideo = true, startedAt = index.toLong(), pausedAt = null), now)
+        }
+        for (index in 8 until 12) roster.activate("t$index")
+        assertEquals(6, roster.liveIds.size)
+        assertTrue(pages[6].isLive)
+        assertTrue(pages[7].isLive)
+        assertFalse(pages[0].isLive)
+        roster.discardAll(except = "t11")
+        assertEquals(listOf("t7", "t11"), roster.liveIds)
+        assertEquals(1, pages[6].discarded)
+        now = PageMediaKeeper.CLAIM_LIFETIME_MS
+        roster.discardAll(except = "t11")
+        assertEquals(listOf("t11"), roster.liveIds)
+    }
+
+    @Test
+    fun aPausedPageKeptPastTheLimitIsDroppedWhenItsTenMinutesEndWithoutATabChange() {
+        var now = 0L
+        val keeper = PageMediaKeeper()
+        val roster = LivePageRoster<FakePage>(2) { keeper.kept(now) }
+        val pages = List(3) { FakePage().also { page -> roster.register(page, "t$it") } }
+        keeper.claim("t0", PageMediaKeeper.Claim(playing = false, hasVideo = true, startedAt = 0, pausedAt = 0), now)
+        keeper.claim("t1", PageMediaKeeper.Claim(playing = false, hasVideo = true, startedAt = 0, pausedAt = 10), now)
+        for (index in 0 until 3) roster.activate("t$index")
+        assertEquals(listOf("t0", "t1", "t2"), roster.liveIds)
+        now = keeper.nextCheckAt(now)!!
+        assertEquals(PageMediaKeeper.PAUSED_FOR_MS, now)
+        roster.retrim()
+        assertEquals(listOf("t1", "t2"), roster.liveIds)
+        assertEquals(1, pages[0].discarded)
+        assertEquals(10 + PageMediaKeeper.PAUSED_FOR_MS, keeper.nextCheckAt(now))
     }
 
     @Test
