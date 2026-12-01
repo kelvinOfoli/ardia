@@ -27,6 +27,7 @@ pub struct EngineFeed {
     subscription: EventSubscription,
     ready: Mutex<Option<Ready>>,
     control: Arc<Mutex<crate::control_ops::offscreen::ControlIdle>>,
+    pub(crate) clock: crate::clock::Clock,
 }
 
 impl std::fmt::Debug for EngineFeed {
@@ -43,13 +44,15 @@ impl EngineFeed {
         store: Arc<BrowserStore>,
         shutting_down: Arc<AtomicBool>,
     ) -> Arc<Self> {
+        let clock = crate::clock::Clock::default();
         let control = Arc::new(Mutex::new(
-            crate::control_ops::offscreen::ControlIdle::default(),
+            crate::control_ops::offscreen::ControlIdle::with_clock(clock.clone()),
         ));
         let feed = Arc::new(Self {
             subscription: engine.subscribe(),
             ready: Mutex::new(None),
             control: control.clone(),
+            clock,
         });
         feed.subscription.set_stamp(crate::counted::stamp);
         feed.subscription.set_tap(move |event| match event {
@@ -96,6 +99,10 @@ impl EngineFeed {
 
     pub(crate) fn control_idle_for(&self) -> Option<Duration> {
         self.control.lock().idle_for()
+    }
+
+    pub(crate) fn control_idle_since(&self) -> Option<std::time::Instant> {
+        self.control.lock().idle_since()
     }
 
     pub(crate) fn take_counted(&self) -> Vec<crate::counted::Counted<EngineEvent>> {
@@ -450,15 +457,12 @@ impl AppCoordinator {
     fn apply_event(&self, event: EngineEvent) {
         match event {
             EngineEvent::Started => self.on_started(),
-            EngineEvent::WillShutDown => {
-                self.shutting_down.store(true, Ordering::Release);
-                crate::webkit::page::flush_history();
-            }
+            EngineEvent::WillShutDown => crate::webkit::page::flush_history(),
             EngineEvent::QuitCancelled => {
                 self.quit_cancelled_by_engine();
                 if !self.is_shutting_down() {
                     self.control_quit_cancelled();
-                    self.hidden_resume();
+                    self.hidden_wake();
                 }
             }
             EngineEvent::EventsDropped { count, resync } => {

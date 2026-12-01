@@ -268,6 +268,7 @@ fn allow_ads(c: &AppCoordinator, _: u64, p: Value, done: Done) {
             .upgrade()
             .ok_or_else(|| failed(crate::ipc::LEFT_BEFORE_ANSWER))?;
         let (enabled, mut allowed) = ad_blocker_now(&c)?;
+        let _write = crate::request_ticket::admit_write()?;
         let written = c.content_blocker_command(ContentBlockerCommand::SetAllowed {
             host: site.clone(),
             allowed: true,

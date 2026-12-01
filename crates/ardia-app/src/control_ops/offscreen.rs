@@ -30,36 +30,29 @@ const CLOSED_IT: &str = "Ardia couldn't take that tab off-screen, and closed it.
 #[derive(Default)]
 pub struct Offscreen {
     served: bool,
-    epoch: u64,
-    schedules: u64,
-    scheduled: Option<u64>,
-}
-
-impl Offscreen {
-    fn owns(&self, epoch: u64, schedule: u64) -> bool {
-        self.scheduled == Some(schedule) && self.epoch == epoch
-    }
-
-    fn release(&mut self, schedule: u64) {
-        if self.scheduled == Some(schedule) {
-            self.scheduled = None;
-        }
-    }
 }
 
 #[derive(Default)]
 pub struct ControlIdle {
     connections: u64,
     idle_since: Option<Instant>,
+    clock: crate::clock::Clock,
 }
 
 impl ControlIdle {
+    pub fn with_clock(clock: crate::clock::Clock) -> Self {
+        Self {
+            clock,
+            ..Self::default()
+        }
+    }
+
     pub fn note(&mut self, payload: &Value) {
         let connections = connections_in(payload);
         if connections > 0 {
             self.idle_since = None;
         } else if self.connections > 0 || self.idle_since.is_none() {
-            self.idle_since = Some(Instant::now());
+            self.idle_since = Some(self.clock.now());
         }
         self.connections = connections;
     }
@@ -68,10 +61,13 @@ impl ControlIdle {
         if self.connections > 0 {
             return None;
         }
-        Some(
-            self.idle_since
-                .map_or(Duration::MAX, |since| since.elapsed()),
-        )
+        Some(self.idle_since.map_or(Duration::MAX, |since| {
+            self.clock.now().saturating_duration_since(since)
+        }))
+    }
+
+    pub fn idle_since(&self) -> Option<Instant> {
+        (self.connections == 0).then_some(self.idle_since).flatten()
     }
 }
 
@@ -119,12 +115,16 @@ fn shown(c: &AppCoordinator, tab: &TabId) -> bool {
     active || in_split || hosted
 }
 
-async fn within<T>(deadline: Instant, reply: impl std::future::Future<Output = T>) -> Option<T> {
+async fn within<T>(
+    clock: &crate::clock::Clock,
+    deadline: Instant,
+    reply: impl std::future::Future<Output = T>,
+) -> Option<T> {
     let mut reply = Box::pin(reply);
     if let std::task::Poll::Ready(answer) = futures::poll!(reply.as_mut()) {
         return Some(answer);
     }
-    let left = deadline.saturating_duration_since(Instant::now());
+    let left = deadline.saturating_duration_since(clock.now());
     match futures::future::select(reply, Box::pin(timer(left))).await {
         futures::future::Either::Left((answer, _)) => Some(answer),
         futures::future::Either::Right(_) => None,
@@ -179,10 +179,11 @@ async fn adoption(
     engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
     window: EngineWindowId,
     tab: EngineTabId,
+    clock: &crate::clock::Clock,
     deadline: Instant,
 ) -> Adoption {
     for _ in 0..ADOPT_TRIES {
-        if Instant::now() >= deadline {
+        if clock.now() >= deadline {
             return Adoption::Busy;
         }
         match engine.can_adopt_tab(window, tab) {
@@ -201,10 +202,14 @@ fn take_off_screen(
     tab: &TabId,
     engine_tab: EngineTabId,
     window: EngineWindowId,
+    _write: crate::request_ticket::WriteToken,
 ) -> Result<Value, ControlError> {
     let Some(engine) = c.engine() else {
         return Err(refused(NO_PAGE));
     };
+    if !c.may_close_hidden() {
+        return Err(ControlError::new("failed", STOPPED));
+    }
     if shown(c, tab) {
         return Err(refused(SHOWN));
     }
@@ -247,8 +252,9 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     if shown(c, &tab) {
         return done(Err(refused(SHOWN)));
     }
+    let clock = c.clock();
     let deadline = crate::request_ticket::current()
-        .map_or_else(|| Instant::now() + METHOD_WAIT, |ticket| ticket.deadline());
+        .map_or_else(|| clock.now() + METHOD_WAIT, |ticket| ticket.deadline());
     let serving = Serving::new(c, connection, "offscreen");
     let (Some(engine), Some(engine_tab)) = (c.engine(), c.engine_tab(&tab)) else {
         return done(Err(refused(NO_PAGE)));
@@ -268,7 +274,7 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     );
     let weak = c.weak();
     c.spawn(async move {
-        let Some(owns) = within(deadline, owns).await else {
+        let Some(owns) = within(&clock, deadline, owns).await else {
             return done(Err(refused(COULDNT)));
         };
         let owner = match owns {
@@ -307,7 +313,7 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         };
         let window = reservation.window;
         drop(coordinator);
-        let found = adoption(&engine, window, engine_tab, deadline).await;
+        let found = adoption(&engine, window, engine_tab, &clock, deadline).await;
         let Some(coordinator) = weak.upgrade() else {
             return done(Err(ControlError::new("failed", STOPPED)));
         };
@@ -320,7 +326,7 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             &json!({ "tab": info.tab_id }).to_string(),
         );
         drop(coordinator);
-        let Some(recheck) = within(deadline, recheck).await else {
+        let Some(recheck) = within(&clock, deadline, recheck).await else {
             return done(Err(refused(COULDNT)));
         };
         match recheck {
@@ -339,86 +345,40 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         if !serving.serving() {
             return done(Err(ControlError::new("failed", STOPPED)));
         }
-        if Instant::now() >= deadline {
+        let Ok(write) = crate::request_ticket::admit_write() else {
             return done(Err(refused(COULDNT)));
-        }
+        };
         if coordinator.engine_tab(&tab) != Some(engine_tab)
             || !eligible_tab(&coordinator.store().snapshot(), tab.as_str())
         {
             return done(Err(ControlError::new("no_window", NO_SUCH_TAB)));
         }
-        done(take_off_screen(&coordinator, &tab, engine_tab, window));
+        done(take_off_screen(
+            &coordinator,
+            &tab,
+            engine_tab,
+            window,
+            write,
+        ));
         drop(reservation);
     });
 }
 
 pub fn note_connections(c: &AppCoordinator, payload: &Value) {
     if connections_in(payload) > 0 {
-        with_book(c, |book| {
-            book.served = true;
-            book.epoch += 1;
-            book.scheduled = None;
-        });
+        with_book(c, |book| book.served = true);
         c.hidden_reconnected();
         return;
     }
-    let armed = with_book(c, |book| {
-        if !book.served || book.scheduled.is_some() {
-            return None;
-        }
-        book.schedules += 1;
-        book.scheduled = Some(book.schedules);
-        Some((book.epoch, book.schedules))
-    });
-    let Some((epoch, schedule)) = armed else {
-        return;
-    };
-    let weak = c.weak();
-    c.spawn(async move {
-        let mut wait = CLOSE_AFTER;
-        loop {
-            let _ = timer(wait).await;
-            let Some(coordinator) = weak.upgrade() else {
-                return;
-            };
-            if !with_book(&coordinator, |book| book.owns(epoch, schedule)) {
-                return;
-            }
-            let Some(engine) = coordinator.engine() else {
-                return;
-            };
-            let status = engine.call_service("ac_cli_control", "", "{}");
-            drop(coordinator);
-            let live = status
-                .await
-                .ok()
-                .and_then(|s| s.get("connections").and_then(Value::as_u64))
-                .unwrap_or(0);
-            let Some(coordinator) = weak.upgrade() else {
-                return;
-            };
-            if !with_book(&coordinator, |book| book.owns(epoch, schedule)) {
-                return;
-            }
-            match coordinator.feed.control_idle_for() {
-                Some(idle) if live == 0 && idle < CLOSE_AFTER => {
-                    wait = CLOSE_AFTER - idle;
-                    continue;
-                }
-                Some(_) if live == 0 => {}
-                _ => {
-                    with_book(&coordinator, |book| book.release(schedule));
-                    return;
-                }
-            }
-            with_book(&coordinator, |book| {
-                book.release(schedule);
-                book.served = false;
-            });
-            coordinator.begin_offscreen_cleanup();
-            return;
-        }
-    });
+    c.arm_hidden_timer();
+}
+
+pub(crate) fn served(c: &AppCoordinator) -> bool {
+    with_book(c, |book| book.served)
+}
+
+pub(crate) fn cleanup_began(c: &AppCoordinator) {
+    with_book(c, |book| book.served = false);
 }
 
 pub const METHODS: &[SocketMethod] = &[SocketMethod {

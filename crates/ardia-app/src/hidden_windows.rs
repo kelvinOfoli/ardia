@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use ardia_engine::{EngineProfileId, EngineTabId, EngineWindowId};
+use ardia_engine::{BrowserEngine, EngineProfileId, EngineTabId, EngineWindowId};
 
 use crate::coordinator::AppCoordinator;
 
@@ -43,8 +43,9 @@ pub struct Hidden {
     pub purpose: Purpose,
     pub state: State,
     pub tabs: HashSet<EngineTabId>,
-    next_ask: Option<Instant>,
+    next_check: Option<Instant>,
     wait: Duration,
+    asks: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,16 +70,22 @@ pub struct Gone {
     pub last_of_profile: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    Ask,
+    Wait,
+}
+
 #[derive(Default)]
 pub struct HiddenWindows {
     windows: HashMap<EngineWindowId, Hidden>,
     asked: HashSet<(EngineWindowId, EngineTabId)>,
-    will_close: HashSet<EngineTabId>,
+    will_close: HashSet<(EngineWindowId, EngineTabId)>,
     cleanup_wanted: bool,
+    idle_checked: Option<Instant>,
     armed: Option<(Instant, u64)>,
     generation: u64,
     timers_off: bool,
-    paused: bool,
 }
 
 impl HiddenWindows {
@@ -108,8 +115,9 @@ impl HiddenWindows {
             purpose,
             state: State::Idle,
             tabs: HashSet::new(),
-            next_ask: None,
+            next_check: None,
             wait: FIRST_RETRY,
+            asks: 0,
         });
     }
 
@@ -153,84 +161,132 @@ impl HiddenWindows {
     }
 
     pub fn tab_will_close(&mut self, tab: EngineTabId) {
-        if self
-            .windows
-            .values()
-            .any(|hidden| hidden.tabs.contains(&tab))
-        {
-            self.will_close.insert(tab);
-        }
+        self.will_close.extend(
+            self.windows
+                .iter()
+                .filter(|(_, hidden)| hidden.tabs.contains(&tab))
+                .map(|(window, _)| (*window, tab)),
+        );
     }
 
-    pub fn tab_out(
-        &mut self,
-        window: EngineWindowId,
-        tab: EngineTabId,
-        now: Instant,
-    ) -> (Option<TabOut>, Vec<Ask>) {
-        let closed = self.will_close.remove(&tab);
-        let asked = self.asked.remove(&(window, tab));
-        let Some(hidden) = self.windows.get_mut(&window) else {
-            return (None, Vec::new());
-        };
+    pub fn tab_out(&mut self, window: EngineWindowId, tab: EngineTabId) -> Option<TabOut> {
+        let hidden = self.windows.get_mut(&window)?;
         if !hidden.tabs.remove(&tab) {
-            return (None, Vec::new());
+            return None;
         }
-        let out = TabOut {
-            left: if closed { Left::Closed } else { Left::Moved },
+        let purpose = hidden.purpose;
+        Some(self.left(window, tab, purpose))
+    }
+
+    fn left(&mut self, window: EngineWindowId, tab: EngineTabId, purpose: Purpose) -> TabOut {
+        let closed = self.will_close.remove(&(window, tab));
+        let asked = self.asked.remove(&(window, tab));
+        TabOut {
+            left: if closed {
+                Left::Closed
+            } else {
+                Left::Unconfirmed(tab)
+            },
             asked,
-            purpose: hidden.purpose,
-        };
-        let mut asks = Vec::new();
-        if hidden.state == State::Closing && hidden.tabs.is_empty() {
-            hidden.next_ask = Some(now + hidden.wait);
-            asks.push(Ask::CloseWindow(window));
+            purpose,
         }
-        asks.extend(self.close_if_idle_and_empty(window, now));
-        (Some(out), asks)
     }
 
-    fn close_if_idle_and_empty(&mut self, window: EngineWindowId, now: Instant) -> Vec<Ask> {
-        if self.idle_and_empty(window) {
-            return self.close(window, now);
-        }
-        Vec::new()
-    }
-
-    pub fn close(&mut self, window: EngineWindowId, now: Instant) -> Vec<Ask> {
+    pub fn settle(&mut self, window: EngineWindowId, tabs: &[EngineTabId]) -> Vec<TabOut> {
         let Some(hidden) = self.windows.get_mut(&window) else {
             return Vec::new();
         };
-        if matches!(hidden.state, State::Reserved(_)) {
-            return Vec::new();
-        }
-        hidden.state = State::Closing;
-        hidden.wait = FIRST_RETRY;
-        hidden.next_ask = Some(now + FIRST_RETRY);
-        let hidden = hidden.clone();
-        vec![Self::ask_for(window, &hidden, &mut self.asked)]
+        let listed: HashSet<EngineTabId> = tabs.iter().copied().collect();
+        let mut gone: Vec<EngineTabId> = hidden.tabs.difference(&listed).copied().collect();
+        gone.sort_by_key(|tab| tab.get());
+        let purpose = hidden.purpose;
+        hidden.tabs = listed;
+        gone.into_iter()
+            .map(|tab| self.left(window, tab, purpose))
+            .collect()
     }
 
-    fn ask_for(
-        window: EngineWindowId,
-        hidden: &Hidden,
-        asked: &mut HashSet<(EngineWindowId, EngineTabId)>,
-    ) -> Ask {
+    pub fn close(&mut self, window: EngineWindowId, now: Instant) -> bool {
+        let Some(hidden) = self.windows.get_mut(&window) else {
+            return false;
+        };
+        match hidden.state {
+            State::Reserved(_) => false,
+            State::Closing => true,
+            State::Idle => {
+                hidden.state = State::Closing;
+                hidden.wait = FIRST_RETRY;
+                hidden.asks = 0;
+                hidden.next_check = Some(now);
+                true
+            }
+        }
+    }
+
+    pub fn wake(&mut self, window: EngineWindowId, now: Instant) {
+        if let Some(hidden) = self.windows.get_mut(&window)
+            && hidden.state == State::Closing
+        {
+            hidden.next_check = Some(now);
+        }
+    }
+
+    pub fn wake_all(&mut self, now: Instant) {
+        let closing: Vec<EngineWindowId> = self.windows_in(State::Closing);
+        for window in closing {
+            self.wake(window, now);
+        }
+    }
+
+    pub fn due(&self, window: EngineWindowId, now: Instant) -> Option<Due> {
+        let hidden = self.windows.get(&window)?;
+        if hidden.state != State::Closing {
+            return None;
+        }
+        Some(if hidden.next_check.is_none_or(|at| at <= now) {
+            Due::Ask
+        } else {
+            Due::Wait
+        })
+    }
+
+    pub fn due_windows(&self, now: Instant) -> Vec<EngineWindowId> {
+        self.windows_in(State::Closing)
+            .into_iter()
+            .filter(|window| self.due(*window, now) == Some(Due::Ask))
+            .collect()
+    }
+
+    pub fn defer(&mut self, window: EngineWindowId, now: Instant) {
+        if let Some(hidden) = self.windows.get_mut(&window)
+            && hidden.state == State::Closing
+        {
+            hidden.next_check = Some(now + hidden.wait);
+        }
+    }
+
+    pub fn ask(&mut self, window: EngineWindowId, now: Instant) -> Option<(Ask, bool)> {
+        let hidden = self.windows.get_mut(&window)?;
+        if hidden.state != State::Closing {
+            return None;
+        }
+        hidden.next_check = Some(now + hidden.wait);
+        hidden.wait = (hidden.wait * 2).min(LONGEST_RETRY);
+        hidden.asks += 1;
+        let again = hidden.asks > 1;
         if hidden.tabs.is_empty() {
-            return Ask::CloseWindow(window);
+            return Some((Ask::CloseWindow(window), again));
         }
         let mut tabs: Vec<EngineTabId> = hidden.tabs.iter().copied().collect();
         tabs.sort_by_key(|tab| tab.get());
-        asked.extend(tabs.iter().map(|tab| (window, *tab)));
-        Ask::CloseTabs(tabs)
+        self.asked.extend(tabs.iter().map(|tab| (window, *tab)));
+        Some((Ask::CloseTabs(tabs), again))
     }
 
     pub fn closed(&mut self, window: EngineWindowId) -> Option<Gone> {
         let hidden = self.windows.remove(&window)?;
         self.asked.retain(|(owner, _)| *owner != window);
-        for tab in &hidden.tabs {
-            self.will_close.remove(tab);
-        }
+        self.will_close.retain(|(owner, _)| *owner != window);
         let last_of_profile = !self
             .windows
             .values()
@@ -243,86 +299,11 @@ impl HiddenWindows {
         })
     }
 
-    pub fn due(&mut self, now: Instant) -> Vec<(Purpose, Ask)> {
-        if self.paused {
-            return Vec::new();
-        }
-        let mut asks = Vec::new();
-        let mut windows: Vec<EngineWindowId> = self.windows.keys().copied().collect();
-        windows.sort_by_key(|window| window.get());
-        for window in windows {
-            let Some(hidden) = self.windows.get_mut(&window) else {
-                continue;
-            };
-            if hidden.state != State::Closing || hidden.next_ask.is_some_and(|at| at > now) {
-                continue;
-            }
-            hidden.wait = (hidden.wait * 2).min(LONGEST_RETRY);
-            hidden.next_ask = Some(now + hidden.wait);
-            let hidden = hidden.clone();
-            asks.push((
-                hidden.purpose,
-                Self::ask_for(window, &hidden, &mut self.asked),
-            ));
-        }
-        asks
-    }
-
-    pub fn hurry(&mut self, now: Instant) {
-        for hidden in self.windows.values_mut() {
-            if hidden.state == State::Closing {
-                hidden.wait = FIRST_RETRY;
-                hidden.next_ask = Some(now);
-            }
-        }
-    }
-
-    pub fn listed(
-        &mut self,
-        window: EngineWindowId,
-        tabs: &[EngineTabId],
-        now: Instant,
-    ) -> (Vec<TabOut>, Vec<Ask>) {
-        let Some(hidden) = self.windows.get_mut(&window) else {
-            return (Vec::new(), Vec::new());
-        };
-        let listed: HashSet<EngineTabId> = tabs.iter().copied().collect();
-        let gone: Vec<EngineTabId> = hidden.tabs.difference(&listed).copied().collect();
-        let purpose = hidden.purpose;
-        hidden.tabs = listed;
-        let mut asks = Vec::new();
-        if hidden.state == State::Closing && hidden.tabs.is_empty() && !gone.is_empty() {
-            hidden.next_ask = Some(now + hidden.wait);
-            asks.push(Ask::CloseWindow(window));
-        }
-        let outs = gone
-            .into_iter()
-            .map(|tab| {
-                let asked = self.asked.remove(&(window, tab));
-                let closed = self.will_close.remove(&tab);
-                TabOut {
-                    left: if closed {
-                        Left::Closed
-                    } else {
-                        Left::Unconfirmed(tab)
-                    },
-                    asked,
-                    purpose,
-                }
-            })
-            .collect();
-        asks.extend(self.close_if_idle_and_empty(window, now));
-        (outs, asks)
-    }
-
     pub fn next_due(&self) -> Option<Instant> {
-        if self.paused {
-            return None;
-        }
         self.windows
             .values()
             .filter(|hidden| hidden.state == State::Closing)
-            .filter_map(|hidden| hidden.next_ask)
+            .filter_map(|hidden| hidden.next_check)
             .min()
     }
 
@@ -330,6 +311,17 @@ impl HiddenWindows {
         self.windows
             .values()
             .any(|hidden| hidden.profile == profile)
+    }
+
+    fn windows_in(&self, state: State) -> Vec<EngineWindowId> {
+        let mut found: Vec<EngineWindowId> = self
+            .windows
+            .iter()
+            .filter(|(_, hidden)| hidden.state == state)
+            .map(|(window, _)| *window)
+            .collect();
+        found.sort_by_key(|window| window.get());
+        found
     }
 
     pub fn windows_of(
@@ -389,7 +381,7 @@ fn add(field: &'static str, by: u64) {
     ardia_telemetry::counts::add_for(consent.as_ref(), field, by);
 }
 
-fn confirmed(engine: &dyn ardia_engine::BrowserEngine, out: TabOut) -> TabOut {
+fn confirmed(engine: &dyn BrowserEngine, out: TabOut) -> TabOut {
     let Left::Unconfirmed(tab) = out.left else {
         return out;
     };
@@ -424,6 +416,17 @@ impl AppCoordinator {
             book.timers_off = !on;
             book.armed = None;
         });
+    }
+
+    pub(crate) fn may_close_hidden(&self) -> bool {
+        !self.is_shutting_down()
+    }
+
+    pub(crate) fn hidden_window_open(&self, window: EngineWindowId) -> bool {
+        self.hidden_state(window).is_some()
+            && self
+                .engine()
+                .is_some_and(|engine| engine.window_info(window).is_ok())
     }
 
     #[cfg(test)]
@@ -488,7 +491,7 @@ impl AppCoordinator {
         if cleaning {
             self.close_hidden(window);
         } else {
-            self.close_hidden_if_idle_and_empty(window);
+            self.check_hidden(window);
         }
     }
 
@@ -497,8 +500,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn close_hidden(&self, window: EngineWindowId) {
-        let asks = self.hidden(|book| book.close(window, Instant::now()));
-        self.ask_engine(asks);
+        let now = self.clock_now();
+        if self.hidden(|book| book.close(window, now)) {
+            self.check_hidden(window);
+        }
     }
 
     pub(crate) fn close_hidden_if_idle_and_empty(&self, window: EngineWindowId) {
@@ -508,15 +513,17 @@ impl AppCoordinator {
     }
 
     pub fn begin_offscreen_cleanup(&self) {
-        let now = Instant::now();
-        let asks = self.hidden(|book| {
+        let now = self.clock_now();
+        let closing = self.hidden(|book| {
             book.cleanup_wanted = true;
             book.windows_of(None, Some(Purpose::Offscreen))
                 .into_iter()
-                .flat_map(|window| book.close(window, now))
-                .collect::<Vec<Ask>>()
+                .filter(|window| book.close(*window, now))
+                .collect::<Vec<EngineWindowId>>()
         });
-        self.ask_engine(asks);
+        for window in closing {
+            self.check_hidden(window);
+        }
     }
 
     pub(crate) fn hidden_profile_busy(&self, profile: EngineProfileId) -> bool {
@@ -531,78 +538,98 @@ impl AppCoordinator {
 
     pub(crate) fn hidden_reconnected(&self) {
         self.hidden(|book| book.cleanup_wanted = false);
-        self.relist_hidden_windows(false);
-        let now = Instant::now();
-        self.hidden(|book| book.hurry(now));
-        self.tick_hidden_windows_at(now);
     }
 
     pub(crate) fn hidden_reconcile(&self) {
-        self.relist_hidden_windows(true);
-        self.tick_hidden_windows_at(Instant::now());
-    }
-
-    fn relist_hidden_windows(&self, trust_absence: bool) {
-        let Some(engine) = self.engine() else {
-            return;
-        };
-        let owned: Vec<(EngineWindowId, EngineProfileId)> = self.hidden(|book| {
+        let now = self.clock_now();
+        let owned = self.hidden(|book| {
+            book.wake_all(now);
             book.windows_of(None, None)
-                .into_iter()
-                .filter_map(|window| book.get(window).map(|hidden| (window, hidden.profile)))
-                .collect()
         });
-        for (window, profile) in owned {
-            if trust_absence {
-                match engine.window_info(window) {
-                    Err(problem) if problem.is_gone() => {
-                        self.hidden_window_closed(window);
-                        continue;
-                    }
-                    Err(_) => continue,
-                    Ok(_) => {}
-                }
-            }
-            if let Ok(tabs) = engine.tabs_for_profile(window, profile) {
-                let (outs, asks) = self.hidden(|book| book.listed(window, &tabs, Instant::now()));
-                outs.into_iter()
-                    .map(|out| confirmed(engine.as_ref(), out))
-                    .for_each(count_tab_out);
-                self.ask_engine(asks);
-            }
+        for window in owned {
+            self.check_hidden(window);
         }
+        self.arm_hidden_timer();
     }
 
-    pub fn tick_hidden_windows_at(&self, now: Instant) {
-        if self.is_shutting_down() {
-            self.hidden(|book| book.paused = true);
-            return;
-        }
-        let due = self.hidden(|book| book.due(now));
-        add(
-            "cli_offscreen_close_reasks",
-            due.iter()
-                .filter(|(purpose, _)| *purpose == Purpose::Offscreen)
-                .map(|(_, ask)| ask.items())
-                .sum(),
-        );
-        self.ask_engine(due.into_iter().map(|(_, ask)| ask).collect());
-    }
-
-    pub(crate) fn hidden_resume(&self) {
-        let now = Instant::now();
-        self.hidden(|book| {
-            book.paused = false;
-            book.hurry(now);
-        });
+    pub(crate) fn hidden_wake(&self) {
+        let now = self.clock_now();
+        self.hidden(|book| book.wake_all(now));
         self.tick_hidden_windows_at(now);
     }
 
+    pub fn tick_hidden_windows_at(&self, now: Instant) {
+        self.offscreen_idle_check(now);
+        for window in self.hidden(|book| book.due_windows(now)) {
+            self.check_hidden_at(window, now);
+        }
+        self.arm_hidden_timer();
+    }
+
+    fn check_hidden(&self, window: EngineWindowId) {
+        self.check_hidden_at(window, self.clock_now());
+        self.arm_hidden_timer();
+    }
+
+    fn check_hidden_at(&self, window: EngineWindowId, now: Instant) {
+        let Some((profile, purpose)) = self.hidden(|book| {
+            book.get(window)
+                .map(|hidden| (hidden.profile, hidden.purpose))
+        }) else {
+            return;
+        };
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        match engine.window_info(window) {
+            Err(problem) if problem.is_gone() => return self.hidden_window_gone(window),
+            Err(_) => return self.hidden(|book| book.defer(window, now)),
+            Ok(_) => {}
+        }
+        if let Ok(tabs) = engine.tabs_for_profile(window, profile) {
+            for out in self.hidden(|book| book.settle(window, &tabs)) {
+                count_tab_out(confirmed(engine.as_ref(), out));
+            }
+        }
+        if self.hidden(|book| book.idle_and_empty(window)) {
+            self.hidden(|book| book.close(window, now));
+        }
+        if self.hidden(|book| book.due(window, now)) != Some(Due::Ask) {
+            return;
+        }
+        let attached = purpose == Purpose::Offscreen && self.feed.control_idle_for().is_none();
+        if !self.may_close_hidden() || attached {
+            return self.hidden(|book| book.defer(window, now));
+        }
+        let Some((ask, again)) = self.hidden(|book| book.ask(window, now)) else {
+            return;
+        };
+        if again && purpose == Purpose::Offscreen {
+            add("cli_offscreen_close_reasks", ask.items());
+        }
+        match ask {
+            Ask::CloseTabs(tabs) => {
+                for tab in tabs {
+                    let _ = engine.close(tab);
+                }
+            }
+            Ask::CloseWindow(window) => {
+                let _ = engine.close_window(window);
+            }
+        }
+    }
+
     pub(crate) fn hidden_tab_inserted(&self, window: EngineWindowId, tab: EngineTabId) {
-        let closing = self
-            .hidden(|book| book.tab_in(window, tab) && book.state(window) == Some(State::Closing));
+        let now = self.clock_now();
+        let closing = self.hidden(|book| {
+            let ours = book.tab_in(window, tab) && book.state(window) == Some(State::Closing);
+            if ours {
+                book.wake(window, now);
+            }
+            ours
+        });
         if closing {
-            self.close_hidden(window);
+            self.check_hidden(window);
         }
     }
 
@@ -611,14 +638,31 @@ impl AppCoordinator {
     }
 
     pub(crate) fn hidden_tab_removed(&self, window: EngineWindowId, tab: EngineTabId) {
-        let (out, asks) = self.hidden(|book| book.tab_out(window, tab, Instant::now()));
-        if let Some(out) = out {
-            count_tab_out(out);
+        let now = self.clock_now();
+        let Some(out) = self.hidden(|book| {
+            let out = book.tab_out(window, tab)?;
+            book.wake(window, now);
+            Some(out)
+        }) else {
+            return;
+        };
+        if let Some(engine) = self.engine() {
+            count_tab_out(confirmed(engine.as_ref(), out));
         }
-        self.ask_engine(asks);
+        self.check_hidden(window);
     }
 
     pub(crate) fn hidden_window_closed(&self, window: EngineWindowId) {
+        let now = self.clock_now();
+        if self.hidden(|book| {
+            book.wake(window, now);
+            book.get(window).is_some()
+        }) {
+            self.check_hidden(window);
+        }
+    }
+
+    fn hidden_window_gone(&self, window: EngineWindowId) {
         let Some(gone) = self.hidden(|book| book.closed(window)) else {
             return;
         };
@@ -634,37 +678,69 @@ impl AppCoordinator {
         }
     }
 
-    fn ask_engine(&self, asks: Vec<Ask>) {
-        if self.is_shutting_down() {
-            self.hidden(|book| book.paused = true);
-            return;
+    fn offscreen_idle_deadline(&self) -> Option<Instant> {
+        if !crate::control_ops::offscreen::served(self) || self.hidden(|book| book.cleanup_wanted) {
+            return None;
         }
-        if let (false, Some(engine)) = (asks.is_empty(), self.engine()) {
-            for ask in asks {
-                match ask {
-                    Ask::CloseTabs(tabs) => {
-                        for tab in tabs {
-                            let _ = engine.close(tab);
-                        }
-                    }
-                    Ask::CloseWindow(window) => {
-                        let _ = engine.close_window(window);
-                    }
-                }
-            }
+        let since = self.feed.control_idle_since()?;
+        if self.hidden(|book| book.idle_checked == Some(since)) {
+            return None;
         }
-        self.arm_hidden_timer();
+        Some(since + crate::control_ops::offscreen::CLOSE_AFTER)
     }
 
-    fn arm_hidden_timer(&self) {
-        let Some(at) = self.hidden(|book| book.next_due()) else {
+    fn offscreen_idle_check(&self, now: Instant) {
+        let Some(at) = self.offscreen_idle_deadline() else {
+            return;
+        };
+        if at > now {
+            return;
+        }
+        let (Some(engine), Some(since)) = (self.engine(), self.feed.control_idle_since()) else {
+            return;
+        };
+        self.hidden(|book| book.idle_checked = Some(since));
+        let status = engine.call_service("ac_cli_control", "", "{}");
+        let weak = self.weak();
+        crate::request_ticket::under(None, || {
+            self.spawn(async move {
+                let live = status
+                    .await
+                    .ok()
+                    .and_then(|status| {
+                        status
+                            .get("connections")
+                            .and_then(serde_json::Value::as_u64)
+                    })
+                    .unwrap_or(0);
+                let Some(coordinator) = weak.upgrade() else {
+                    return;
+                };
+                let still_idle = coordinator.feed.control_idle_since() == Some(since);
+                if live == 0 && still_idle {
+                    crate::control_ops::offscreen::cleanup_began(&coordinator);
+                    coordinator.begin_offscreen_cleanup();
+                }
+            });
+        });
+    }
+
+    pub(crate) fn arm_hidden_timer(&self) {
+        let next = [
+            self.hidden(|book| book.next_due()),
+            self.offscreen_idle_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let Some(at) = next else {
             return;
         };
         let Some(generation) = self.hidden(|book| book.arm(at)) else {
             return;
         };
         let weak = self.weak();
-        let wait = at.saturating_duration_since(Instant::now());
+        let wait = at.saturating_duration_since(self.clock_now());
         let consent = crate::counted::token();
         crate::request_ticket::under(None, || {
             self.spawn_under(consent, async move {
@@ -672,7 +748,8 @@ impl AppCoordinator {
                 if let Some(coordinator) = weak.upgrade()
                     && coordinator.hidden(|book| book.fire(generation))
                 {
-                    coordinator.tick_hidden_windows_at(Instant::now());
+                    let now = coordinator.clock_now();
+                    coordinator.tick_hidden_windows_at(now);
                 }
             });
         });
@@ -700,9 +777,10 @@ mod tests {
         let now = Instant::now();
         book.add(window(1), profile(1), Purpose::Offscreen);
         book.tab_in(window(1), tab(7));
+        assert!(book.close(window(1), now));
         assert_eq!(
-            book.close(window(1), now),
-            vec![Ask::CloseTabs(vec![tab(7)])]
+            book.ask(window(1), now),
+            Some((Ask::CloseTabs(vec![tab(7)]), false))
         );
         (book, now)
     }
@@ -713,7 +791,7 @@ mod tests {
         let now = Instant::now();
         book.add(window(1), profile(1), Purpose::Offscreen);
         assert!(book.reserve(window(1)));
-        assert!(book.close(window(1), now).is_empty());
+        assert!(!book.close(window(1), now));
         assert_eq!(book.usable(profile(1), Purpose::Offscreen), Some(window(1)));
         assert!(book.reserve(window(1)));
         assert_eq!(book.unreserve(window(1)), None);
@@ -722,20 +800,23 @@ mod tests {
     }
 
     #[test]
-    fn a_closing_window_asks_its_tabs_then_itself_and_is_gone_only_on_its_event() {
+    fn a_closing_window_asks_its_tabs_then_itself_and_is_gone_only_when_removed() {
         let (mut book, now) = closing_with_tab();
         assert_eq!(book.usable(profile(1), Purpose::Offscreen), None);
         book.tab_will_close(tab(7));
-        let (out, asks) = book.tab_out(window(1), tab(7), now);
         assert_eq!(
-            out,
+            book.tab_out(window(1), tab(7)),
             Some(TabOut {
                 left: Left::Closed,
                 asked: true,
                 purpose: Purpose::Offscreen
             })
         );
-        assert_eq!(asks, vec![Ask::CloseWindow(window(1))]);
+        book.wake(window(1), now);
+        assert_eq!(
+            book.ask(window(1), now),
+            Some((Ask::CloseWindow(window(1)), true))
+        );
         assert!(book.profile_busy(profile(1)), "asking isn't closing");
         let gone = book.closed(window(1)).expect("owned");
         assert!(gone.last_of_profile && gone.asked);
@@ -743,40 +824,49 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_leaving_another_window_never_leaves_ours() {
-        let (mut book, now) = closing_with_tab();
-        let (out, asks) = book.tab_out(window(9), tab(7), now);
-        assert_eq!(out, None);
-        assert!(asks.is_empty());
+    fn a_tab_leaving_another_window_never_leaves_ours_or_spends_its_close_mark() {
+        let (mut book, _) = closing_with_tab();
+        book.tab_will_close(tab(7));
+        assert_eq!(book.tab_out(window(9), tab(7)), None);
         assert!(
             book.get(window(1))
                 .is_some_and(|hidden| hidden.tabs.contains(&tab(7)))
         );
+        assert_eq!(
+            book.tab_out(window(1), tab(7)).map(|out| out.left),
+            Some(Left::Closed),
+            "the other window's removal left our close mark alone"
+        );
     }
 
     #[test]
-    fn a_tab_moved_out_is_not_a_close() {
+    fn a_tab_that_leaves_without_a_close_mark_is_unconfirmed_until_the_engine_answers() {
         let mut book = HiddenWindows::default();
-        let now = Instant::now();
         book.add(window(1), profile(1), Purpose::Offscreen);
         book.tab_in(window(1), tab(7));
-        let (out, _) = book.tab_out(window(1), tab(7), now);
-        assert_eq!(out.map(|out| out.left), Some(Left::Moved));
+        assert_eq!(
+            book.tab_out(window(1), tab(7)).map(|out| out.left),
+            Some(Left::Unconfirmed(tab(7)))
+        );
     }
 
     #[test]
     fn a_close_that_never_happens_is_asked_again_forever_on_a_growing_wait() {
         let (mut book, start) = closing_with_tab();
-        assert!(book.due(start).is_empty(), "not before the first wait");
+        assert!(
+            book.due_windows(start).is_empty(),
+            "not before the first wait"
+        );
         let mut at = start;
         let mut waits = Vec::new();
         for _ in 0..40 {
             let next = book.next_due().expect("still closing");
             waits.push(next - at);
             at = next;
+            assert_eq!(book.due_windows(at), vec![window(1)]);
             assert_eq!(
-                book.due(at),
-                vec![(Purpose::Offscreen, Ask::CloseTabs(vec![tab(7)]))]
+                book.ask(window(1), at),
+                Some((Ask::CloseTabs(vec![tab(7)]), true))
             );
         }
         assert_eq!(waits[0], FIRST_RETRY);
@@ -786,67 +876,35 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_book_asks_nothing_until_resumed() {
+    fn a_deferred_window_keeps_its_wait_and_a_wake_never_resets_it() {
         let (mut book, start) = closing_with_tab();
-        book.paused = true;
-        assert!(book.due(start + LONGEST_RETRY).is_empty());
-        assert_eq!(book.next_due(), None);
-        book.paused = false;
-        book.hurry(start);
-        assert_eq!(book.due(start).len(), 1);
+        let at = book.next_due().expect("closing");
+        book.ask(window(1), at);
+        let wait = book.get(window(1)).expect("owned").wait;
+        book.defer(window(1), at);
+        book.wake(window(1), at);
+        assert_eq!(book.due_windows(at), vec![window(1)]);
+        assert_eq!(book.get(window(1)).expect("owned").wait, wait);
+        assert!(at > start);
     }
 
     #[test]
-    fn a_reconnect_asks_every_closing_window_again_at_once_and_keeps_what_was_asked() {
-        let (mut book, start) = closing_with_tab();
-        let later = start + Duration::from_millis(10);
-        assert!(book.due(later).is_empty());
-        book.hurry(later);
-        assert_eq!(book.due(later).len(), 1);
-        book.tab_will_close(tab(7));
-        let (out, _) = book.tab_out(window(1), tab(7), later);
-        assert!(out.is_some_and(|out| out.asked));
-    }
-
-    #[test]
-    fn a_listing_without_a_tab_settles_it_and_closes_the_empty_window() {
-        let (mut book, now) = closing_with_tab();
-        let (outs, asks) = book.listed(window(1), &[], now);
-        assert_eq!(outs.len(), 1);
+    fn a_listing_settles_the_hints_without_ending_the_window() {
+        let (mut book, _) = closing_with_tab();
+        let outs = book.settle(window(1), &[tab(8)]);
         assert_eq!(
-            outs[0].left,
-            Left::Unconfirmed(tab(7)),
-            "an asked tab missing from a listing may have moved; only the engine can confirm"
+            outs,
+            vec![TabOut {
+                left: Left::Unconfirmed(tab(7)),
+                asked: true,
+                purpose: Purpose::Offscreen
+            }]
         );
-        assert_eq!(asks, vec![Ask::CloseWindow(window(1))]);
-        assert_eq!(
-            book.state(window(1)),
-            Some(State::Closing),
-            "only WindowClosed ends it"
-        );
-    }
-
-    #[test]
-    fn an_idle_window_left_empty_by_a_removal_or_a_listing_closes() {
-        let mut book = HiddenWindows::default();
-        let now = Instant::now();
-        book.add(window(1), profile(1), Purpose::Offscreen);
-        book.tab_in(window(1), tab(7));
-        book.add(window(2), profile(1), Purpose::Offscreen);
-        book.tab_in(window(2), tab(8));
-        assert_eq!(book.state(window(1)), Some(State::Idle));
-        let (_, asks) = book.tab_out(window(1), tab(7), now);
-        assert_eq!(asks, vec![Ask::CloseWindow(window(1))]);
         assert_eq!(book.state(window(1)), Some(State::Closing));
-        let (_, asks) = book.listed(window(2), &[], now);
-        assert_eq!(asks, vec![Ask::CloseWindow(window(2))]);
-        assert_eq!(book.state(window(2)), Some(State::Closing));
-        book.add(window(3), profile(1), Purpose::Offscreen);
-        assert!(book.reserve(window(3)));
-        book.tab_in(window(3), tab(9));
-        let (_, asks) = book.tab_out(window(3), tab(9), now);
-        assert!(asks.is_empty(), "a reserved window waits for its request");
-        assert_eq!(book.state(window(3)), Some(State::Reserved(1)));
+        assert!(
+            book.get(window(1))
+                .is_some_and(|hidden| hidden.tabs.contains(&tab(8)))
+        );
     }
 
     #[test]

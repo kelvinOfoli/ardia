@@ -316,6 +316,10 @@ fn delete(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
             return done(Err(failed(super::kit::STOPPED)));
         }
         if yes && !has_bound_folders(&c, &id) {
+            let _write = match crate::request_ticket::admit_write() {
+                Ok(write) => write,
+                Err(problem) => return done(Err(problem)),
+            };
             let _ = c.dispatch_action(Action::DeleteProfile {
                 profile: id.clone(),
             });

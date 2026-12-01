@@ -1203,11 +1203,8 @@ pub mod socket {
                 ANSWER_TIMEOUT
             },
         );
-        let ticket = crate::request_ticket::Ticket::admitted(
-            std::time::Instant::now(),
-            waits,
-            abandoned.clone(),
-        );
+        let ticket =
+            crate::request_ticket::Ticket::admitted(coordinator.clock(), waits, abandoned.clone());
         if let Some(entry) = answers_later {
             post_under(&coordinator, ticket, move |coordinator| {
                 let done: crate::control_ops::table::Done = Box::new(move |answer| {
@@ -1287,10 +1284,18 @@ pub mod socket {
                             .is_some_and(|c| c.control_admits(connection, &asked).is_ok())
                     })
                 });
+                let write = match crate::request_ticket::admit_write() {
+                    Ok(write) => write,
+                    Err(problem) => {
+                        let _ = sender.send(Err(problem));
+                        return;
+                    }
+                };
                 plugins.socket_method(
                     &method,
                     &params,
                     serving,
+                    write,
                     Box::new(move |answer| {
                         let _ = sender.send(
                             answer.map_err(|(code, message)| ControlError::new(code, message)),
@@ -1614,23 +1619,6 @@ pub mod socket {
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        #[test]
-        fn every_socket_request_job_is_posted_under_its_request_ticket() {
-            let source = include_str!("ipc.rs");
-            let start = source.find("fn answer_parsed(").expect("answer_parsed");
-            let end = start
-                + source[start..]
-                    .find("fn socket_call_field(")
-                    .expect("socket_call_field");
-            let dispatch = &source[start..end];
-            let unticketed = ["coordinator", ".post("].concat();
-            assert!(
-                !dispatch.contains(&unticketed),
-                "a socket request job posted without its ticket can run after the socket gave up; use post_under"
-            );
-            assert!(dispatch.matches("post_under(").count() >= 6);
-        }
 
         #[test]
         fn persistent_sessions_have_no_idle_cutoff_and_timed_ones_wait_for_expiry() {

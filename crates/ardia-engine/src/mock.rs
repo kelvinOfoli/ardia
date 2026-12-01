@@ -586,6 +586,11 @@ impl MockBrowserEngine {
         }
     }
 
+    pub fn remove_tab_losing_its_events(&self, tab: EngineTabId) {
+        let mut lost = Vec::new();
+        self.state.lock().remove_tab(tab, &mut lost);
+    }
+
     pub fn hold_window_closes(&self, window: EngineWindowId, held: bool) {
         let mut state = self.state.lock();
         if held {

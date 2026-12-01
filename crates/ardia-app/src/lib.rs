@@ -19,6 +19,7 @@ pub mod calendar;
 pub mod cast;
 pub mod child_cpu;
 pub mod cli;
+pub mod clock;
 pub mod close_warnings;
 pub mod config_problems;
 pub mod config_settings;

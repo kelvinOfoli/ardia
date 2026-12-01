@@ -586,6 +586,21 @@ impl AppCoordinator {
         reply
     }
 
+    pub fn hold_confirmations(&self) {
+        self.bridge.lock().confirm_hold.get_or_insert_with(Vec::new);
+    }
+
+    pub fn held_confirmations(&self) -> usize {
+        self.bridge.lock().confirm_hold.as_ref().map_or(0, Vec::len)
+    }
+
+    pub fn answer_held_confirmations(&self, yes: bool) {
+        let held = self.bridge.lock().confirm_hold.take().unwrap_or_default();
+        for answer in held {
+            let _ = answer.send(yes);
+        }
+    }
+
     pub fn ask_in_window(
         &self,
         window: &WindowId,
@@ -614,6 +629,16 @@ impl AppCoordinator {
             return reply;
         }
         let (answer, reply) = oneshot::channel();
+        let answer = {
+            let mut bridge = self.bridge.lock();
+            match bridge.confirm_hold.as_mut() {
+                Some(held) => {
+                    held.push(answer);
+                    return reply;
+                }
+                None => answer,
+            }
+        };
         #[cfg(target_os = "macos")]
         {
             use ardia_engine::macos::dialogs::Alert;

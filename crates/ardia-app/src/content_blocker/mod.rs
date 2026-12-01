@@ -453,8 +453,9 @@ impl AppCoordinator {
                 }
             },
             |window| {
-                let _ = engine.window_command(window, WindowCommand::SetInternal { on: true });
-                true
+                engine
+                    .window_command(window, WindowCommand::SetInternal { on: true })
+                    .is_ok()
             },
         )
         .ok_or_else(|| made_error.unwrap_or_else(|| "no hidden window".to_owned()))
@@ -521,7 +522,10 @@ impl AppCoordinator {
                 let unchanged = bridge.blocker.uses.get(&profile).copied() == Some(use_count);
                 (unchanged, bridge.blocker.lock_for(profile))
             };
-            if unchanged && let Some(_idle) = lock.try_lock() {
+            if unchanged
+                && me.may_close_hidden()
+                && let Some(_idle) = lock.try_lock()
+            {
                 me.close_blocker_page(profile);
                 me.close_blocker_window(profile);
             }
@@ -538,11 +542,14 @@ impl AppCoordinator {
         let lock = self.bridge.lock().blocker.lock_for(profile);
         async move {
             let _turn = lock.lock().await;
-            let deadline = Instant::now() + OP_SECONDS;
+            let deadline = upgrade(&me)?.clock_now() + OP_SECONDS;
             let mut attempts = ATTEMPTS;
             let mut held: Option<crate::hidden_windows::HiddenReservation> = None;
             let outcome = loop {
                 let coordinator = upgrade(&me)?;
+                if coordinator.clock_now() >= deadline {
+                    break Err("the call timed out".to_owned());
+                }
                 if !loads_profile
                     && !coordinator
                         .bridge
@@ -558,9 +565,10 @@ impl AppCoordinator {
                     Err(error) => break Err(error),
                 };
                 let origin = scripts::origin_of(&extension);
-                if held.as_ref().is_some_and(|reservation| {
-                    coordinator.hidden_state(reservation.window).is_none()
-                }) {
+                if held
+                    .as_ref()
+                    .is_some_and(|reservation| !coordinator.hidden_window_open(reservation.window))
+                {
                     held = None;
                 }
                 if held.is_none() {
@@ -581,7 +589,7 @@ impl AppCoordinator {
                 let attempt = match page_loaded(&me, tab, &origin).await {
                     Ok(()) => {
                         let coordinator = upgrade(&me)?;
-                        let left = deadline.saturating_duration_since(Instant::now());
+                        let left = deadline.saturating_duration_since(coordinator.clock_now());
                         let fail_next =
                             std::mem::take(&mut coordinator.bridge.lock().blocker.fail_next)
                                 && expression != "null";
@@ -622,9 +630,10 @@ impl AppCoordinator {
                             .loaded
                             .contains_key(&profile);
                         coordinator.close_blocker_page(profile);
+                        let now = coordinator.clock_now();
                         drop(coordinator);
                         if attempts > 0
-                            && Instant::now() < deadline
+                            && now < deadline
                             && loaded
                             && scripts::retriable(&error, on_own_page)
                         {

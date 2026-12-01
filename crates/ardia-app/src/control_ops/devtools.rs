@@ -179,6 +179,15 @@ fn send_args(connection: u64, session: i64, command: &Command, timeout: Option<&
     Value::Object(args)
 }
 
+fn devtools_send(
+    engine: &dyn ardia_engine::BrowserEngine,
+    profile: &str,
+    args: &Value,
+    _write: crate::request_ticket::WriteToken,
+) -> ardia_engine::Reply<Value> {
+    engine.call_service("ac_cli_devtools_send", profile, &args.to_string())
+}
+
 fn send(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let session = session_of(&params);
     let owned = match owned_session(connection, session) {
@@ -198,15 +207,14 @@ fn send(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let Some(engine) = c.engine() else {
         return done(Err(ControlError::new("failed", STOPPED)));
     };
-    let serving = Serving::new(c, connection, "devtools.send");
+    let write = match crate::request_ticket::admit_write() {
+        Ok(write) => write,
+        Err(problem) => return done(Err(problem)),
+    };
     let args = send_args(connection, session, &command, params.get("timeoutMs"));
-    let reply = engine.call_service("ac_cli_devtools_send", &owned.profile, &args.to_string());
+    let reply = devtools_send(engine.as_ref(), &owned.profile, &args, write);
     c.spawn(async move {
-        let answer = reply.await.map_err(engine_failure);
-        if let Err(problem) = serving.still() {
-            return done(Err(problem));
-        }
-        done(answer)
+        done(reply.await.map_err(engine_failure));
     });
 }
 
@@ -259,15 +267,19 @@ fn batch(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         let total = commands.len();
         let mut results = Vec::new();
         for command in &commands {
-            if let Err(problem) = serving.still() {
-                return done(Err(problem));
-            }
+            let write = match serving
+                .still()
+                .and_then(|_| crate::request_ticket::admit_write())
+            {
+                Ok(write) => write,
+                Err(problem) if results.is_empty() => return done(Err(problem)),
+                Err(_) => break,
+            };
             let outcome = match owned_session(connection, session) {
                 Err(problem) => Err(problem.message),
                 Ok(owned) => {
                     let args = send_args(connection, session, command, None);
-                    engine
-                        .call_service("ac_cli_devtools_send", &owned.profile, &args.to_string())
+                    devtools_send(engine.as_ref(), &owned.profile, &args, write)
                         .await
                         .map_err(|problem| problem.to_string())
                 }
@@ -281,9 +293,6 @@ fn batch(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
                     }
                 }
             }
-        }
-        if let Err(problem) = serving.still() {
-            return done(Err(problem));
         }
         let completed = results.iter().filter(|r| r.get("result").is_some()).count();
         let stopped = results.len() < total;

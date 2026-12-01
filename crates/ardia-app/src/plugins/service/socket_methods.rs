@@ -115,7 +115,14 @@ fn official_word(state: OfficialPluginState) -> &'static str {
 }
 
 impl PluginService {
-    pub fn socket_method(&self, method: &str, params: &Value, serving: Serving, done: SocketDone) {
+    pub fn socket_method(
+        &self,
+        method: &str,
+        params: &Value,
+        serving: Serving,
+        _write: crate::request_ticket::WriteToken,
+        done: SocketDone,
+    ) {
         if let Some(problem) = params_problem(method, params) {
             return done(Err(("bad_request", problem)));
         }

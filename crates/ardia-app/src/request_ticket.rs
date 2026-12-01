@@ -4,28 +4,51 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::clock::Clock;
+use crate::ipc::ControlError;
+
 pub const ANSWER_MARGIN: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub struct Ticket {
     deadline: Instant,
     abandoned: Arc<AtomicBool>,
+    clock: Clock,
 }
 
 impl Ticket {
-    pub fn admitted(at: Instant, wait: Duration, abandoned: Arc<AtomicBool>) -> Self {
+    pub fn admitted(clock: Clock, wait: Duration, abandoned: Arc<AtomicBool>) -> Self {
         Self {
-            deadline: at + wait.saturating_sub(ANSWER_MARGIN),
+            deadline: clock.now() + wait.saturating_sub(ANSWER_MARGIN),
             abandoned,
+            clock,
         }
     }
 
     pub fn live(&self) -> bool {
-        !self.abandoned.load(Ordering::Acquire) && Instant::now() < self.deadline
+        !self.abandoned.load(Ordering::Acquire) && self.clock.now() < self.deadline
     }
 
     pub fn deadline(&self) -> Instant {
         self.deadline
+    }
+
+    pub fn left(&self) -> Duration {
+        self.deadline.saturating_duration_since(self.clock.now())
+    }
+}
+
+#[must_use]
+pub struct WriteToken(());
+
+pub fn admit_write() -> Result<WriteToken, ControlError> {
+    if live() {
+        Ok(WriteToken(()))
+    } else {
+        Err(ControlError::new(
+            "failed",
+            crate::control_protocol::NO_ANSWER_IN_TIME,
+        ))
     }
 }
 
@@ -68,19 +91,32 @@ mod tests {
 
     #[test]
     fn a_ticket_dies_when_abandoned_or_past_its_deadline_and_follows_its_futures() {
+        let clock = Clock::default();
         let abandoned = Arc::new(AtomicBool::new(false));
-        let ticket = Ticket::admitted(Instant::now(), Duration::from_secs(10), abandoned.clone());
+        let ticket = Ticket::admitted(clock, Duration::from_secs(10), abandoned.clone());
         assert!(live(), "outside a request nothing is refused");
-        under(Some(ticket.clone()), || assert!(live()));
+        under(Some(ticket.clone()), || assert!(admit_write().is_ok()));
         let carried_live = carried(Some(ticket), async { live() });
         abandoned.store(true, Ordering::Release);
         assert!(!futures::executor::block_on(carried_live));
         assert!(live(), "the ticket ends with its scope");
-        let late = Ticket::admitted(
-            Instant::now() - Duration::from_secs(1),
-            Duration::from_millis(500),
-            Arc::default(),
-        );
-        assert!(!late.live());
+    }
+
+    #[test]
+    fn a_write_starts_only_before_the_deadline_on_the_injected_clock() {
+        let clock = Clock::default();
+        let start = Instant::now();
+        let at = Arc::new(parking_lot::Mutex::new(start));
+        let reading = at.clone();
+        clock.set(move || *reading.lock());
+        let ticket = Ticket::admitted(clock, Duration::from_secs(1), Arc::default());
+        under(Some(ticket.clone()), || assert!(admit_write().is_ok()));
+        *at.lock() = start + Duration::from_secs(1) - ANSWER_MARGIN;
+        under(Some(ticket), || {
+            assert!(
+                admit_write().is_err(),
+                "the margin before the deadline starts no write"
+            );
+        });
     }
 }
