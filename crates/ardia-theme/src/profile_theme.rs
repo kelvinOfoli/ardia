@@ -26,6 +26,7 @@ const MIN_BLACK_TEXT_CONTRAST: f64 = 3.0;
 const MIN_WHITE_TEXT_CONTRAST: f64 = 2.0;
 const MAX_FALLBACK_ALPHA: f32 = 0.5;
 const MAX_LINE_ALPHA: f32 = 0.3;
+const NEUTRAL_LOOK_CHROMA: f64 = 0.08;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -972,6 +973,46 @@ pub struct Glow {
     pub radius: f32,
 }
 
+fn ink_chroma(c: RgbaColor) -> f64 {
+    let [r, g, b, _] = c.to_u8().map(|v| f64::from(v) / 255.0);
+    r.max(g).max(b) - r.min(g).min(b)
+}
+
+fn look_go_button(roles: &mut ColorRoles, inks: &[RgbaColor]) {
+    let stock = tokens::roles(roles.dark);
+    let go = |r: &ColorRoles| [r.go_button, r.go_button_hover, r.go_button_pressed];
+    if go(roles) != go(stock) {
+        return;
+    }
+    let Some(vivid) = inks.iter().copied().reduce(|best, ink| {
+        if ink_chroma(ink) > ink_chroma(best) {
+            ink
+        } else {
+            best
+        }
+    }) else {
+        return;
+    };
+    let [r, g, b, _] = vivid.to_u8().map(|v| f64::from(v) / 255.0);
+    let (hue, _, _) = color::rgb_to_hsl(r, g, b);
+    let neutral = ink_chroma(vivid) < NEUTRAL_LOOK_CHROMA;
+    let retint = |c: RgbaColor| {
+        let (_, saturation, lightness) =
+            color::rgb_to_hsl(f64::from(c.r), f64::from(c.g), f64::from(c.b));
+        let (r, g, b) = color::hsl_to_rgb(hue, if neutral { 0.0 } else { saturation }, lightness);
+        RgbaColor::new(r as f32, g as f32, b as f32, c.a).quantized()
+    };
+    roles.go_button = retint(stock.go_button);
+    roles.go_button_hover = retint(stock.go_button_hover);
+    roles.go_button_pressed = retint(stock.go_button_pressed);
+}
+
+fn look_inks(accent: RgbaColor, palette: &[RgbaColor]) -> Vec<RgbaColor> {
+    std::iter::once(accent)
+        .chain(palette.iter().copied())
+        .collect()
+}
+
 fn backdrop_over(fill: RgbaColor, backdrop: RgbaColor) -> RgbaColor {
     fill.over(backdrop.opaque()).quantized()
 }
@@ -1147,7 +1188,13 @@ impl Theme {
         let palette = look.palette();
         let window_tint = look.opaque_tint(dark);
         let base = crate::theme_file::base_roles(dark);
+        let power_up_palette = if palette.len() > 1 {
+            palette
+        } else {
+            vec![palette.first().copied().unwrap_or(accent)]
+        };
         let mut roles = preset.roles;
+        look_go_button(&mut roles, &look_inks(accent, &power_up_palette));
         let tab_selected = if base.dark {
             tokens::ARC_SELECTED_FILL_DARK
         } else {
@@ -1210,11 +1257,7 @@ impl Theme {
             },
             window_tint,
             power_up_color: Some(accent),
-            power_up_palette: if palette.len() > 1 {
-                palette
-            } else {
-                vec![palette.first().copied().unwrap_or(accent)]
-            },
+            power_up_palette,
             custom: Some(Arc::clone(custom)),
         }
     }
@@ -1271,6 +1314,11 @@ impl Theme {
             return self.clone();
         }
         let mut roles = crate::theme_file::base_roles(!self.roles.dark);
+        if self.custom.is_some()
+            && let Some(accent) = self.power_up_color
+        {
+            look_go_button(&mut roles, &look_inks(accent, &self.power_up_palette));
+        }
         roles.tab_selected = self.roles.tab_selected;
         roles.pinned_selected_fill = self.roles.pinned_selected_fill;
         Theme {
@@ -1572,6 +1620,122 @@ mod tests {
         .unwrap();
         assert_eq!(skipped.look.stops.len(), 1);
         assert_eq!(skipped.look.stops[0].color.a, 1.0);
+    }
+
+    fn blue_black_theme() -> Arc<ProfileTheme> {
+        Arc::new(
+            ProfileTheme::sanitize(&json!({
+                "stops": [
+                    {"x": 0.2, "y": 0.3, "color": {"r": 0.1, "g": 0.25, "b": 0.85, "a": 1}},
+                    {"x": 0.8, "y": 0.7, "color": {"r": 0.02, "g": 0.03, "b": 0.08, "a": 1}}
+                ],
+                "intensity": 0.7, "mode": "auto"
+            }))
+            .unwrap(),
+        )
+    }
+
+    fn hue_of(c: RgbaColor) -> f64 {
+        color::rgb_to_hsl(f64::from(c.r), f64::from(c.g), f64::from(c.b)).0
+    }
+
+    fn hue_gap(a: f64, b: f64) -> f64 {
+        let d = (a - b).abs();
+        d.min(1.0 - d)
+    }
+
+    #[test]
+    fn a_custom_theme_tints_the_go_button_with_its_most_vivid_colour() {
+        let theme = blue_black_theme();
+        let blue = hue_of(RgbaColor::new(0.1, 0.25, 0.85, 1.0));
+        for dark in [true, false] {
+            let custom = Theme::custom(&theme, ProfileColor::Plum, dark, LookSource::App, true);
+            let stock = tokens::roles(custom.dark());
+            for (shown, stock) in [
+                (custom.roles.go_button, stock.go_button),
+                (custom.roles.go_button_hover, stock.go_button_hover),
+                (custom.roles.go_button_pressed, stock.go_button_pressed),
+            ] {
+                assert_ne!(shown, stock, "dark {dark}: no longer the stock colour");
+                assert!(
+                    hue_gap(hue_of(shown), blue) < 0.01,
+                    "dark {dark}: {} takes the theme's blue hue",
+                    shown.to_hex()
+                );
+                let (_, stock_s, stock_l) =
+                    color::rgb_to_hsl(f64::from(stock.r), f64::from(stock.g), f64::from(stock.b));
+                let (_, shown_s, shown_l) =
+                    color::rgb_to_hsl(f64::from(shown.r), f64::from(shown.g), f64::from(shown.b));
+                assert!(
+                    (shown_l - stock_l).abs() < 0.01 && (shown_s - stock_s).abs() < 0.05,
+                    "dark {dark}: keeps the stock lightness and saturation, so the label stays readable"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_grey_theme_gets_a_grey_go_button_and_a_preset_keeps_the_stock_one() {
+        let grey = Arc::new(
+            ProfileTheme::sanitize(&json!({
+                "stops": [{"x": 0.5, "y": 0.5, "color": {"r": 0.5, "g": 0.5, "b": 0.52, "a": 1}}]
+            }))
+            .unwrap(),
+        );
+        let custom = Theme::custom(&grey, ProfileColor::Plum, true, LookSource::App, true);
+        let go = custom.roles.go_button;
+        assert!(
+            (go.r - go.g).abs() < 0.005 && (go.g - go.b).abs() < 0.005,
+            "a near-grey look keeps the button neutral: {}",
+            go.to_hex()
+        );
+        for dark in [true, false] {
+            let preset = Theme::preset(ThemeFamily::Preset(ProfileColor::Plum), dark);
+            assert_eq!(preset.roles.go_button, tokens::roles(dark).go_button);
+        }
+    }
+
+    #[test]
+    fn a_base_theme_file_go_button_wins_over_the_theme_tint() {
+        let file = crate::theme_file::parse_theme_file(
+            "t.json",
+            r##"{"dark":{"goButton":"#22AA44"},"light":{"goButton":"#22AA44"}}"##,
+        )
+        .roles;
+        let _here = crate::theme_file::base_theme_here(file);
+        let custom = Theme::custom(
+            &blue_black_theme(),
+            ProfileColor::Plum,
+            true,
+            LookSource::App,
+            true,
+        );
+        assert_eq!(
+            custom.roles.go_button.to_hex_rgb().to_uppercase(),
+            "#22AA44"
+        );
+    }
+
+    #[test]
+    fn the_flipped_ink_palette_keeps_the_theme_go_button() {
+        let light_look = Arc::new(
+            ProfileTheme::sanitize(&json!({
+                "stops": [{"x": 0.5, "y": 0.5, "color": {"r": 0.239, "g": 0.741, "b": 0.471, "a": 1}}],
+                "intensity": 1, "translucency": 0, "mode": "dark"
+            }))
+            .unwrap(),
+        );
+        let theme = Theme::custom(&light_look, ProfileColor::Plum, true, LookSource::Own, true);
+        let tinted = theme.tinted();
+        assert_ne!(
+            tinted.roles.dark, theme.roles.dark,
+            "the ink flips on this backdrop"
+        );
+        assert_ne!(
+            tinted.roles.go_button,
+            tokens::roles(tinted.roles.dark).go_button,
+            "the other palette's Go button follows the theme too"
+        );
     }
 
     #[test]

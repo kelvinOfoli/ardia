@@ -14,6 +14,7 @@ use crate::coordinator::AppCoordinator;
 pub const KEEP: usize = 40;
 pub const PICTURE_SCALE: f64 = 0.25;
 pub const PICTURE_QUALITY: u8 = 70;
+pub const PICTURE_MAX_WIDTH: u32 = 480;
 const CAPTURE_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -87,16 +88,26 @@ pub fn may_picture(state: &BrowserState, tab: &TabId) -> bool {
         .is_some_and(|window| window.kind != ardia_state::windows::WindowKind::Incognito)
 }
 
-pub fn clip_of(metrics: &Value) -> Option<Value> {
-    let viewport = metrics
-        .get("cssVisualViewport")
-        .or_else(|| metrics.get("cssLayoutViewport"))?;
-    let width = viewport.get("clientWidth")?.as_f64()?;
-    let height = viewport.get("clientHeight")?.as_f64()?;
-    let offset = |key: &str| viewport.get(key).and_then(Value::as_f64).unwrap_or(0.0);
-    let (x, y) = (offset("pageX"), offset("pageY"));
-    (width >= 1.0 && height >= 1.0).then(
-        || json!({ "x": x, "y": y, "width": width, "height": height, "scale": PICTURE_SCALE }),
+pub fn capture_params() -> Value {
+    json!({
+        "format": "jpeg",
+        "quality": PICTURE_QUALITY,
+        "optimizeForSpeed": true,
+    })
+}
+
+pub fn shrunk(image: image::RgbaImage) -> image::RgbaImage {
+    let (width, height) = (image.width(), image.height());
+    let scale = PICTURE_SCALE.min(f64::from(PICTURE_MAX_WIDTH) / f64::from(width.max(1)));
+    let to = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    if to(width) >= width {
+        return image;
+    }
+    image::imageops::resize(
+        &image,
+        to(width),
+        to(height),
+        image::imageops::FilterType::Triangle,
     )
 }
 
@@ -113,6 +124,7 @@ pub fn picture_from_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     if image.width() == 0 || image.height() == 0 {
         return None;
     }
+    let image = shrunk(image);
     Some(Arc::new(RenderImage::new([image::Frame::new(
         ardia_ui::content::drag_card::bgra_from_rgba(image),
     )])))
@@ -123,21 +135,11 @@ pub fn picture_from_reply(reply: &Value) -> Option<Arc<RenderImage>> {
 }
 
 async fn capture(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Option<Vec<u8>> {
-    let metrics = engine
-        .devtools_call(tab, "Page.getLayoutMetrics", None, CAPTURE_DEADLINE)
-        .await
-        .ok()?;
-    let clip = clip_of(&metrics)?;
     let reply = engine
         .devtools_call(
             tab,
             "Page.captureScreenshot",
-            Some(json!({
-                "format": "jpeg",
-                "quality": PICTURE_QUALITY,
-                "clip": clip,
-                "captureBeyondViewport": false,
-            })),
+            Some(capture_params()),
             CAPTURE_DEADLINE,
         )
         .await;
@@ -245,28 +247,25 @@ mod tests {
     }
 
     #[test]
-    fn the_capture_covers_the_visible_page_at_a_quarter_scale() {
-        let clip =
-            clip_of(&json!({"cssVisualViewport": {"clientWidth": 1200.0, "clientHeight": 800.0}}))
-                .expect("a clip");
-        assert_eq!(clip["width"], 1200.0);
-        assert_eq!(clip["height"], 800.0);
-        assert_eq!(clip["scale"], PICTURE_SCALE);
-        assert_eq!(clip["x"], 0.0);
-        let scrolled = clip_of(&json!({"cssVisualViewport": {
-            "clientWidth": 1200.0, "clientHeight": 800.0, "pageX": 40.0, "pageY": 2400.0
-        }}))
-        .expect("a clip");
-        assert_eq!(
-            scrolled["x"], 40.0,
-            "a scrolled page is taken where it is scrolled to"
-        );
-        assert_eq!(scrolled["y"], 2400.0);
+    fn the_capture_never_asks_chromium_to_resize_the_live_page() {
+        let params = capture_params();
         assert!(
-            clip_of(&json!({"cssVisualViewport": {"clientWidth": 0.0, "clientHeight": 800.0}}))
-                .is_none()
+            params.get("clip").is_none(),
+            "a clip with a scale shrinks the live page while it is taken"
         );
-        assert!(clip_of(&json!({})).is_none());
+        assert!(params.get("captureBeyondViewport").is_none());
+        assert_eq!(params["optimizeForSpeed"], true);
+        assert_eq!(params["format"], "jpeg");
+    }
+
+    #[test]
+    fn a_picture_is_shrunk_to_a_quarter_and_never_wider_than_the_limit() {
+        let page = shrunk(image::RgbaImage::new(1600, 1000));
+        assert_eq!((page.width(), page.height()), (400, 250));
+        let retina = shrunk(image::RgbaImage::new(2720, 1700));
+        assert_eq!((retina.width(), retina.height()), (PICTURE_MAX_WIDTH, 300));
+        let tiny = shrunk(image::RgbaImage::new(3, 2));
+        assert_eq!((tiny.width(), tiny.height()), (1, 1));
     }
 
     #[test]
@@ -285,7 +284,7 @@ mod tests {
         .expect("jpeg");
         let reply = json!({"data": base64::engine::general_purpose::STANDARD.encode(&bytes)});
         let shown = picture_from_reply(&reply).expect("a picture");
-        assert_eq!(shown.size(0).width.0, 4);
+        assert_eq!(shown.size(0).width.0, 1);
         assert!(picture_from_reply(&json!({"data": ""})).is_none());
         assert!(picture_from_reply(&json!({})).is_none());
     }

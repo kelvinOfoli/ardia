@@ -129,7 +129,26 @@ trap cleanup_index EXIT
 cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
 GIT_INDEX_FILE="$index" git add -u >/dev/null 2>&1
 skipped=()
-while IFS= read -r -d '' path; do
+untracked=()
+while IFS= read -r -d '' path; do untracked+=("$path"); done < <(git ls-files -z -o --exclude-standard)
+cache_dirs=()
+for path in ${untracked[@]+"${untracked[@]}"}; do
+  case "$path" in
+    CACHEDIR.TAG) cache_dirs+=("") ;;
+    */CACHEDIR.TAG) cache_dirs+=("${path%/CACHEDIR.TAG}/") ;;
+  esac
+done
+for dir in ${cache_dirs[@]+"${cache_dirs[@]}"}; do skipped+=("${dir:-./} (a build cache, CACHEDIR.TAG)"); done
+in_cache_dir() {
+  local dir
+  for dir in ${cache_dirs[@]+"${cache_dirs[@]}"}; do
+    [ -z "$dir" ] && return 0
+    case "$1" in "$dir"*) return 0 ;; esac
+  done
+  return 1
+}
+for path in ${untracked[@]+"${untracked[@]}"}; do
+  in_cache_dir "$path" && continue
   name=${path##*/}
   if [[ -L "$path" ]]; then
     target=$(readlink -- "$path")
@@ -150,7 +169,7 @@ while IFS= read -r -d '' path; do
     continue
   fi
   GIT_INDEX_FILE="$index" git add -- "$path" >/dev/null 2>&1
-done < <(git ls-files -z -o --exclude-standard)
+done
 for path in ${skipped[@]+"${skipped[@]}"}; do say "left out of the snapshot: $path"; done
 tree=$(GIT_INDEX_FILE="$index" git write-tree) || { say "couldn't snapshot the working tree"; exit 75; }
 head=$(git rev-parse HEAD)
@@ -205,13 +224,21 @@ if [[ -x "$here/ci-status" ]]; then
   esac
   rm -f "$waited"
 fi
+limit_pause() {
+  local reset now_s
+  reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql] | map(select(.remaining == 0) | .reset) | max // 0' 2>/dev/null)
+  now_s=$(date +%s)
+  if [[ "$reset" =~ ^[0-9]+$ ]] && ((reset > now_s)); then echo $((reset - now_s + 5)); else echo 60; fi
+}
 if [[ -z "$conclusion" ]]; then
   state=""
   pause=${AC_RUN_FIRST_POLL:-60}
   while :; do
     sleep "$pause"
     pause=${AC_RUN_POLL:-30}
-    state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=60; }
+    state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=$(limit_pause); }
+    left=$((deadline - $(date +%s)))
+    ((pause > left)) && pause=$((left > 1 ? left : 1))
     [[ "$state" == completed* ]] && break
     if (($(date +%s) >= deadline)); then
       say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"

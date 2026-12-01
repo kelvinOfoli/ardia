@@ -456,7 +456,7 @@ pub fn wire_line(topic: &str, time: i64, data: &Value) -> String {
     json!({ "event": format!("state.{topic}"), "time": time, "data": data }).to_string()
 }
 
-type Problem = (&'static str, String);
+pub type Problem = (&'static str, String);
 
 fn bad(message: impl Into<String>) -> Problem {
     ("bad_request", message.into())
@@ -589,6 +589,13 @@ pub const INTENTS: [(&str, &[&str]); 9] = [
         &["group", "name", "color", "icon", "collapsed"],
     ),
 ];
+
+pub fn group_create_actions(
+    state: &BrowserState,
+    args: Map<String, Value>,
+) -> Result<Vec<Action>, Problem> {
+    workspace_group(state, args)
+}
 
 fn workspace_group(
     state: &BrowserState,
@@ -773,7 +780,149 @@ pub enum Op {
         urls: Vec<String>,
         activate: bool,
     },
+    GroupUrls {
+        window: WindowId,
+        urls: Vec<String>,
+        args: Map<String, Value>,
+    },
     Actions(Vec<Action>),
+}
+
+pub const MAX_OP_URLS: usize = 100;
+const MAX_URL_CHARS: usize = 2048;
+
+pub fn plugin_url_problem(raw: &str) -> &'static str {
+    let lower = raw.to_ascii_lowercase();
+    let authority = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default());
+    if raw.encode_utf16().count() > MAX_URL_CHARS {
+        "is over 2048 characters"
+    } else if raw.chars().any(char::is_control) {
+        "has a control character"
+    } else if raw.chars().any(char::is_whitespace) {
+        "has a space; percent-encode it as %20"
+    } else if raw.contains('\\') {
+        "has a backslash"
+    } else if authority.is_none_or(str::is_empty) {
+        "isn't an http or https address with a host"
+    } else if authority.is_some_and(|a| !a.is_ascii()) {
+        "has a host that isn't ASCII; send an international name as punycode (xn--)"
+    } else if authority.is_some_and(|a| a.contains('@')) {
+        "has credentials"
+    } else {
+        "isn't a valid address (check the host and that the port is 1 to 65535)"
+    }
+}
+
+fn plugin_urls(value: Option<&Value>, index: usize, op: &str) -> Result<Vec<String>, Problem> {
+    let list: Vec<&Value> = match value {
+        Some(Value::String(_)) => value.into_iter().collect(),
+        Some(Value::Array(items)) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    if list.is_empty() || list.len() > MAX_OP_URLS || !list.iter().all(|u| u.is_string()) {
+        return Err(bad(format!(
+            "Operation {index}: urls must be a URL or a list of 1 to {MAX_OP_URLS} URLs."
+        )));
+    }
+    let mut urls = Vec::new();
+    for raw in list.into_iter().filter_map(Value::as_str) {
+        match ardia_ui::plugins::nodes::plugin_web_url(raw) {
+            Some(url) => urls.push(url),
+            None => {
+                ardia_telemetry::counts::count(if op == "open" {
+                    "plugin_url_refusals_open"
+                } else {
+                    "plugin_url_refusals_group_create"
+                });
+                let shown: String = raw.chars().take(200).collect();
+                return Err((
+                    "refused",
+                    format!(
+                        "Operation {index}: {} {}: a plugin opens only http and https addresses.",
+                        Value::String(shown),
+                        plugin_url_problem(raw)
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(urls)
+}
+
+fn op_window(
+    state: &BrowserState,
+    given: Option<&Value>,
+    focused: Option<&WindowId>,
+) -> Result<WindowId, Problem> {
+    match given.and_then(Value::as_str) {
+        Some(w) if eligible_window(state, w) == Some("normal") => Ok(WindowId::new(w)),
+        Some(w) => Err((
+            "refused",
+            format!("There's no window {w} this plugin may use."),
+        )),
+        None => focused
+            .cloned()
+            .ok_or_else(|| ("no_window", "No window to open the tabs in.".to_owned())),
+    }
+}
+
+const GROUP_URL_FIELDS: [&str; 6] = ["tabs", "name", "color", "icon", "collapsed", "pinned"];
+
+pub fn group_create_checked(
+    state: &BrowserState,
+    args: &Map<String, Value>,
+    opening: usize,
+    window: &WindowId,
+) -> Result<(), Problem> {
+    group_args_checked(state, args, opening, window)
+}
+
+fn group_args_checked(
+    state: &BrowserState,
+    args: &Map<String, Value>,
+    opening: usize,
+    window: &WindowId,
+) -> Result<(), Problem> {
+    if let Some(key) = args
+        .keys()
+        .find(|k| !GROUP_URL_FIELDS.contains(&k.as_str()))
+    {
+        return Err(bad(format!(
+            "group.create takes urls, window, {}, not {}.",
+            GROUP_URL_FIELDS.join(", "),
+            key.chars().take(40).collect::<String>()
+        )));
+    }
+    let listed = match args.get("tabs") {
+        Some(tabs) => tabs_arg(state, tabs, "tabs")?,
+        None => Vec::new(),
+    };
+    let profile = state.window(window.as_str()).map(|w| &w.profile_id);
+    if listed.iter().any(|tab| {
+        state
+            .tab(tab.as_str())
+            .is_none_or(|t| t.window_id != *window || Some(&t.profile_id) != profile)
+    }) {
+        return Err(bad(
+            "group.create's tabs must be in the window it opens the urls in.".to_owned(),
+        ));
+    }
+    let grouped = listed.len();
+    if grouped + opening > MAX_INTENT_TABS {
+        return Err(bad(format!(
+            "group.create groups at most {MAX_INTENT_TABS} tabs, counting the ones it opens."
+        )));
+    }
+    if let Some(name) = args.get("name") {
+        name_arg(name, "name")?;
+    }
+    if args.get("pinned").is_some_and(|p| !p.is_boolean()) {
+        return Err(bad("pinned is true or false.".to_owned()));
+    }
+    group_patch(args).map(drop)
 }
 
 pub fn apply_ops(
@@ -795,35 +944,8 @@ pub fn apply_ops(
             .collect();
         match name {
             "open" => {
-                let urls: Vec<String> = args
-                    .get("urls")
-                    .and_then(Value::as_array)
-                    .map(|u| {
-                        u.iter()
-                            .filter_map(|u| {
-                                u.as_str()
-                                    .and_then(ardia_ui::plugins::nodes::plugin_web_url)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if urls.is_empty() {
-                    return Err(bad(format!(
-                        "ops[{i}].urls must be http or https addresses."
-                    )));
-                }
-                let window = match args.get("window").and_then(Value::as_str) {
-                    Some(w) if eligible_window(state, w) == Some("normal") => WindowId::new(w),
-                    Some(w) => {
-                        return Err((
-                            "refused",
-                            format!("There's no window {w} this plugin may use."),
-                        ));
-                    }
-                    None => focused.clone().ok_or_else(|| {
-                        ("no_window", "No window to open the tabs in.".to_owned())
-                    })?,
-                };
+                let urls = plugin_urls(args.get("urls"), i, "open")?;
+                let window = op_window(state, args.get("window"), focused.as_ref())?;
                 out.push(Op::Open {
                     window,
                     urls,
@@ -849,6 +971,13 @@ pub fn apply_ops(
             }])),
             _ if tab_only => {
                 return Err(("refused", format!("{name} needs the workspace permission.")));
+            }
+            "group.create" if args.contains_key("urls") => {
+                let mut args = args;
+                let urls = plugin_urls(args.remove("urls").as_ref(), i, "group.create")?;
+                let window = op_window(state, args.remove("window").as_ref(), focused.as_ref())?;
+                group_args_checked(state, &args, urls.len(), &window)?;
+                out.push(Op::GroupUrls { window, urls, args });
             }
             "group.create" => out.push(Op::Actions(workspace_group(state, args)?)),
             "group.ungroup" => out.push(Op::Actions(intent_actions(state, "tabs.ungroup", &args)?)),
@@ -947,6 +1076,92 @@ mod tests {
         assert_eq!(
             wire_line("tabs", 5, &json!({})),
             r#"{"event":"state.tabs","time":5,"data":{}}"#
+        );
+    }
+
+    #[test]
+    fn plugin_urls_are_refused_like_the_old_rule_and_counted_by_op() {
+        let _started = crate::telemetry::test_client::start(true);
+        let state = ardia_state::BrowserState::default();
+        let plan = |ops: Value| {
+            apply_ops(
+                &state,
+                ops.as_array().unwrap(),
+                Some(WindowId::new("w1")),
+                false,
+            )
+        };
+        let refusals = || {
+            let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+            let field = |name: &str| counts.get(name).and_then(Value::as_u64).unwrap_or(0);
+            (
+                field("plugin_url_refusals_open"),
+                field("plugin_url_refusals_group_create"),
+            )
+        };
+        refusals();
+        let refused = plan(json!([
+            {"op": "group.create", "urls": ["https://a.test/", "javascript:alert(1)"], "name": "x"}
+        ]))
+        .err()
+        .unwrap();
+        assert_eq!(
+            refused,
+            (
+                "refused",
+                "Operation 0: \"javascript:alert(1)\" isn't an http or https address with a host: a plugin opens only http and https addresses.".to_owned()
+            )
+        );
+        assert_eq!(refusals(), (0, 1));
+        let refused = plan(json!([{"op": "open", "urls": "ftp://x.test/a"}]))
+            .err()
+            .unwrap();
+        assert_eq!(refused.0, "refused");
+        assert_eq!(refusals(), (1, 0));
+        let planned = plan(json!([
+            {"op": "group.create", "urls": "https://a.test/b", "name": "Reading"}
+        ]))
+        .unwrap();
+        match planned.as_slice() {
+            [Op::GroupUrls { window, urls, args }] => {
+                assert_eq!(window.as_str(), "w1");
+                assert_eq!(urls, &["https://a.test/b".to_owned()]);
+                assert_eq!(args.get("name"), Some(&json!("Reading")));
+                assert!(!args.contains_key("urls"));
+            }
+            _ => panic!("a group with its pages"),
+        }
+        assert_eq!(refusals(), (0, 0));
+        let too_many: Vec<String> = (0..=MAX_OP_URLS)
+            .map(|i| format!("https://a.test/{i}"))
+            .collect();
+        assert_eq!(
+            plan(json!([{"op": "group.create", "urls": too_many}]))
+                .err()
+                .unwrap()
+                .0,
+            "bad_request"
+        );
+        for bad_options in [
+            json!([{"op": "group.create", "urls": "https://a.test/", "color": "plaid"}]),
+            json!([{"op": "group.create", "urls": "https://a.test/", "pinned": "yes"}]),
+            json!([{"op": "group.create", "urls": "https://a.test/", "parent": "g"}]),
+        ] {
+            assert_eq!(plan(bad_options).err().unwrap().0, "bad_request");
+        }
+        assert_eq!(
+            plugin_url_problem("https://a b.test/"),
+            "has a space; percent-encode it as %20"
+        );
+        assert_eq!(
+            plugin_url_problem("https://ü.test/"),
+            "has a host that isn't ASCII; send an international name as punycode (xn--)"
+        );
+        assert_eq!(plugin_url_problem("https://u@a.test/"), "has credentials");
+        assert_eq!(plugin_url_problem("https://a.test\\x"), "has a backslash");
+        assert_eq!(
+            plugin_url_problem(&"a".repeat(2049)),
+            "is over 2048 characters"
         );
     }
 

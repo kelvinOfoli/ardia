@@ -484,6 +484,13 @@ impl EngineEvent {
             OpenUrls { urls, .. } => urls.iter().map(String::len).sum(),
             ContinuedActivity { url } => url.len(),
             NotificationRefused { frame_id, id, .. } => frame_id.len() + id.len(),
+            PermissionRequested { request, .. } => serialized_weight(request),
+            ExtensionInstallPrompt { prompt, .. } => serialized_weight(prompt),
+            TabOffered { offer } => offer.id.len() + offer.url.len() + offer.profile.len(),
+            DeviceChooser { chooser, .. } => serialized_weight(chooser),
+            PasswordPrompt { prompt, .. } => serialized_weight(prompt),
+            AutofillPrompt { prompt, .. } => serialized_weight(prompt),
+            CastDialog { dialog, .. } => serialized_weight(dialog),
             _ => 0,
         }
     }
@@ -525,7 +532,9 @@ impl EngineEvent {
                 | TabOffered { .. }
                 | TabWillClose { .. }
                 | WindowClosed { .. }
-        ) || matches!(self, MenuCommand { command, .. } if command == "terminateRequested")
+                | QuitCancelled
+                | WillShutDown
+        ) || matches!(self, MenuCommand { command, .. } if TERMINATE_COMMANDS.contains(&command.as_str()))
     }
 
     fn merge_into(self, older: EngineEvent) -> EngineEvent {
@@ -547,6 +556,10 @@ impl EngineEvent {
     }
 }
 
+fn serialized_weight(value: &impl serde::Serialize) -> usize {
+    serde_json::to_value(value).map_or(0, |value| value_weight(&value))
+}
+
 fn value_weight(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => 8,
@@ -560,6 +573,10 @@ fn value_weight(value: &Value) -> usize {
         }
     }
 }
+
+const TERMINATE_COMMANDS: &[&str] = &["terminateRequested", "terminateUnanswered"];
+
+pub const UNNUMBERED_QUIT_PREFIX: &str = "~";
 
 pub const DEFAULT_EVENT_CAPACITY: usize = 8192;
 pub const DEFAULT_EVENT_BYTES: usize = 16 * 1024 * 1024;
@@ -589,13 +606,73 @@ impl PromptKey {
 
 #[derive(Default)]
 struct OpenPrompts {
-    open: VecDeque<(PromptKey, EngineEvent, EventStamp)>,
+    open: VecDeque<(PromptKey, EngineEvent, EventStamp, usize)>,
+    bytes: usize,
+    quit_cancellations: u64,
+    engine_shutting_down: bool,
+    quit_requests: u64,
 }
+
+pub const OPEN_PROMPT_BYTES: usize = 16 * 1024 * 1024;
 
 impl OpenPrompts {
     fn settle(&mut self, key: &PromptKey) -> Option<EngineEvent> {
-        let index = self.open.iter().position(|(open, _, _)| open == key)?;
-        self.open.remove(index).map(|(_, event, _)| event)
+        let index = self.open.iter().position(|(open, _, _, _)| open == key)?;
+        self.remove(index)
+    }
+
+    fn remove(&mut self, index: usize) -> Option<EngineEvent> {
+        let (_, event, _, weight) = self.open.remove(index)?;
+        self.bytes = self.bytes.saturating_sub(weight);
+        Some(event)
+    }
+
+    fn retain(&mut self, keep: impl Fn(&EngineEvent) -> bool) {
+        let mut dropped = 0;
+        self.open.retain(|(_, event, _, weight)| {
+            let kept = keep(event);
+            if !kept {
+                dropped += *weight;
+            }
+            kept
+        });
+        self.bytes = self.bytes.saturating_sub(dropped);
+    }
+
+    fn clear(&mut self) {
+        self.open.clear();
+        self.bytes = 0;
+    }
+
+    fn evict_over_bytes(&mut self) {
+        while self.bytes > OPEN_PROMPT_BYTES {
+            let Some(oldest) = self
+                .open
+                .iter()
+                .position(|(open, _, _, _)| open.evictable())
+            else {
+                break;
+            };
+            self.remove(oldest);
+        }
+    }
+
+    fn quit_attempt(&self) -> Option<Option<String>> {
+        self.open
+            .iter()
+            .find_map(|(key, event, _, _)| match (key, event) {
+                (PromptKey::Terminate, EngineEvent::MenuCommand { arg, .. }) => Some(arg.clone()),
+                _ => None,
+            })
+    }
+
+    fn end_quit(&mut self, attempt: Option<&str>) {
+        let Some(open) = self.quit_attempt() else {
+            return;
+        };
+        if attempt.is_none() || open.as_deref() == attempt {
+            self.settle(&PromptKey::Terminate);
+        }
     }
 
     fn observe(&mut self, event: &EngineEvent, stamp: &EventStamp) {
@@ -610,21 +687,46 @@ impl OpenPrompts {
             CastDialog { dialog, .. } if !dialog.open => {
                 self.settle(&PromptKey::CastDialog(dialog.id));
             }
-            TabWillClose { tab } => self.open.retain(|(_, open, _)| open.tab() != Some(*tab)),
-            WindowClosed { window } => {
-                self.open
-                    .retain(|(_, open, _)| open.window() != Some(*window));
+            TabWillClose { tab } => self.retain(|open| open.tab() != Some(*tab)),
+            WindowClosed { window } => self.retain(|open| open.window() != Some(*window)),
+            QuitCancelled => {
+                self.quit_cancellations += 1;
+                self.engine_shutting_down = false;
+                self.end_quit(None);
+            }
+            WillShutDown => self.engine_shutting_down = true,
+            MenuCommand { command, arg } if command == "terminateUnanswered" => {
+                self.end_quit(arg.as_deref());
             }
             _ => {
                 if let Some(key) = event.prompt() {
-                    self.settle(&key);
-                    if self.open.len() >= OPEN_PROMPT_LIMIT
-                        && let Some(oldest) =
-                            self.open.iter().position(|(open, _, _)| open.evictable())
-                    {
-                        self.open.remove(oldest);
+                    if key == PromptKey::Terminate {
+                        self.quit_requests += 1;
                     }
-                    self.open.push_back((key, event.clone(), stamp.clone()));
+                    self.settle(&key);
+                    if self.open.len() >= OPEN_PROMPT_LIMIT {
+                        match self
+                            .open
+                            .iter()
+                            .position(|(open, _, _, _)| open.evictable())
+                        {
+                            Some(oldest) => {
+                                self.remove(oldest);
+                            }
+                            None if key != PromptKey::Terminate => {
+                                log::warn!(
+                                    "the open prompt ledger is full of unanswered confirmations; {key:?} isn't held for a resync"
+                                );
+                                return;
+                            }
+                            None => {}
+                        }
+                    }
+                    let weight = event.weight();
+                    self.bytes += weight;
+                    self.open
+                        .push_back((key, event.clone(), stamp.clone(), weight));
+                    self.evict_over_bytes();
                 }
             }
         }
@@ -706,7 +808,11 @@ impl QueueState {
         let over_bytes = weight > 0
             && self.bytes + weight > self.byte_budget
             && (droppable || weight > SMALL_EVENT_BYTES)
-            && event.prompt().is_none();
+            && event.prompt().is_none()
+            && !matches!(
+                event,
+                EngineEvent::PasswordPrompt { .. } | EngineEvent::AutofillPrompt { .. }
+            );
         if over_bytes || (self.live >= self.capacity && droppable) {
             self.dropped += 1;
             if let EngineEvent::PageScroll { view, .. } = &event {
@@ -715,8 +821,9 @@ impl QueueState {
             self.refuse(&event, &stamp);
             return;
         }
-        if self.live >= self.capacity * HARD_LIMIT_FACTOR {
-            self.dropped += self.live as u64 + 1;
+        if self.live >= self.capacity * HARD_LIMIT_FACTOR
+            || self.bytes + weight > self.byte_budget.saturating_mul(HARD_LIMIT_FACTOR)
+        {
             self.resync = true;
             let lost: Vec<(EngineEvent, EventStamp)> = self
                 .slots
@@ -725,6 +832,7 @@ impl QueueState {
                 .map(|(lost, _, stamp)| (lost, stamp))
                 .chain(std::iter::once((event, stamp)))
                 .collect();
+            self.dropped += lost.len() as u64;
             for (lost, stamp) in &lost {
                 if let EngineEvent::PageScroll { view, .. } = lost {
                     self.lost_scrolls.insert(*view);
@@ -920,7 +1028,7 @@ impl EventBus {
         }
     }
 
-    pub fn publish(&self, event: EngineEvent) {
+    pub fn publish(&self, mut event: EngineEvent) {
         self.tap(&event);
         let targets: SmallVec<[(Arc<Queue>, EventStamp); 4]> = {
             let queues: SmallVec<[Arc<Queue>; 4]> = {
@@ -941,6 +1049,15 @@ impl EventBus {
         let mut ledger = self.inner.ledger.lock();
         if self.inner.registry.read().closed {
             return;
+        }
+        if let EngineEvent::MenuCommand { command, arg } = &mut event
+            && command == "terminateRequested"
+            && arg.is_none()
+        {
+            *arg = Some(format!(
+                "{UNNUMBERED_QUIT_PREFIX}{}",
+                ledger.quit_requests + 1
+            ));
         }
         if event.touches_prompts() {
             let stamp = targets.iter().find_map(|(_, stamp)| stamp.clone());
@@ -987,7 +1104,7 @@ impl EventBus {
             .lock()
             .open
             .iter()
-            .map(|(_, event, _)| event.clone())
+            .map(|(_, event, _, _)| event.clone())
             .collect()
     }
 
@@ -997,12 +1114,59 @@ impl EventBus {
             .lock()
             .open
             .iter()
-            .map(|(_, event, stamp)| (event.clone(), stamp.clone()))
+            .map(|(_, event, stamp, _)| (event.clone(), stamp.clone()))
             .collect()
     }
 
     pub fn settle_prompt(&self, key: &PromptKey) -> Option<EngineEvent> {
         self.inner.ledger.lock().settle(key)
+    }
+
+    pub fn has_open_prompt(&self, key: &PromptKey) -> bool {
+        self.inner
+            .ledger
+            .lock()
+            .open
+            .iter()
+            .any(|(open, _, _, _)| open == key)
+    }
+
+    pub fn open_confirmations(&self) -> usize {
+        self.inner
+            .ledger
+            .lock()
+            .open
+            .iter()
+            .filter(|(key, _, _, _)| matches!(key, PromptKey::CloseWithDownloads(_)))
+            .count()
+    }
+
+    pub fn quit_cancellations(&self) -> u64 {
+        self.inner.ledger.lock().quit_cancellations
+    }
+
+    pub fn open_quit(&self) -> Option<(Option<String>, u64)> {
+        let ledger = self.inner.ledger.lock();
+        ledger
+            .quit_attempt()
+            .map(|attempt| (attempt, ledger.quit_requests))
+    }
+
+    pub fn settle_quit(&self, request: u64) -> bool {
+        let mut ledger = self.inner.ledger.lock();
+        if ledger.quit_attempt().is_some() && ledger.quit_requests == request {
+            ledger.settle(&PromptKey::Terminate).is_some()
+        } else {
+            false
+        }
+    }
+
+    pub fn engine_shutting_down(&self) -> bool {
+        self.inner.ledger.lock().engine_shutting_down
+    }
+
+    pub fn open_quit_attempt(&self) -> Option<Option<String>> {
+        self.inner.ledger.lock().quit_attempt()
     }
 
     pub fn has_subscribers(&self) -> bool {
@@ -1025,7 +1189,7 @@ impl EventBus {
                 return;
             }
             registry.closed = true;
-            ledger.open.clear();
+            ledger.clear();
             std::mem::take(&mut registry.queues)
         };
         for queue in &queues {
@@ -1044,6 +1208,31 @@ impl EventBus {
 pub struct EventSubscription {
     queue: Arc<Queue>,
     bus: Weak<BusInner>,
+}
+
+impl EventSubscription {
+    pub fn is_queued(&self, event: &EngineEvent) -> bool {
+        self.queue
+            .state
+            .lock()
+            .slots
+            .iter()
+            .flatten()
+            .any(|(queued, _, _)| queued == event)
+    }
+
+    pub fn quit_cancellations_in_flight(&self) -> Option<(u64, u64)> {
+        let bus = self.bus.upgrade()?;
+        let ledger = bus.ledger.lock();
+        let state = self.queue.state.lock();
+        let queued = state
+            .slots
+            .iter()
+            .flatten()
+            .filter(|(event, _, _)| matches!(event, EngineEvent::QuitCancelled))
+            .count() as u64;
+        Some((ledger.quit_cancellations, queued))
+    }
 }
 
 impl std::fmt::Debug for EventSubscription {
@@ -1860,7 +2049,7 @@ mod tests {
             command: "terminateRequested".into(),
             arg: None,
         };
-        engine.emit(asked.clone());
+        engine.emit(asked);
         for n in 0..40u64 {
             engine.emit(EngineEvent::TabWillClose { tab: tab(100 + n) });
             engine.emit(EngineEvent::WindowClosed {
@@ -1871,9 +2060,162 @@ mod tests {
             stalled.drain()[0],
             EngineEvent::EventsDropped { resync: true, .. }
         ));
-        assert_eq!(engine.events().open_prompts(), vec![asked]);
+        assert_eq!(
+            engine.events().open_prompts(),
+            vec![EngineEvent::MenuCommand {
+                command: "terminateRequested".into(),
+                arg: Some(format!("{UNNUMBERED_QUIT_PREFIX}1")),
+            }],
+            "the ledger stamps an unnumbered request with its own identity"
+        );
         engine.answer_terminate(false).expect("answered");
         assert!(engine.events().open_prompts().is_empty());
+    }
+
+    #[test]
+    fn queued_prompts_count_against_the_byte_budget() {
+        let bus = EventBus::with_limits(1024, 64 * 1024);
+        let stalled = bus.subscribe();
+        for n in 0..40u64 {
+            bus.publish(EngineEvent::PermissionRequested {
+                tab: None,
+                request: PermissionRequest {
+                    id: format!("p{n}"),
+                    origin: "x".repeat(8 * 1024),
+                    ..PermissionRequest::default()
+                },
+            });
+        }
+        let drained = stalled.drain();
+        assert!(
+            matches!(drained[0], EngineEvent::EventsDropped { resync: true, .. }),
+            "large queued prompts trip the byte hard limit and resync from the ledger"
+        );
+        assert!(drained.len() < 40);
+        assert_eq!(
+            bus.open_prompts().len(),
+            40,
+            "the ledger still holds every prompt"
+        );
+    }
+
+    #[test]
+    fn large_offers_never_grow_the_ledger_past_its_byte_bound() {
+        let bus = EventBus::new();
+        for n in 0..40 {
+            bus.publish(EngineEvent::TabOffered {
+                offer: TabOffer {
+                    id: format!("offered:{n}"),
+                    url: "x".repeat(1024 * 1024),
+                    ..TabOffer::default()
+                },
+            });
+        }
+        let open = bus.open_prompts();
+        assert!(open.len() <= OPEN_PROMPT_BYTES / (1024 * 1024));
+        assert!(
+            matches!(open.last(), Some(EngineEvent::TabOffered { offer }) if offer.id == "offered:39"),
+            "the newest offers stay"
+        );
+    }
+
+    #[test]
+    fn a_large_prompt_is_never_dropped_alone_by_the_soft_byte_limit() {
+        let bus = EventBus::with_limits(1024, 128 * 1024);
+        let stalled = bus.subscribe();
+        bus.publish(EngineEvent::PageMessage {
+            tab: tab(1),
+            message: PageMessage {
+                kind: "k".into(),
+                json: "x".repeat(100 * 1024),
+                frame_id: String::new(),
+                main_frame: true,
+                origin: None,
+            },
+        });
+        let mut prompt = AutofillPrompt {
+            id: 2,
+            ..AutofillPrompt::default()
+        };
+        prompt
+            .extra
+            .insert("lines".into(), Value::Array(vec![Value::Null; 10_000]));
+        let shown = EngineEvent::AutofillPrompt {
+            window: window(1),
+            tab: tab(1),
+            prompt,
+        };
+        bus.publish(shown.clone());
+        let drained = stalled.drain();
+        assert!(drained.contains(&shown), "the prompt waits in the queue");
+    }
+
+    #[test]
+    fn a_full_ledger_still_holds_the_open_quit() {
+        let bus = EventBus::new();
+        for request in 0..OPEN_PROMPT_LIMIT as u64 {
+            bus.publish(EngineEvent::ConfirmCloseWithDownloads {
+                window: window(1),
+                count: 1,
+                request,
+            });
+        }
+        bus.publish(quit_asked(Some("1")));
+        assert_eq!(bus.open_quit_attempt(), Some(Some("1".into())));
+        assert_eq!(bus.open_prompts().len(), OPEN_PROMPT_LIMIT + 1);
+    }
+
+    fn quit_asked(attempt: Option<&str>) -> EngineEvent {
+        EngineEvent::MenuCommand {
+            command: "terminateRequested".into(),
+            arg: attempt.map(str::to_owned),
+        }
+    }
+
+    fn quit_unanswered(attempt: Option<&str>) -> EngineEvent {
+        EngineEvent::MenuCommand {
+            command: "terminateUnanswered".into(),
+            arg: attempt.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_cancelled_or_unanswered_quit_leaves_the_ledger() {
+        let bus = EventBus::new();
+        bus.publish(quit_asked(None));
+        bus.publish(EngineEvent::QuitCancelled);
+        assert!(
+            bus.open_prompts().is_empty(),
+            "a resync never asks a cancelled quit again"
+        );
+        bus.publish(quit_asked(Some("3")));
+        assert_eq!(bus.open_quit_attempt(), Some(Some("3".into())));
+        bus.publish(quit_unanswered(Some("3")));
+        assert!(bus.open_prompts().is_empty());
+        assert_eq!(bus.open_quit_attempt(), None);
+        bus.publish(quit_asked(None));
+        bus.publish(quit_unanswered(None));
+        assert!(bus.open_prompts().is_empty());
+    }
+
+    #[test]
+    fn a_numbered_notice_never_ends_an_unnumbered_quit() {
+        let bus = EventBus::new();
+        bus.publish(quit_asked(None));
+        bus.publish(quit_unanswered(Some("4")));
+        assert_eq!(bus.open_quit_attempt(), Some(Some("~1".into())));
+        bus.publish(quit_unanswered(None));
+        assert_eq!(bus.open_quit_attempt(), None);
+    }
+
+    #[test]
+    fn an_unanswered_notice_for_an_older_attempt_keeps_the_newer_quit_open() {
+        let bus = EventBus::new();
+        bus.publish(quit_asked(Some("4")));
+        bus.publish(quit_asked(Some("5")));
+        bus.publish(quit_unanswered(Some("4")));
+        assert_eq!(bus.open_prompts(), vec![quit_asked(Some("5"))]);
+        assert_eq!(bus.open_quit_attempt(), Some(Some("5".into())));
     }
 
     #[test]
@@ -1942,7 +2284,18 @@ mod tests {
             open.iter()
                 .all(|event| matches!(event, EngineEvent::ConfirmCloseWithDownloads { .. }))
         );
-        assert_eq!(open.len(), OPEN_PROMPT_LIMIT + 4);
+        assert_eq!(
+            open.len(),
+            OPEN_PROMPT_LIMIT,
+            "unanswered confirmations never grow the ledger past its limit"
+        );
+        assert_eq!(
+            open.last().and_then(EngineEvent::prompt),
+            Some(PromptKey::CloseWithDownloads(
+                1000 + OPEN_PROMPT_LIMIT as u64 - 2
+            )),
+            "the newest confirmations past the limit aren't held"
+        );
         bus.close();
         assert!(bus.open_prompts().is_empty());
         bus.publish(permission(1, "late"));

@@ -233,7 +233,7 @@ private fun ShareRow(title: String, icon: ImageVector, modifier: Modifier = Modi
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(ShareRowLayout.tile).clip(RoundedCornerShape(8.dp)).background(Palette.formAccent.current),
+            Modifier.size(ShareRowLayout.tile).clip(RoundedCornerShape(Radius.concentric(Radius.card, Spacing.page))).background(Palette.formAccent.current),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)

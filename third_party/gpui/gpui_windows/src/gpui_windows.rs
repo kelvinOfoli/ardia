@@ -12,6 +12,7 @@ mod dispatcher;
 mod display;
 mod events;
 mod keyboard;
+mod native_views;
 mod platform;
 mod system_notifications;
 mod system_settings;
@@ -30,6 +31,7 @@ pub(crate) use dispatcher::*;
 pub(crate) use display::*;
 pub(crate) use events::*;
 pub(crate) use keyboard::*;
+pub(crate) use native_views::*;
 pub(crate) use platform::*;
 pub(crate) use system_notifications::*;
 pub(crate) use system_settings::*;
@@ -38,6 +40,7 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
-pub use platform::WindowsPlatform;
+pub use platform::{WindowsPlatform, pre_translate_message};
+pub use windows::Win32::UI::WindowsAndMessaging::MSG;
 
 pub(crate) use windows::Win32::Foundation::HWND;

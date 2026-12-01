@@ -102,6 +102,7 @@ pub fn pin_entry(name: &str, archive: &[u8]) -> PinEntry {
         url: Some(format!("https://example.invalid/{name}.tar.gz")),
         reserved_programs: vec!["kit".into()],
         example: None,
+        legacy_install: None,
     }
 }
 

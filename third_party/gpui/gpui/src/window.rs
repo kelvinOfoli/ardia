@@ -2493,7 +2493,7 @@ impl Window {
                 }
 
                 let should_draw = invalidator.is_dirty() || force_render;
-                let needs_present = request_frame_options.require_presentation
+                let present_due = request_frame_options.require_presentation
                     || needs_present.get()
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
@@ -2529,7 +2529,7 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if present_due {
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
@@ -2572,6 +2572,7 @@ impl Window {
                 if invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
                     || scene_animation_interval.get().is_some()
+                    || needs_present.get()
                 {
                     invalidator.wake_platform();
                 }
@@ -2585,7 +2586,19 @@ impl Window {
                 }
             }
         }));
-        invalidator.set_platform_waker(platform_window.frame_waker());
+        invalidator.set_platform_waker(Some({
+            let platform_waker = platform_window.frame_waker();
+            let listener = cx.frame_demand_listener.clone();
+            Rc::new(move || {
+                if let Some(platform_waker) = &platform_waker {
+                    platform_waker();
+                }
+                let listener = listener.borrow().clone();
+                if let Some(listener) = listener {
+                    listener(handle);
+                }
+            })
+        }));
         platform_window.on_visual_viewport_changed(Box::new({
             let mut cx = cx.to_async();
             move || {
@@ -10496,6 +10509,30 @@ mod tests {
         let state = window_state(cx);
         assert_eq!(state["visibility"]["cached"], "Hidden");
         assert_eq!(state["visibility"]["platform"], "Hidden");
+    }
+
+    #[gpui::test]
+    fn frame_demand_reaches_the_app_listener_only_when_a_window_wants_a_frame(
+        cx: &mut TestAppContext,
+    ) {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        cx.update({
+            let heard = heard.clone();
+            move |cx| cx.on_frame_demand(move |window| heard.borrow_mut().push(window))
+        });
+        let window = cx.add_window(|_, _| EmptyView);
+        let any: AnyWindowHandle = window.into();
+        cx.run_until_parked();
+        cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        heard.borrow_mut().clear();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        cx.run_until_parked();
+        assert!(heard.borrow().is_empty(), "an idle window asked for frames");
+        cx.update_window(any, |_, window, _| window.refresh())
+            .unwrap();
+        assert_eq!(*heard.borrow(), [any]);
     }
 
     /// Visibility transitions reach observers exactly once each, with the new

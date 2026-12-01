@@ -1721,8 +1721,15 @@ impl AppCoordinator {
                         .sites()
                         .write_storage(&origin, set, &change.remove)
                         .await;
+                    let reply = reply.ok();
+                    if reply
+                        .as_ref()
+                        .and_then(|v| v.get("stoppedByClear").and_then(Value::as_bool))
+                        == Some(true)
+                    {
+                        ardia_telemetry::counts::count("site_data_writes_stopped_by_engine_clear");
+                    }
                     let written = reply
-                        .ok()
                         .and_then(|v| v.get("written").and_then(Value::as_u64))
                         .unwrap_or(0);
                     if written >= wanted {

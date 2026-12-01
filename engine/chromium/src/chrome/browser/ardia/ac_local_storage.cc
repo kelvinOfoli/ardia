@@ -12,14 +12,15 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_storage_clears.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/services/storage/public/mojom/local_storage_control.mojom.h"
 #include "content/public/browser/storage_partition.h"
 #include "mojo/public/cpp/bindings/remote.h"
-#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/dom_storage/storage_area.mojom.h"
 #include "url/gurl.h"
@@ -94,12 +95,16 @@ bool WellFormed(const std::u16string& text) {
   return true;
 }
 
-std::optional<blink::StorageKey> KeyFor(const std::string& text) {
+std::optional<GURL> OriginUrlOf(const std::string& text) {
   const GURL url(text);
   if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
     return std::nullopt;
   }
-  return blink::StorageKey::CreateFirstParty(url::Origin::Create(url));
+  return url::Origin::Create(url).GetURL();
+}
+
+blink::StorageKey KeyFor(const GURL& origin) {
+  return blink::StorageKey::CreateFirstParty(url::Origin::Create(origin));
 }
 
 mojo::Remote<blink::mojom::StorageArea> AreaFor(Profile* profile,
@@ -156,10 +161,17 @@ std::vector<StorageChange> LastChangePerKey(std::vector<StorageChange> changes) 
 
 class StorageWrite : public base::RefCounted<StorageWrite> {
  public:
-  StorageWrite(mojo::Remote<blink::mojom::StorageArea> area,
+  StorageWrite(Profile* profile,
+               std::string domain,
+               mojo::Remote<blink::mojom::StorageArea> area,
                std::vector<StorageChange> changes,
                Reply reply)
-      : area_(std::move(area)), changes_(std::move(changes)), reply_(std::move(reply)) {}
+      : profile_(profile->GetWeakPtr()),
+        domain_(std::move(domain)),
+        mark_(StateFor<StorageClears>(profile).MarkFor(domain_)),
+        area_(std::move(area)),
+        changes_(std::move(changes)),
+        reply_(std::move(reply)) {}
 
   static void Start(scoped_refptr<StorageWrite> write) {
     blink::mojom::StorageArea* area = write->area_.get();
@@ -170,6 +182,11 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
   friend class base::RefCounted<StorageWrite>;
   ~StorageWrite() = default;
 
+  bool Cleared() const {
+    return !profile_ ||
+           StateFor<StorageClears>(profile_.get()).MarkFor(domain_) != mark_;
+  }
+
   static void Read(scoped_refptr<StorageWrite> write,
                    std::vector<blink::mojom::KeyValuePtr> data) {
     for (blink::mojom::KeyValuePtr& entry : data) {
@@ -178,7 +195,16 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
     Step(std::move(write), 0);
   }
 
+  static void Stop(scoped_refptr<StorageWrite> write) {
+    write->reply_.Send(base::DictValue()
+                           .Set("written", write->written_)
+                           .Set("stoppedByClear", true));
+  }
+
   static void Step(scoped_refptr<StorageWrite> write, size_t index) {
+    if (write->Cleared()) {
+      return Stop(std::move(write));
+    }
     if (index >= write->changes_.size()) {
       write->reply_.Send(base::DictValue().Set("written", write->written_));
       return;
@@ -216,7 +242,7 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
     if (success) {
       ++write->written_;
     }
-    if (success || !legacy) {
+    if (success || !legacy || write->Cleared()) {
       Step(std::move(write), index + 1);
       return;
     }
@@ -229,6 +255,9 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
     Step(std::move(write), index + 1);
   }
 
+  base::WeakPtr<Profile> profile_;
+  std::string domain_;
+  StorageClears::Mark mark_;
   mojo::Remote<blink::mojom::StorageArea> area_;
   std::vector<StorageChange> changes_;
   Reply reply_;
@@ -240,19 +269,20 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
 }
 
 AC_PROFILE_CALL(ac_local_storage_read, ardia::Sensitive{ardia::kMaxStorageArgsBytes}) {
-  std::optional<blink::StorageKey> key = ardia::KeyFor(call.String("origin"));
-  if (!key) {
+  std::optional<GURL> origin = ardia::OriginUrlOf(call.String("origin"));
+  if (!origin) {
     return call.TakeReply().Error("origin must be an http or https origin");
   }
-  mojo::Remote<blink::mojom::StorageArea> area = ardia::AreaFor(call.profile(), *key);
+  mojo::Remote<blink::mojom::StorageArea> area =
+      ardia::AreaFor(call.profile(), ardia::KeyFor(*origin));
   blink::mojom::StorageArea* raw = area.get();
   raw->GetAll(mojo::NullRemote(),
               base::BindOnce(&ardia::SendItems, std::move(area), call.TakeReply()));
 }
 
 AC_PROFILE_CALL(ac_local_storage_write, ardia::Sensitive{ardia::kMaxStorageArgsBytes}) {
-  std::optional<blink::StorageKey> key = ardia::KeyFor(call.String("origin"));
-  if (!key) {
+  std::optional<GURL> origin = ardia::OriginUrlOf(call.String("origin"));
+  if (!origin) {
     return call.TakeReply().Error("origin must be an http or https origin");
   }
   const base::ListValue* set = call.args().FindList("set");
@@ -278,26 +308,7 @@ AC_PROFILE_CALL(ac_local_storage_write, ardia::Sensitive{ardia::kMaxStorageArgsB
     }
   }
   ardia::StorageWrite::Start(base::MakeRefCounted<ardia::StorageWrite>(
-      ardia::AreaFor(call.profile(), *key), ardia::LastChangePerKey(std::move(changes)),
-      call.TakeReply()));
-}
-
-AC_ARGS_CALL(ac_registrable_domains) {
-  constexpr size_t kMaxHosts = 256;
-  const base::ListValue* hosts = call.args().FindList("hosts");
-  if (!hosts || hosts->size() > kMaxHosts) {
-    return call.TakeReply().Error("hosts must be a list of at most 256 names");
-  }
-  base::ListValue domains;
-  for (const base::Value& host : *hosts) {
-    const std::string name = host.is_string() ? host.GetString() : std::string();
-    const GURL url("https://" + name + "/");
-    const std::string domain =
-        url.is_valid() && url.host() == name
-            ? net::registry_controlled_domains::GetDomainAndRegistry(
-                  url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES)
-            : std::string();
-    domains.Append(domain.empty() ? name : domain);
-  }
-  call.TakeReply().Send(base::DictValue().Set("domains", std::move(domains)));
+      call.profile(), ardia::RegistrableDomainOf(*origin),
+      ardia::AreaFor(call.profile(), ardia::KeyFor(*origin)),
+      ardia::LastChangePerKey(std::move(changes)), call.TakeReply()));
 }

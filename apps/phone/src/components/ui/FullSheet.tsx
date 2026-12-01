@@ -45,9 +45,11 @@ const SheetFrameContext = createContext<SheetFrame | null>(null);
 
 export const useSheetFrame = (): SheetFrame | null => useContext(SheetFrameContext);
 
-type Props<T extends string> = { sheet: T | null; progress: SharedValue<number>; onDismiss: () => void; fullScreenSheet?: T | null; dragEnabled?: boolean; children: (shown: T) => ReactNode };
+export const SheetHiddenContext = createContext(false);
 
-export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullScreenSheet = null, dragEnabled = true, children }: Props<T>) {
+type Props<T extends string> = { sheet: T | null; progress: SharedValue<number>; onDismiss: () => void; fullScreenSheet?: T | null; dragEnabled?: boolean; warm?: T | null; children: (shown: T) => ReactNode };
+
+export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullScreenSheet = null, dragEnabled = true, warm = null, children }: Props<T>) {
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const reduceMotion = useReduceMotion();
@@ -55,6 +57,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
   const { scheme } = useMaterialTheme();
   const presence = useRef(initialPresence(sheet));
   const shown = sheet ?? presenceShown(presence.current);
+  const drawn = shown ?? warm;
   const sheetView = useRef<ViewInstance>(null);
   useCoverFocus(sheetView, sheet === "settings");
   const fullScreen = material && shown !== null && shown === fullScreenSheet;
@@ -72,8 +75,12 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
   const listTop = useSharedValue(0);
   const listPulls = useSharedValue(false);
   const framedFullScreen = useRef(fullScreen);
+  const resize = (next: number) => {
+    height.value = next;
+    if (presence.current.mounted === null) offset.value = next;
+  };
   useEffect(() => {
-    height.value = Math.max(1, window.height - top);
+    resize(Math.max(1, window.height - top));
   }, [window.height, top]);
 
   useEffect(() => {
@@ -184,7 +191,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
     "worklet";
     return offset.value;
   };
-  if (!shown) return null;
+  if (!drawn) return null;
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents={sheet ? "auto" : "none"} collapsable={false} importantForAccessibility={sheet ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!sheet}>
       {sheet ? <FabricCatchUp motion={sheetMotionNow} testID="fullSheetFabricCatchUp" /> : null}
@@ -195,7 +202,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
           testID="fullSheet"
           accessibilityViewIsModal
           onLayout={(event) => {
-            height.value = Math.max(1, event.nativeEvent.layout.height);
+            resize(Math.max(1, event.nativeEvent.layout.height));
           }}
           style={[
             styles.sheet,
@@ -207,7 +214,9 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
           ]}
         >
           <SheetFrameContext.Provider value={frame}>
-            <MenuFrostProvider value={null}>{children(shown)}</MenuFrostProvider>
+            <SheetHiddenContext.Provider value={shown === null}>
+              <MenuFrostProvider value={null}>{children(drawn)}</MenuFrostProvider>
+            </SheetHiddenContext.Provider>
           </SheetFrameContext.Provider>
         </Animated.View>
       </GestureDetector>

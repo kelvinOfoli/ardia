@@ -7,13 +7,17 @@
 
 #include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_extension_mirror_internal.h"
 #include "chrome/browser/profiles/profile.h"
+#include "extensions/browser/api/storage/storage_api.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
 #include "extensions/browser/api/storage/storage_utils.h"
+#include "extensions/browser/extension_system.h"
+#include "extensions/browser/quota_service.h"
 #include "extensions/common/api/storage.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/api_permission_id.mojom-shared.h"
@@ -150,6 +154,31 @@ Keys KeysOf(const base::Value* input, bool allow_defaults) {
   return out;
 }
 
+template <typename Function>
+bool WithinWriteQuota(Call& call, const Area& area, Reply& reply) {
+  if (area.area != StorageAreaNamespace::kSync) {
+    return true;
+  }
+  extensions::ExtensionSystem* system =
+      extensions::ExtensionSystem::Get(mirror::PrimaryProfile(call));
+  extensions::QuotaService* quota = system ? system->quota_service() : nullptr;
+  if (!quota) {
+    return true;
+  }
+  base::ListValue args;
+  args.Append(extensions::StorageAreaToString(area.area));
+  scoped_refptr<Function> function = base::MakeRefCounted<Function>();
+  function->SetName(Function::static_function_name());
+  function->SetArgs(args.Clone());
+  const std::string violation = quota->Assess(
+      area.extension->id(), function.get(), args, base::TimeTicks::Now());
+  if (violation.empty()) {
+    return true;
+  }
+  reply.Error(violation);
+  return false;
+}
+
 void Finished(Reply reply, StorageFrontend::ResultStatus status) {
   if (!status.success) {
     reply.Error(status.error.value_or("storage failed"));
@@ -227,6 +256,10 @@ AC_PROFILE_CALL(ac_extension_storage_set, ardia::OffTheRecord::kAllow) {
     reply.Error("values must be an object");
     return;
   }
+  if (!ardia::WithinWriteQuota<extensions::StorageStorageAreaSetFunction>(
+          call, *area, reply)) {
+    return;
+  }
   area->frontend->Set(area->extension, area->area, values->Clone(),
                       base::BindOnce(&ardia::Finished, std::move(reply)));
 }
@@ -242,6 +275,10 @@ AC_PROFILE_CALL(ac_extension_storage_remove, ardia::OffTheRecord::kAllow) {
     reply.Error("keys must be a string or a list");
     return;
   }
+  if (!ardia::WithinWriteQuota<extensions::StorageStorageAreaRemoveFunction>(
+          call, *area, reply)) {
+    return;
+  }
   area->frontend->Remove(area->extension, area->area, *keys.keys,
                          base::BindOnce(&ardia::Finished, std::move(reply)));
 }
@@ -250,6 +287,10 @@ AC_PROFILE_CALL(ac_extension_storage_clear, ardia::OffTheRecord::kAllow) {
   ardia::Reply reply = call.TakeReply();
   std::optional<ardia::Area> area = ardia::AreaFor(call, reply, true);
   if (!area) {
+    return;
+  }
+  if (!ardia::WithinWriteQuota<extensions::StorageStorageAreaClearFunction>(
+          call, *area, reply)) {
     return;
   }
   area->frontend->Clear(area->extension, area->area,

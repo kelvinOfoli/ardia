@@ -14,6 +14,7 @@ pub struct PermissionAsk {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PasswordAsk {
+    pub generation: u64,
     pub origin: String,
     pub username: String,
     pub usernames: Vec<String>,

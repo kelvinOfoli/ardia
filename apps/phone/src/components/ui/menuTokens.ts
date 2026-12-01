@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import { colorRoles, menuInk, menuLook, shape } from "./tokens";
+import { colorRoles, concentricRadius, menuInk, menuLook, shape } from "./tokens";
 
 const DRAWN_MENU_PRESS_INSET = 6;
 
@@ -16,7 +16,7 @@ const iPhoneDrawnMenuLook: typeof menuLook = {
   checkLeft: 18,
   checkSize: 12,
   pressInset: DRAWN_MENU_PRESS_INSET,
-  pressRadius: shape.card - DRAWN_MENU_PRESS_INSET,
+  pressRadius: concentricRadius(shape.card, DRAWN_MENU_PRESS_INSET),
   dividerInset: 0,
   dividerLine: 1,
   label: { fontSize: 17, lineHeight: 22 },

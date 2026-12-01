@@ -3,7 +3,7 @@ use std::time::Duration;
 use ardia_state::{Action, TabId};
 use gpui::{Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, point, px};
 
-use super::support::Browser;
+use super::support::{Browser, creep, release};
 
 fn selector(prefix: &str, id: &str) -> &'static str {
     Box::leak(format!("{prefix}:{id}").into_boxed_str())
@@ -129,11 +129,6 @@ fn hold_and_drop(browser: &Browser, cx: &mut TestAppContext, from: &TabId, onto:
     lift(&mut visual, start.center(), down(by));
     rest(&mut visual, target.center());
     release(&mut visual, target.center() + point(px(1.), px(0.)));
-}
-
-fn release(visual: &mut VisualTestContext, at: Point<gpui::Pixels>) {
-    visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-    visual.run_until_parked();
 }
 
 fn down(by: f32) -> Point<gpui::Pixels> {
@@ -905,17 +900,6 @@ fn an_armed_hold_survives_the_small_slip_of_a_trackpad_release(cx: &mut TestAppC
     );
 }
 
-fn creep(visual: &mut VisualTestContext, from: Point<gpui::Pixels>, to: Point<gpui::Pixels>) {
-    let steps = (f32::from((to.y - from.y).abs()) / 2.0).ceil().max(1.0) as usize;
-    for i in 1..=steps {
-        let t = i as f32 / steps as f32;
-        let at = point(from.x, from.y + (to.y - from.y) * t);
-        visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
-        visual.run_until_parked();
-        std::thread::sleep(Duration::from_millis(8));
-    }
-}
-
 #[gpui::test]
 fn the_owners_first_attempt_creeps_onto_the_row_past_its_own_slot(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -990,6 +974,11 @@ fn a_row_dropped_just_under_the_last_pinned_group_lands_inside_it(cx: &mut TestA
     glide(&mut visual, under);
     let spot = crate::sidebar::drag::with_drag(browser.window.as_str(), |s| s.spot.clone());
     release(&mut visual, under);
+    assert_eq!(
+        spot,
+        Some(crate::sidebar::drag::DropSpot::AfterRow(t[1].clone())),
+        "the group's tail is aimed"
+    );
     let state = browser.state();
     assert_eq!(
         state.group_of(t[4].as_str()).map(|g| g.id.clone()),

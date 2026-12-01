@@ -429,6 +429,12 @@ export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, gly
       .maxDistance(TABS_PRESS_DRIFT)
       .shouldCancelWhenOutside(false)
       .enabled(tabSwitchCuts())
+      .onBegin(() => {
+        deckPull.warm.value = true;
+      })
+      .onFinalize(() => {
+        deckPull.warm.value = false;
+      })
       .onEnd((_event, success) => {
         if (!success) return;
         const swipeLanded = swipeFrom !== null && swipeOffset !== null && swipeFrom.value === tabId && swipeSpan > 0 && Math.abs(Math.abs(swipeOffset.value) - swipeSpan) < 1;

@@ -60,6 +60,7 @@ ardia_sources = [
   "ac_sensitive_args.cc",
   "ac_sensitive_args.h",
   "ac_site_settings.cc",
+  "ac_storage_clears.h",
   "ac_tab_restore.cc",
   "ac_tab_restore.h",
   "ac_tab_restore_history.cc",
@@ -113,6 +114,7 @@ if (!is_win) {
     "ac_extension_storage.cc",
     "ac_local_storage.cc",
     "ac_passwords_page.cc",
+    "ac_registrable_domains.cc",
   ]
 }
 

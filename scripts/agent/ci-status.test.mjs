@@ -8,20 +8,22 @@ import { fileURLToPath } from "node:url";
 
 const ciStatus = join(dirname(fileURLToPath(import.meta.url)), "ci-status");
 const scratch = mkdtempSync(join(tmpdir(), "ci-status-test-"));
-test.after(() => rmSync(scratch, { recursive: true, force: true }));
+test.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 const bin = join(scratch, "bin");
 mkdirSync(bin);
 writeFileSync(
   join(bin, "gh"),
   `#!/bin/bash
 echo "$*" >> "$FAKE_GH_LOG"
-[ -n "$FAKE_GH_DOWN" ] && { echo "HTTP 403: API rate limit exceeded" >&2; exit 1; }
+[ -n "$FAKE_GH_DOWN" ] && { echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
+case "$*" in "api graphql"*) [ -n "$FAKE_GH_GRAPHQL_DOWN" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; } ;; esac
+[ "$*" = "api rate_limit" ] && { echo '{"resources":{"core":{"remaining":4000,"reset":0},"graphql":{"remaining":0,"reset":'$(( $(date +%s) + 3600 ))'}}}'; exit 0; }
 case "$*" in
   "api graphql"*"repo:other/repo"*) cat "$FAKE_GRAPHQL_OTHER" ;;
   "api graphql"*) cat "$FAKE_GRAPHQL" ;;
   *"actions/runs?per_page=50") cat "$FAKE_RUNS" ;;
-  *"actions/runs/"[0-9]*) last=\${@: -1}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
+  *"actions/runs/"[0-9]*) [ -n "$FAKE_GH_RUN_LIMIT" ] && { echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1; }; last=\${@: -1}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
   *) exit 1 ;;
 esac
 `,
@@ -29,7 +31,7 @@ esac
 chmodSync(join(bin, "gh"), 0o755);
 
 const counts = (pairs) => pairs.map(([state, count]) => ({ state, count }));
-function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}` } = {}) {
+function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}`, head = `${number}`.padEnd(40, "a"), fork = false, branch = `branch-${number}` } = {}) {
   const nodes = checks.map(([name, status, conclusion, at = "2026-11-30T20:00:00Z", workflow = "CI"]) => ({
     __typename: "CheckRun",
     name,
@@ -48,8 +50,9 @@ function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null
   return {
     number,
     title,
-    headRefName: `branch-${number}`,
-    headRefOid: `${number}`.padEnd(40, "a"),
+    headRefName: branch,
+    isCrossRepository: fork,
+    headRefOid: head,
     mergeStateStatus: "UNKNOWN",
     updatedAt: "2026-11-30T20:00:00Z",
     statusCheckRollup: { state, contexts: { checkRunCountsByState: counts(Object.entries(tally)), statusContextCountsByState: [], pageInfo: { hasNextPage: more }, nodes } },
@@ -66,6 +69,7 @@ function fixture(t) {
     AC_CI_REPO: "example/repo",
     AC_CI_POLL: "1",
     AC_CI_IDLE_EXIT: "4",
+    AC_CI_SETTLE: "0",
     FAKE_DIR: dir,
     FAKE_GH_LOG: join(dir, "gh.log"),
     FAKE_GRAPHQL: join(dir, "graphql.json"),
@@ -85,9 +89,9 @@ function fixture(t) {
     );
   const setPrs = (...prs) => setPrsIn(env.FAKE_GRAPHQL, prs);
   const setRuns = (...runs) => writeFileSync(env.FAKE_RUNS, JSON.stringify({ workflow_runs: runs }));
-  const run = (args, extra = {}) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
+  const run = (args, extra = {}, cwd = undefined) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000, cwd });
   const calls = () => (existsSync(env.FAKE_GH_LOG) ? readFileSync(env.FAKE_GH_LOG, "utf8").split("\n").filter(Boolean) : []);
-  t.after(() => rmSync(env.AC_CI_CACHE, { recursive: true, force: true }));
+  t.after(() => rmSync(env.AC_CI_CACHE, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   setPrs(pr(7));
   setRuns({ id: 900, name: "Agent check", path: ".github/workflows/agent-check.yml", display_title: "agent-check x", status: "completed", conclusion: "success", event: "workflow_dispatch", head_branch: "main", html_url: "https://example.invalid/runs/900" });
   return { env, dir, setPrs, setPrsIn, setRuns, run, calls };
@@ -240,6 +244,211 @@ test("a watched old run survives the 400-run cap, and one failed lookup doesn't 
   assert.equal(missing, 2, "the run whose lookup failed gets no answer");
 });
 
+for (const counted of [false, true]) test(`a wait whose run a running poller never refreshes falls back with 2 instead of hanging to its deadline${counted ? " (a poller that counts its polls, from a cold cache)" : ""}`, async (t) => {
+  const { env } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const stuckPoller = spawn(
+    "python3",
+    [
+      "-c",
+      `import fcntl, json, os, sys, time
+cache = sys.argv[1]
+lock = open(os.path.join(cache, "poller.lock"), "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+deadline = time.time() + 40
+count = 0
+while time.time() < deadline:
+    count += 1
+    if sys.argv[2] == "counted" and count <= 4:
+        time.sleep(0.5)
+        continue
+    status = {"repo": "example/repo", "fetched_at": time.time(), "errors": [], "failed": [], "prs": {}, "runs": {}}
+    if sys.argv[2] == "counted":
+        status["poll"] = count - 4
+    open(os.path.join(cache, "status.json.tmp"), "w").write(json.dumps(status))
+    os.replace(os.path.join(cache, "status.json.tmp"), os.path.join(cache, "status.json"))
+    time.sleep(0.5)`,
+      cache,
+      counted ? "counted" : "plain",
+    ],
+    { stdio: "ignore" },
+  );
+  t.after(() => stuckPoller.kill("SIGKILL"));
+  await until(() => existsSync(join(cache, counted ? "poller.lock" : "status.json")), 10_000, "the stuck poller to start");
+  const started = Date.now();
+  const result = spawnSync(ciStatus, ["--run", "777", "--wait", "--deadline", "120"], { env: { ...env, AC_CI_POLL: "1" }, encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /never refreshed run 777; ask GitHub instead/);
+  assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+});
+
+test("while GitHub's API limit is spent, a wait keeps waiting instead of falling back, and a plain read says when to retry", (t) => {
+  const { run, calls } = fixture(t);
+  const waited = run(["--run", "900", "--wait", "--deadline", "8"], { FAKE_GH_DOWN: "1" });
+  assert.equal(waited.status, 124, `a wait rides out the limit to its deadline, not exit 2: ${waited.stderr}`);
+  const plain = run(["7"], { FAKE_GH_DOWN: "1" });
+  assert.equal(plain.status, 2);
+  assert.match(plain.stderr, /API limit is spent until \d\d:\d\d/);
+  const graphql = calls().filter((line) => line.startsWith("api graphql")).length;
+  assert.ok(graphql <= 2, `the poller paused instead of polling into the limit (${graphql} GraphQL calls)`);
+});
+
+test("a spent GraphQL limit leaves REST polling running: a run wait still sees its run finish", (t) => {
+  const { run, setRuns, calls } = fixture(t);
+  setRuns({ id: 900, path: ".github/workflows/agent-check.yml", status: "in_progress", conclusion: null, display_title: "x" });
+  const first = run(["--run", "900"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(first.status, 0, first.stderr);
+  setRuns({ id: 900, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: "x" });
+  const done = run(["--run", "900", "--wait", "--deadline", "30"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /run 900 success/);
+  const graphql = calls().filter((line) => line.startsWith("api graphql")).length;
+  assert.ok(graphql <= 1, `GraphQL is left alone once its limit is known spent (${graphql} calls)`);
+  const pr = run(["7"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(pr.status, 2);
+  assert.match(pr.stderr, /API limit is spent until/);
+});
+
+test("a REST limit hit on one older run's lookup is ridden out, not answered with 2", (t) => {
+  const { run } = fixture(t);
+  const waited = run(["--run", "123", "--wait", "--deadline", "8"], { FAKE_GH_RUN_LIMIT: "1" });
+  assert.equal(waited.status, 124, `a wait rides out the limit to its deadline, not exit 2: ${waited.stderr}`);
+});
+
+test("a wait on the PR checked out here waits for this checkout's HEAD, never the previous head's result", async (t) => {
+  const { env, dir, setPrs, run } = fixture(t);
+  const checkout = join(dir, "checkout");
+  mkdirSync(checkout);
+  const git = (...args) => spawnSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).stdout.trim();
+  git("init", "-q", "-b", "branch-7");
+  git("commit", "-q", "--allow-empty", "-m", "pushed");
+  const pushed = git("rev-parse", "HEAD");
+  setPrs(pr(7, { state: "SUCCESS", checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  const early = run(["--wait", "7", "--until", "green", "--deadline", "4"], {}, checkout);
+  assert.equal(early.status, 124, "the old head's green result is not an answer");
+  assert.match(early.stderr, /not the head waited for/);
+  const waiter = spawn(ciStatus, ["--wait", "7", "--until", "green", "--deadline", "30"], { env, cwd: checkout, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  waiter.stdout.on("data", (chunk) => (out += chunk));
+  const exited = new Promise((resolve) => waiter.on("exit", resolve));
+  setPrs(pr(7, { state: "PENDING", head: pushed, checks: [["build", "IN_PROGRESS", null]] }));
+  await until(() => readFileSync(join(env.AC_CI_CACHE, "example--repo", "status.json"), "utf8").includes(pushed), 15_000, "the poller to see the pushed head");
+  setPrs(pr(7, { state: "SUCCESS", head: pushed, checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  assert.equal(await exited, 0);
+  assert.match(out, new RegExp(`head ${pushed.slice(0, 12)}`));
+});
+
+test("a fork PR with the same branch name, or a checkout tracking a local branch, picks the right head", (t) => {
+  const { dir, setPrs, run } = fixture(t);
+  const checkout = join(dir, "checkout");
+  mkdirSync(checkout);
+  const git = (...args) => spawnSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).stdout.trim();
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "local");
+  setPrs(pr(7, { state: "SUCCESS", fork: true, branch: "main", checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  const fork = run(["--wait", "7", "--until", "green", "--deadline", "20"], {}, checkout);
+  assert.equal(fork.status, 0, `a fork's main isn't this checkout's main: ${fork.stderr}`);
+  git("branch", "feature/topic");
+  git("switch", "-q", "-c", "work");
+  git("config", "branch.work.remote", ".");
+  git("config", "branch.work.merge", "refs/heads/feature/topic");
+  setPrs(pr(8, { state: "SUCCESS", branch: "feature/topic", checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  const tracked = run(["--wait", "8", "--until", "green", "--deadline", "4"], {}, checkout);
+  assert.equal(tracked.status, 124, "a checkout tracking the PR's branch waits for its own HEAD");
+  assert.match(tracked.stderr, /not the head waited for/);
+});
+
+test("an older poller's records: first sight counts from the reader's first look, and a missing fork flag isn't 'not a fork'", async (t) => {
+  const { env, dir, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const checkout = join(dir, "checkout");
+  mkdirSync(checkout);
+  const git = (...args) => spawnSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).stdout.trim();
+  git("init", "-q", "-b", "branch-7");
+  git("commit", "-q", "--allow-empty", "-m", "local");
+  const holder = spawn(
+    "python3",
+    [
+      "-c",
+      `import fcntl, json, os, sys, time
+cache = sys.argv[1]
+lock = open(os.path.join(cache, "poller.lock"), "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+started = time.time()
+while time.time() < started + 40:
+    now = time.time()
+    state = "SUCCESS" if now - started > 3 else "PENDING"
+    entry = {"number": 7, "branch": "branch-7", "head": "7" * 40, "rollup": state, "counts": {state.lower(): 1}, "checks": [{"workflow": "CI", "name": "build", "state": state, "at": ""}], "detailed_at": now, "fetched_at": now}
+    status = {"repo": "example/repo", "fetched_at": now, "errors": [], "failed": [], "poll": int(now - started) + 1, "runs": {}, "prs": {"7": entry}}
+    open(os.path.join(cache, "s.tmp"), "w").write(json.dumps(status))
+    os.replace(os.path.join(cache, "s.tmp"), os.path.join(cache, "status.json"))
+    time.sleep(0.5)`,
+      cache,
+    ],
+    { stdio: "ignore" },
+  );
+  t.after(() => holder.kill("SIGKILL"));
+  await until(() => existsSync(join(cache, "status.json")), 10_000, "the older poller to write");
+  const result = run(["--wait", "7", "--until", "green", "--deadline", "25"], { AC_CI_SETTLE: "5", AC_CI_POLL: "1" }, checkout);
+  assert.equal(result.status, 0, `the head first read while pending settles from that read, and a record without the fork flag takes the fetched-after-start path: ${result.stderr}`);
+});
+
+test("a wait on a PR not checked out here trusts only checks fetched after it started", (t) => {
+  const { env, setPrs, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const now = Date.now() / 1000;
+  writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: now, errors: [], failed: [], poll: 1, runs: {}, prs: { 7: { number: 7, branch: "branch-7", head: pr(7).headRefOid, rollup: "SUCCESS", counts: { success: 1 }, checks: [{ workflow: "CI", name: "build", state: "SUCCESS", at: "" }], detailed_at: now - 1, fetched_at: now } } }));
+  setPrs(pr(7, { state: "FAILURE", checks: [["build", "COMPLETED", "FAILURE"]] }));
+  const result = run(["--wait", "7", "--until", "green", "--deadline", "30"]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /, red, /);
+});
+
+test("a new head isn't green until its checks have had time to register", async (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(pr(7, { state: "SUCCESS", checks: [["which checks run", "COMPLETED", "SKIPPED"]] }));
+  const early = run(["--wait", "7", "--until", "green", "--deadline", "4"], { AC_CI_SETTLE: "60" });
+  assert.equal(early.status, 124, "a head seen for seconds, with one skipped check, isn't green yet");
+  const settled = run(["--wait", "7", "--until", "green", "--deadline", "20"], { AC_CI_SETTLE: "3" });
+  assert.equal(settled.status, 0, settled.stderr);
+});
+
+test("checks fetched before the settle period ends, or from a poller that doesn't record first sight, aren't green yet", async (t) => {
+  const { env, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const now = Date.now() / 1000;
+  const entry = (extra) => ({ number: 7, branch: "branch-7", head: pr(7).headRefOid, rollup: "SUCCESS", counts: { success: 1 }, checks: [{ workflow: "CI", name: "build", state: "SUCCESS", at: "" }], ...extra });
+  const holder = spawn("python3", ["-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(30)", join(cache, "poller.lock")], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => holder.kill("SIGKILL"));
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  for (const [label, prs] of [
+    ["fetched 60 s after first sight", { 7: entry({ head_seen_at: now - 200, detailed_at: now - 140, fetched_at: now - 1 }) }],
+    ["no first-sight record", { 7: entry({ detailed_at: now - 1, fetched_at: now - 1 }) }],
+  ]) {
+    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: now, errors: [], failed: [], poll: 1, runs: {}, prs }));
+    const result = run(["7"], { AC_CI_SETTLE: "120", AC_CI_POLL: "600" });
+    assert.match(result.stdout, /, pending, /, label);
+  }
+});
+
+test("an answer to a request sent before the wait began doesn't count as fetched after it", async (t) => {
+  const { env, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const holder = spawn("python3", ["-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(30)", join(cache, "poller.lock")], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => holder.kill("SIGKILL"));
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  const later = Date.now() / 1000 + 3;
+  const old = { number: 7, branch: "branch-7", cross_repo: false, head: pr(7).headRefOid, rollup: "SUCCESS", counts: { success: 1 }, checks: [{ workflow: "CI", name: "build", state: "SUCCESS", at: "" }], head_seen_at: later - 600, requested_at: later - 600, detailed_at: later, fetched_at: later };
+  writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: later, errors: [], failed: [], poll: 1, runs: {}, prs: { 7: old } }));
+  const result = run(["--wait", "7", "--until", "green", "--deadline", "4"], { AC_CI_POLL: "600" });
+  assert.equal(result.status, 124, "the answer to an old request isn't fresh for this wait");
+});
+
 test("one --deadline covers the first read too", (t) => {
   const { run } = fixture(t);
   const started = Date.now();
@@ -269,7 +478,7 @@ test("a wait gives up with 124 at its deadline, and an unreachable GitHub answer
   const late = run(["--wait", "7", "--until", "green", "--deadline", "3"]);
   assert.equal(late.status, 124, late.stderr);
   const down = fixture(t);
-  const failed = down.run(["7"], { FAKE_GH_DOWN: "1" });
+  const failed = down.run(["7"], { FAKE_GH_DOWN: "1", FAKE_GH_DOWN_MESSAGE: "dial tcp: connection refused" });
   assert.equal(failed.status, 2);
-  assert.match(failed.stderr, /no fresh answer for #7 \(graphql: HTTP 403: API rate limit exceeded; runs: HTTP 403/);
+  assert.match(failed.stderr, /no fresh answer for #7 \(graphql: dial tcp: connection refused; runs: dial tcp: connection refused/);
 });

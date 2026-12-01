@@ -914,7 +914,7 @@ pub fn deliver_through_appkit(window_number: isize, step: &Step) -> bool {
                 return false;
             };
             let m = keystroke.modifiers;
-            if *down && (m.platform || m.control) {
+            if *down && (m.platform || m.control || m.alt) {
                 let performed: Bool = unsafe { msg_send![&*window, performKeyEquivalent: &*event] };
                 if performed.as_bool() {
                     return true;

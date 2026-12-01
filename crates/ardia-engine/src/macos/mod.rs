@@ -1481,6 +1481,22 @@ impl BrowserEngine for MacEngine {
         Ok(answer)
     }
 
+    fn page_frame(&self, view: &NativeView) -> EngineResult<PageFrame> {
+        let view = view
+            .live_object()
+            .ok_or_else(|| EngineError::bad_argument("page views must come from the engine"))?;
+        let mut frame = PageFrame::default();
+        let status = unsafe {
+            ffi::ardia_bridge_page_frame(view, &mut frame.mark, &mut frame.widget_hidden)
+        };
+        if status != ffi::OK {
+            return Err(status_error(status, || {
+                EngineError::bad_argument("that isn't a view")
+            }));
+        }
+        Ok(frame)
+    }
+
     fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()> {
         let status = unsafe { ffi::ardia_bridge_set_scroll_observer(enabled) };
         if status == ffi::OK {

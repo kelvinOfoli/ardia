@@ -300,3 +300,214 @@ fn a_scheduled_save_runs_under_the_consent_of_the_change_that_scheduled_it() {
         "the change was made while sharing was off"
     );
 }
+
+#[test]
+fn the_google_sign_in_tab_closes_without_leaving_its_code_in_recently_closed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Arc::new(BrowserStore::in_memory(
+        ardia_state::BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(
+                ardia_state::persistence::session::LoadOptions::default(),
+            ),
+            1_795_000_000_000,
+        ),
+        ardia_state::ids::IdGen::with_launch("live"),
+    ));
+    let window = store
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .ok()
+        .and_then(|o| o.window)
+        .expect("window");
+    let transport = StubTransport::new(Box::new(|_, _, _| {
+        reply(400, json!({"error": "invalid_grant"}))
+    }));
+    let hub = hub_with(dir.path(), transport, Some(Arc::clone(&store)));
+    let signing_in = {
+        let hub = Arc::clone(&hub);
+        std::thread::spawn(move || {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            hub.connect_google(&window, "client", "secret", &cancel)
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (tab, state) = loop {
+        let found = store.snapshot().tabs.values().find_map(|t| {
+            if !t.url.contains("/google/auth?") {
+                return None;
+            }
+            let params = super::oauth::query_of(&t.url);
+            let state = params
+                .iter()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.clone())?;
+            Some((t.id.clone(), state))
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the consent tab never opened"
+        );
+        std::thread::yield_now();
+    };
+    let redirect = format!(
+        "{}?state={state}&code=4/secret-code",
+        super::oauth::GOOGLE_REDIRECT
+    );
+    store
+        .dispatch(Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::PageUpdate {
+                url: Some(redirect),
+                ..Default::default()
+            },
+        })
+        .expect("redirect lands");
+    let _ = signing_in.join().expect("sign-in thread");
+    let state = store.snapshot();
+    assert!(state.tab(tab.as_str()).is_none(), "the sign-in tab closes");
+    assert!(
+        state
+            .closed
+            .tabs
+            .iter()
+            .all(|closed| !closed.tab.url.contains("secret-code")),
+        "the redirect carrying the code isn't kept in Recently Closed"
+    );
+}
+
+type Deliver =
+    fn(&crate::AppCoordinator, &ardia_engine::MockBrowserEngine, &ardia_state::TabId, String);
+
+#[test]
+fn the_google_redirect_from_the_engine_never_reaches_the_tab_history_or_recently_closed() {
+    sign_in_through("live-redirect-engine", |app, mock, tab, redirect| {
+        let engine_tab = app.engine_tab(tab).expect("the consent tab has a page");
+        mock.emit(ardia_engine::EngineEvent::UrlChanged {
+            tab: engine_tab,
+            url: redirect,
+        });
+        mock.emit(ardia_engine::EngineEvent::TitleChanged {
+            tab: engine_tab,
+            title: "127.0.0.1".into(),
+        });
+    });
+}
+
+#[test]
+fn the_google_redirect_from_a_webkit_page_or_a_resync_never_reaches_the_tab() {
+    sign_in_through("live-redirect-update", |app, _, tab, redirect| {
+        app.dispatch_quietly(Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::PageUpdate {
+                url: Some(redirect),
+                title: Some("127.0.0.1".into()),
+                ..Default::default()
+            },
+        });
+    });
+}
+
+fn sign_in_through(launch: &str, deliver: Deliver) {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Arc::new(BrowserStore::in_memory(
+        ardia_state::BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(
+                ardia_state::persistence::session::LoadOptions::default(),
+            ),
+            1_795_000_000_000,
+        ),
+        ardia_state::ids::IdGen::with_launch(launch),
+    ));
+    let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+    let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
+    let app = crate::AppCoordinator::new(
+        Arc::clone(&store),
+        engine,
+        crate::CoordinatorConfig::default(),
+    );
+    app.start();
+    app.pump();
+    let window = app.focused_window().expect("a window");
+    let transport = StubTransport::new(Box::new(|_, _, _| {
+        reply(400, json!({"error": "invalid_grant"}))
+    }));
+    let hub = hub_with(dir.path(), transport, Some(Arc::clone(&store)));
+    app.bridge.lock().live_hub = Some(Arc::downgrade(&hub));
+    let signing_in = {
+        let hub = Arc::clone(&hub);
+        std::thread::spawn(move || {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            hub.connect_google(&window, "client", "secret", &cancel)
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (tab, state) = loop {
+        let found = store.snapshot().tabs.values().find_map(|t| {
+            if !t.url.contains("/google/auth?") {
+                return None;
+            }
+            let params = super::oauth::query_of(&t.url);
+            let state = params
+                .iter()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.clone())?;
+            Some((t.id.clone(), state))
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the consent tab never opened"
+        );
+        std::thread::yield_now();
+    };
+    app.pump();
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let _watching = {
+        let seen = Arc::clone(&seen);
+        let watched = tab.clone();
+        store.subscribe(ardia_state::Interest::Tab(tab.clone()), move |update| {
+            if let Some(listed) = update.state.tab(watched.as_str()) {
+                seen.lock().push(listed.url.clone());
+            }
+        })
+    };
+    let redirect = format!(
+        "{}?state={state}&code=4/secret-code",
+        super::oauth::GOOGLE_REDIRECT
+    );
+    deliver(&app, &mock, &tab, redirect);
+    app.pump();
+    let _ = signing_in.join().expect("sign-in thread");
+    app.pump();
+    let state = store.snapshot();
+    assert!(state.tab(tab.as_str()).is_none(), "the sign-in tab closes");
+    assert!(
+        seen.lock().iter().all(|url| !url.contains("secret-code")),
+        "the tab never holds the redirect, so no session save can write it: {:?}",
+        seen.lock()
+    );
+    assert!(
+        state
+            .closed
+            .tabs
+            .iter()
+            .all(|closed| !closed.tab.url.contains("secret-code"))
+    );
+    for profile in state.profiles.keys() {
+        if let Some(history) = state.history_of(profile) {
+            assert!(
+                history.entries().all(|e| !e.url.contains("secret-code")),
+                "the redirect isn't in history"
+            );
+        }
+    }
+}

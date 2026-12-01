@@ -8,6 +8,8 @@ import android.content.MutableContextWrapper
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
@@ -101,6 +103,12 @@ class DevelopmentWebViewEngine(
 
     override val separatesPrivatePages: Boolean get() = multiProfileSupported ?: multiProfileFeature
 
+    internal var passkeysSupported: Boolean? = null
+
+    private val passkeysFeature: Boolean by lazy { PagePasskeys.featureSupported() }
+
+    private var passkeysNoted: Boolean? = null
+
     var captureUploads: UploadLocation = UploadLocation("${appContext.packageName}.browsing.captures", "/captures/")
 
     private val ownProviderAuthorities: Set<String> by lazy {
@@ -124,6 +132,16 @@ class DevelopmentWebViewEngine(
     override val livePageIds: List<String> get() = roster.liveIds
 
     private val shownPage = ShownPage()
+    private val audio: AudioManager? = appContext.getSystemService(AudioManager::class.java)
+    private val soundIsPlaying: Boolean get() = audio?.activePlaybackConfigurations?.isNotEmpty() == true
+    private val webViewLifecycle = WebViewLifecyclePause(
+        live = { roster.allPages.mapNotNull { it.webViewOrNull } },
+        pauseView = WebView::onPause,
+        resumeView = WebView::onResume,
+        pauseTimers = WebView::pauseTimers,
+        resumeTimers = WebView::resumeTimers,
+        timersHeld = { WebViewTimerHolds.held || soundIsPlaying },
+    )
 
     fun isShown(id: String): Boolean = shownPage.isShown(id)
 
@@ -139,11 +157,25 @@ class DevelopmentWebViewEngine(
         shownPage.leaveFront()
     }
 
+    fun hostStarted() {
+        webViewLifecycle.enterFront()
+    }
+
+    fun hostStopped() {
+        webViewLifecycle.leaveFront()
+    }
+
     private fun recoverIfWaiting(id: String) {
         if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
     }
 
     init {
+        WebViewTimerHolds.changed = { mainHandler.post { webViewLifecycle.holdsChanged() } }
+        audio?.registerAudioPlaybackCallback(object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                webViewLifecycle.holdsChanged()
+            }
+        }, mainHandler)
         Executors.newSingleThreadExecutor().also { executor ->
             executor.execute { runCatching { scripts.preload() } }
             executor.shutdown()
@@ -269,7 +301,17 @@ class DevelopmentWebViewEngine(
         contextWrappers[wrapper] = Unit
         val webView = WebView(wrapper)
         if (isPrivate) WebViewCompat.setProfile(webView, privateProfile())
+        val passkeys = PagePasskeys.allowForAnySite(webView.settings, passkeysSupported ?: passkeysFeature)
+        if (passkeys != passkeysNoted) {
+            passkeysNoted = passkeys
+            PagePasskeys.noteEntitled(appContext, passkeys)
+        }
+        webViewLifecycle.viewReady(webView)
         return webView
+    }
+
+    internal fun beforeDestroyWebView(webView: WebView) {
+        webViewLifecycle.beforeDestroy(webView)
     }
 
     override fun cookieHeader(url: String, isPrivate: Boolean): String? {
