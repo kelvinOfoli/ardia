@@ -527,8 +527,12 @@ impl AppCoordinator {
             if !asked.await.unwrap_or(false) {
                 return;
             }
-            let reply =
-                crate::webkit::site_data::clear_one_site(engine, dir, carry_profile, origin.clone());
+            let reply = crate::webkit::site_data::clear_one_site(
+                engine,
+                dir,
+                carry_profile,
+                origin.clone(),
+            );
             let cookies = reply
                 .await
                 .ok()
