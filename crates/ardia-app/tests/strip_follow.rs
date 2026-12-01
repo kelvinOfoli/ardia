@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
@@ -16,12 +17,14 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        let store = Arc::new(BrowserStore::in_memory(
+        let clock = AtomicI64::new(1_795_000_000_000);
+        let store = Arc::new(BrowserStore::in_memory_with_clock(
             BrowserState::from_session(
                 SessionData::fresh(LoadOptions::default()),
                 1_795_000_000_000,
             ),
             IdGen::with_launch("strip-follow"),
+            move || clock.fetch_add(1, Ordering::Relaxed),
         ));
         let engine = Arc::new(MockBrowserEngine::started());
         let shared: Arc<dyn BrowserEngine> = engine.clone();

@@ -335,6 +335,15 @@ impl State {
             .collect()
     }
 
+    fn can_retry_control(&self) -> bool {
+        !self.control_retried
+            && self
+                .listings
+                .keys()
+                .filter_map(|name| self.active(name))
+                .any(|manifest| manifest.permissions.control)
+    }
+
     fn ready_run(&self, name: &str) -> Option<u64> {
         let manifest = self.active(name)?;
         let entry = self.supervised.get(name)?;

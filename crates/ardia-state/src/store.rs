@@ -142,6 +142,7 @@ struct Shared {
 pub struct BrowserStore {
     shared: Arc<Shared>,
     persister: Option<JoinHandle<()>>,
+    clock: Box<dyn Fn() -> Millis + Send + Sync>,
 }
 
 #[must_use = "the listener is removed when the subscription is dropped"]
@@ -215,9 +216,18 @@ impl BrowserStore {
     }
 
     pub fn in_memory(state: BrowserState, ids: IdGen) -> Self {
+        Self::in_memory_with_clock(state, ids, now_ms)
+    }
+
+    pub fn in_memory_with_clock(
+        state: BrowserState,
+        ids: IdGen,
+        clock: impl Fn() -> Millis + Send + Sync + 'static,
+    ) -> Self {
         BrowserStore {
             shared: Self::with_shared(state, ids, false, None),
             persister: None,
+            clock: Box::new(clock),
         }
     }
 
@@ -238,6 +248,7 @@ impl BrowserStore {
             BrowserStore {
                 shared,
                 persister: Some(persister),
+                clock: Box::new(now_ms),
             },
             report,
         ))
@@ -314,7 +325,7 @@ impl BrowserStore {
     }
 
     pub fn dispatch(&self, action: Action) -> Result<Outcome, ActionError> {
-        self.dispatch_at(action, now_ms())
+        self.dispatch_at(action, (self.clock)())
     }
 
     pub fn dispatch_at(&self, action: Action, now: Millis) -> Result<Outcome, ActionError> {
@@ -327,7 +338,7 @@ impl BrowserStore {
         action: Action,
         commits: impl FnOnce(&BrowserState) -> bool,
     ) -> Result<Option<Outcome>, ActionError> {
-        self.dispatch_at_if(action, now_ms(), commits)
+        self.dispatch_at_if(action, (self.clock)(), commits)
     }
 
     fn dispatch_at_if(

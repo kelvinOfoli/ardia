@@ -140,7 +140,7 @@ impl PluginService {
     }
 
     fn retry_control_at_launch(&self) {
-        if self.state.lock().control_retried {
+        if !self.state.lock().can_retry_control() {
             return;
         }
         let consent = ardia_telemetry::counts::consent_in_scope();
@@ -155,16 +155,12 @@ impl PluginService {
     }
 
     fn retry_control_on_main(&self) {
-        if self.state.lock().control_retried || !self.env.control_stopped_itself() {
+        if !self.env.control_stopped_itself() {
             return;
         }
         let retry = {
             let mut state = self.state.lock();
-            let asks = state
-                .active_names()
-                .iter()
-                .any(|name| state.active(name).is_some_and(|m| m.permissions.control));
-            let retry = asks && !state.control_retried;
+            let retry = state.can_retry_control();
             state.control_retried |= retry;
             retry
         };

@@ -35,10 +35,11 @@ pub fn watched_roots(user_root: &Path) -> Vec<String> {
 impl PluginService {
     pub fn watch_folders(&self) {
         let me = self.me.clone();
+        let telemetry = ardia_telemetry::scope::Carried::here();
         let watcher = Arc::new(crate::folder_watch::FolderWatcher::new(Box::new(
             move |_changed| {
                 if let Some(service) = me.upgrade() {
-                    service.folders_changed();
+                    telemetry.run(|| service.folders_changed());
                 }
             },
         )));

@@ -51,7 +51,7 @@ fn launch_with(
     saved: impl FnOnce(&BrowserStore),
     before_plugins: impl FnOnce(&AppCoordinator),
 ) -> Launch {
-    let telemetry = telemetry.then(|| crate::telemetry::test_client::start(true));
+    let telemetry = telemetry.then(|| crate::telemetry::test_client::start_isolated(true));
     let store = Arc::new(BrowserStore::in_memory(
         BrowserState::from_session(
             SessionData::fresh(LoadOptions::default()),
@@ -383,6 +383,8 @@ fn the_launch_retry_waits_until_a_plugin_that_asks_for_control_is_active() {
         "nothing active asks for control on the first pass"
     );
     run.counts();
+    let service = run.app.plugin_service().expect("plugins");
+    ardia_telemetry::counts::counting_under(None, || service.rescan());
     std::fs::rename(&parked, &ctl).expect("bring the plugin back");
     run.rescan();
     assert!(

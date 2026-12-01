@@ -400,6 +400,7 @@ const LATE: &str =
 #[test]
 fn plugins_added_changed_and_removed_on_disk_are_picked_up_without_a_restart() {
     let _scope = ControlScope::isolated();
+    let _telemetry = crate::telemetry::test_client::start_isolated(true);
     let hosted = Hosted::new("watch", &[]);
     let listed = |h: &Hosted| {
         h.service()
@@ -431,6 +432,8 @@ fn plugins_added_changed_and_removed_on_disk_are_picked_up_without_a_restart() {
     hosted.until_watched("the new plugin to be listed", |h| {
         listed(h).iter().any(|(n, _)| n == "late")
     });
+    let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+    assert!(counts["plugin_folder_rescans"].as_u64().unwrap_or(0) > 0);
     hosted.approve("late");
     assert_eq!(listed(&hosted), vec![("late".to_owned(), true)]);
     std::fs::write(
