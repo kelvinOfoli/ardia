@@ -8,6 +8,7 @@ COPY app/src ./src
 RUN pnpm build && pnpm prune --prod
 
 FROM docker.io/library/node:26.12.1-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f80497af48797
+RUN apk add --no-cache git
 WORKDIR /app
 ENV NODE_ENV=production PORT=8080
 COPY --from=builder /app/package.json ./

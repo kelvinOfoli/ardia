@@ -23,9 +23,17 @@ Or test a question directly in the terminal (uses VibeProxy + DeepWiki MCP + OTe
 pnpm -C apps/bot ask "is there any way to use the spell checking?"
 ```
 
+## Search and citations
+
+The bot can cite Discord messages, GitHub issues and pull requests, and line links pinned to a commit on Ardia’s public `main` branch. The two Docker images include Git. For local use, have `git` on your PATH.
+
+Discord search uses Discord’s server index. It covers up to 100 readable channels and active public threads per query, plus the current public thread when eligible. The bot can also target a public channel or thread by ID. Search excludes DMs, private threads, age-restricted channels, and any source whose history is restricted for any server members. The bot and requester both need View Channel and Read Message History. Results may be incomplete while Discord indexes older messages.
+
+The bot prewarms a shallow bare cache at startup. Source lookups refresh it from GitHub when the last refresh is five minutes old. GitHub issue and PR lookups use the public REST API and are subject to its unauthenticated rate limits.
+
 ## OpenTelemetry analytics
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` (and optional `OTEL_EXPORTER_OTLP_HEADERS` or `ARDIA_INGEST_KEY`) to export:
-- **Traces** (`/v1/traces`): `discord.mention.handle` parent spans + AI SDK `experimental_telemetry` spans.
+- **Traces** (`/v1/traces`): `discord.mention.handle` request spans. Model inputs and outputs are excluded from telemetry.
 - **Metrics** (`/v1/metrics`): `ardia.bot.requests.total`, `ardia.bot.request.duration_ms`, `ardia.bot.tokens.total`, `ardia.bot.tool_calls.total`.
 - **Logs** (`/v1/logs`): structured `bot_question_answered` / `bot_question_failed` records compatible with `infra/telemetry/collector`.

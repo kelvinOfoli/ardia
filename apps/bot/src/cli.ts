@@ -2,6 +2,7 @@ import { SupportAssistant, SYSTEM_PROMPT } from "./assistant.js";
 import { loadConfig } from "./config.js";
 import { DeepWikiClient } from "./deepwiki.js";
 import { createBotModel } from "./model.js";
+import { RepositoryCache } from "./repository.js";
 import { shutdownTelemetry, startTelemetry } from "./telemetry.js";
 
 async function main(): Promise<void> {
@@ -16,7 +17,9 @@ async function main(): Promise<void> {
 
   const model = createBotModel(config, SYSTEM_PROMPT);
   const deepwiki = new DeepWikiClient(config);
-  const assistant = new SupportAssistant(config, model, deepwiki);
+  const repository = new RepositoryCache();
+  void repository.warm();
+  const assistant = new SupportAssistant(config, model, deepwiki, repository);
 
   try {
     const result = await assistant.answer({
@@ -31,7 +34,7 @@ async function main(): Promise<void> {
       `\n[meta] mode=${config.inferenceMode} model=${config.modelId} tools=${result.toolNames.join(",") || "none"} tokens=${result.inputTokens}in/${result.outputTokens}out duration=${result.durationMs}ms`,
     );
   } finally {
-    await deepwiki.close().catch(() => undefined);
+    await Promise.allSettled([deepwiki.close(), repository.close()]);
     await shutdownTelemetry().catch(() => undefined);
   }
 }

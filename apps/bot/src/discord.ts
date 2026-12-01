@@ -5,10 +5,13 @@ import {
   Events,
   GatewayIntentBits,
   Partials,
+  PermissionFlagsBits,
   type Message,
 } from "discord.js";
 import type { SupportAssistant } from "./assistant.js";
 import type { BotConfig } from "./config.js";
+
+import { createDiscordSearchTools } from "./discordSearch.js";
 
 const DISCORD_MAX_LENGTH = 1950;
 const TYPING_INTERVAL_MS = 8_000;
@@ -69,6 +72,9 @@ async function buildConversationHistory(
   maxMessages: number,
 ): Promise<{ history: ModelMessage[]; referencedQuestion?: string }> {
   const history: ModelMessage[] = [];
+  if (message.inGuild() && (!message.member || !message.channel.permissionsFor(message.member)?.has(
+    PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory,
+  ))) return { history };
   let referencedQuestion: string | undefined;
 
   if (message.reference?.messageId) {
@@ -76,6 +82,7 @@ async function buildConversationHistory(
       const chain: Message[] = [];
       let current: Message | undefined = message;
       for (let depth = 0; depth < maxMessages && current?.reference?.messageId; depth++) {
+        if (current.reference.channelId !== message.channelId) break;
         const prev = await current.fetchReference();
         chain.push(prev);
         current = prev;
@@ -151,11 +158,13 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
     if (!isDm && !isMentioned) return;
 
     const cleanedPrompt = stripBotMention(message.content, client.user.id);
-    const { history, referencedQuestion } = await buildConversationHistory(
+    const search = createDiscordSearchTools(message);
+    const { history, referencedQuestion } = search.includeHistory() ? await buildConversationHistory(
       message,
       client.user.id,
       config.maxContextMessages,
-    );
+    ) : { history: [], referencedQuestion: undefined };
+    if (history.length || referencedQuestion) search.trackHistory();
 
     const question = cleanedPrompt || referencedQuestion || "";
     if (!question) {
@@ -184,9 +193,12 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
         messageId: message.id,
         question,
         history: cleanedPrompt ? history : history.slice(0, -1),
+        tools: search.tools,
+        hasDiscordHistory: Boolean(history.length || referencedQuestion),
       });
 
-      const chunks = splitDiscordMessage(answer.text);
+      const text = await search.canShare() ? answer.text : "Discord search permissions changed while I was looking that up. Please try again.";
+      const chunks = splitDiscordMessage(text);
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
         if (!chunk) continue;
@@ -203,7 +215,7 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
         }
       }
     } catch (error) {
-      console.error("Failed to handle Discord mention:", error);
+      console.error("Failed to handle Discord mention", error instanceof Error ? error.name : "UnknownError");
       await message
         .reply({
           content: "Sorry, I hit a snag looking that up right now. Try tagging me again in a moment!",
