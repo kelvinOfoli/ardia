@@ -30,6 +30,7 @@ export interface SupportRequestContext {
   history?: ModelMessage[];
   tools?: ToolSet;
   allowGitHubSearch: boolean;
+  canUseDiscordContext?: () => Promise<boolean>;
 }
 
 export interface SupportAnswerResult {
@@ -84,9 +85,13 @@ export class SupportAssistant {
           system: SYSTEM_PROMPT,
           messages,
           tools,
-          prepareStep: ({ steps }) => ctx.allowGitHubSearch && steps.some((step) => step.toolCalls.some((call) => call.toolName === "search_discord"))
-            ? { activeTools: Object.keys(tools).filter((name) => name !== "search_github") }
-            : undefined,
+          prepareStep: async ({ steps }) => {
+            if (ctx.canUseDiscordContext && !await ctx.canUseDiscordContext()) throw new Error("Discord context permissions changed");
+            if (ctx.allowGitHubSearch && steps.some((step) => step.toolCalls.some((call) => call.toolName === "search_discord"))) {
+              return { activeTools: Object.keys(tools).filter((name) => name !== "search_github") };
+            }
+            return undefined;
+          },
           stopWhen: stepCountIs(this.config.maxToolSteps),
           onError: ({ error }) => {
             console.error("Bot model stream failed", error instanceof Error ? error.name : "UnknownError");

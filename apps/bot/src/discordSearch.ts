@@ -24,11 +24,16 @@ function canReadHistory(source: GuildBasedChannel, requester: GuildMember, bot: 
 
 async function canReadConversation(source: GuildBasedChannel, requester: GuildMember, bot: GuildMember): Promise<boolean> {
   if (!canReadHistory(source, requester, bot)) return false;
+  const parent = source.isThread() ? source.parent : source;
+  const readHistory = PermissionFlagsBits.ReadMessageHistory;
+  if (!parent?.permissionsFor(parent.guild.roles.everyone, false).has(readHistory, false) ||
+    parent.permissionOverwrites.cache.some((overwrite) => overwrite.deny.has(readHistory, false))) return false;
   if (!source.isThread() || source.type !== ChannelType.PrivateThread) return true;
-  const members = await Promise.all([requester, bot].map((member) =>
-    source.members.fetch({ member: member.id, force: true }).catch(() => null),
+  const access = await Promise.all([requester, bot].map(async (member) =>
+    source.permissionsFor(member)?.has(PermissionFlagsBits.ManageThreads) ||
+    Boolean(await source.members.fetch({ member: member.id, force: true }).catch(() => null)),
   ));
-  return members.every(Boolean);
+  return access.every(Boolean);
 }
 
 export function canSearchChannel(source: GuildBasedChannel, requester: GuildMember, bot: GuildMember): boolean {

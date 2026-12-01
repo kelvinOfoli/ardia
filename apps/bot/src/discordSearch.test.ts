@@ -87,16 +87,21 @@ test("Discord search sends and returns only audience-safe channels, then recheck
   const sameChannel = createDiscordSearchTools(message);
   sameChannel.trackHistory();
   assert.equal(await sameChannel.canShare(), true);
+  channels.set(publicId, source(publicId, PermissionFlagsBits.ReadMessageHistory));
+  assert.deepEqual(await conversationAccess(), { includeHistory: false, publicQuestion: false });
+  assert.equal(await sameChannel.canShare(), false);
   const dm = createDiscordSearchTools({ guild: null } as Message);
   assert.deepEqual(dm.tools, {});
   assert.deepEqual(await dm.conversationAccess(), { includeHistory: true, publicQuestion: false });
 
   let isThreadMember = true;
+  let canManageThreads = false;
   channels.set(publicId, {
     ...source(publicId),
     type: ChannelType.PrivateThread,
     isThread: () => true,
-    parent: source(privateId),
+    parent: source(privateId, PermissionFlagsBits.ViewChannel),
+    permissionsFor: () => new PermissionsBitField(history | (canManageThreads ? PermissionFlagsBits.ManageThreads : 0n)),
     members: { fetch: async () => isThreadMember ? member : Promise.reject(new Error("Not a member")) },
   } as unknown as GuildBasedChannel);
   assert.deepEqual(await conversationAccess(), { includeHistory: true, publicQuestion: false });
@@ -104,4 +109,7 @@ test("Discord search sends and returns only audience-safe channels, then recheck
   isThreadMember = false;
   assert.deepEqual(await conversationAccess(), { includeHistory: false, publicQuestion: false });
   assert.equal(await canShare(), false);
+  canManageThreads = true;
+  assert.deepEqual(await conversationAccess(), { includeHistory: true, publicQuestion: false });
+  assert.equal(await sameChannel.canShare(), true);
 });

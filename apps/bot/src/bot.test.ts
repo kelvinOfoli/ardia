@@ -239,4 +239,9 @@ test("private questions omit GitHub keyword search before the first model reques
   assert.ok(privateTools?.includes("read_github"));
   assert.ok(!privateTools?.includes("search_github"));
   assert.ok(publicTools?.includes("search_github"));
+  await assert.rejects(
+    assistant.answer({ ...request, allowGitHubSearch: false, canUseDiscordContext: async () => false }),
+    /No output generated/,
+  );
+  assert.equal(model.doStreamCalls.length, 2);
 });

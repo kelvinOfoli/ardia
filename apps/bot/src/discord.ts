@@ -192,6 +192,7 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
         history: cleanedPrompt ? history : history.slice(0, -1),
         tools: search.tools,
         allowGitHubSearch: publicQuestion && !history.length && !referencedQuestion,
+        canUseDiscordContext: search.canShare,
       });
 
       const text = await search.canShare() ? answer.text : "Discord search permissions changed while I was looking that up. Please try again.";
