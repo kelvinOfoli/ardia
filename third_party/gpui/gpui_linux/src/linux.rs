@@ -1,6 +1,7 @@
 mod dispatcher;
 mod display_connection;
 mod headless;
+mod host_loop;
 mod keyboard;
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -19,6 +20,7 @@ mod xdg_desktop_portal;
 pub use dispatcher::*;
 pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;
+pub use host_loop::*;
 pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -51,4 +53,10 @@ pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
 /// display server. Set another initial mode with [`gpui::Application::with_windowing`].
 pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
     Rc::new(LinuxPlatform::new(allowed_modes))
+}
+
+pub fn attached_linux_platform(
+    host_loop: Rc<dyn HostLoop>,
+) -> anyhow::Result<Rc<dyn gpui::Platform>> {
+    Ok(LinuxPlatform::new_attached(host_loop)?)
 }

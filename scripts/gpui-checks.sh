@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The GPUI crates checks, exactly as .github/workflows/gpui.yml runs them. Run it before pushing port changes.
 #
-#   scripts/gpui-checks.sh [options] [fmt|check|clippy|test|schema|bundle]...   the steps (default: fmt clippy test schema bundle)
+#   scripts/gpui-checks.sh [options] [fmt|check|clippy|test|schema|bundle|attached]...   the steps (default: fmt clippy test schema bundle)
 #
 #   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed)
 #   --crates a,b     test only these crates (`all` for every crate, `none` for none)
@@ -17,6 +17,7 @@
 # check compiles every crate in the workspace, third_party/gpui included, with all its targets.
 # Linux and Windows run check, clippy and test; fmt, schema and bundle run on macOS. On Windows the test groups
 # run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
+# attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
 # A run whose steps include fmt and clippy and all pass records, in $(git rev-parse --git-dir)/gpui-checks-ok, the Rust
@@ -254,7 +255,15 @@ PY
       out="${GPUI_CHECKS_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/gpui-checks.XXXXXX")}"
       scripts/build-gpui-macos.sh --no-framework --out "$out"
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, check, clippy, test, schema, bundle)" >&2; exit 64 ;;
+    attached)
+      case "$(uname -s)" in
+        Linux) GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked -p gpui_platform --features x11 --test attached_linux ;;
+        MINGW* | MSYS* | CYGWIN*) cargo test --locked -p gpui_platform --test attached_windows ;;
+        Darwin) cargo test --locked -p gpui_platform --test attached_macos ;;
+        *) echo "gpui-checks: no attached harness for $(uname -s)" >&2; exit 64 ;;
+      esac
+      ;;
+    *) echo "gpui-checks: no step '$step' (fmt, check, clippy, test, schema, bundle, attached)" >&2; exit 64 ;;
   esac
 done
 

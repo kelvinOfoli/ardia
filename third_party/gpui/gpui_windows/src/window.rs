@@ -109,6 +109,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
     pub(crate) platform_window_handle: HWND,
     pub(crate) parent_hwnd: Option<HWND>,
+    pub(crate) native_views: NativeViews,
 }
 
 impl WindowsWindowState {
@@ -256,6 +257,10 @@ impl WindowsWindowState {
 }
 
 impl WindowsWindowInner {
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     /// Whether the window is being presented: shown and not minimized. Windows
     /// has no notification for a window fully covered by other windows, so
     /// that case reports `Visible`.
@@ -298,6 +303,7 @@ impl WindowsWindowInner {
             platform_window_handle: context.platform_window_handle,
             system_settings: WindowsSystemSettings::new(),
             parent_hwnd: context.parent_hwnd,
+            native_views: NativeViews::default(),
         }))
     }
 
@@ -611,6 +617,7 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
         self.0.dialog_owner.close();
+        self.0.native_views.detach_all(self.0.hwnd);
         unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
         // resulting visibility report has nothing to notify.
@@ -622,9 +629,9 @@ impl Drop for WindowsWindow {
             .spawn(async move {
                 this.dialog_owner.when_idle().await;
                 let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
+                if unsafe { IsWindow(Some(handle)) }.as_bool() {
+                    this.native_views.release_owned_host_windows(handle);
+                    unsafe { DestroyWindow(handle).log_err() };
                 }
             })
             .detach();
@@ -1039,12 +1046,42 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) -> bool {
-        self.state
+        let drew = self
+            .state
             .renderer
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err()
-            .is_some()
+            .is_some();
+        self.native_views.scene_drawn(scene);
+        drew
+    }
+
+    unsafe fn attach_native_view(
+        &self,
+        id: NativeViewId,
+        view: std::ptr::NonNull<std::ffi::c_void>,
+    ) -> Option<Box<dyn std::any::Any>> {
+        self.native_views.attach(&self.0, id, view)
+    }
+
+    fn set_focused_native_view(&self, id: Option<NativeViewId>) {
+        self.native_views.set_focused(self.hwnd, id);
+    }
+
+    fn on_hit_test_native_view(
+        &self,
+        callback: Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>,
+    ) {
+        self.native_views.set_hit_test_callback(callback);
+    }
+
+    fn on_native_view_focused(&self, callback: Box<dyn FnMut(NativeViewId)>) {
+        self.native_views.set_focused_callback(callback);
+    }
+
+    fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>) {
+        self.native_views.set_key_down_before_callback(callback);
     }
 
     #[cfg(feature = "test-support")]
