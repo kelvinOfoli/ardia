@@ -97,6 +97,7 @@ struct MockState {
     forced_adoptions: HashMap<EngineTabId, Adoption>,
     held_closes: HashSet<EngineTabId>,
     held_window_closes: HashSet<EngineWindowId>,
+    unlistable_windows: HashSet<EngineWindowId>,
     video_upscaling: bool,
     pages_pick_display_media: bool,
     tracing: bool,
@@ -573,6 +574,15 @@ impl MockBrowserEngine {
             state.held_closes.insert(tab);
         } else {
             state.held_closes.remove(&tab);
+        }
+    }
+
+    pub fn fail_tab_listing(&self, window: EngineWindowId, failing: bool) {
+        let mut state = self.state.lock();
+        if failing {
+            state.unlistable_windows.insert(window);
+        } else {
+            state.unlistable_windows.remove(&window);
         }
     }
 
@@ -1524,6 +1534,9 @@ impl BrowserEngine for MockBrowserEngine {
         profile: EngineProfileId,
     ) -> EngineResult<Vec<EngineTabId>> {
         let mut state = self.state.lock();
+        if state.unlistable_windows.contains(&window) {
+            return Err(EngineError::UnknownProfile(profile));
+        }
         if state
             .profiles
             .get(&profile)

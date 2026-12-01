@@ -1,8 +1,6 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use ardia_engine::{Adoption, EngineProfileId, EngineTabId, EngineWindowId, Rect, WindowCommand};
+use ardia_engine::{Adoption, EngineTabId, EngineWindowId, Rect, WindowCommand};
 use ardia_state::TabId;
 use ardia_state::actions::Action;
 use serde_json::{Value, json};
@@ -11,12 +9,12 @@ use super::table::{Done, Run, SocketMethod};
 use super::targets::{STOPPED, Serving, timer};
 use crate::control_methods::eligible_tab;
 use crate::coordinator::AppCoordinator;
+use crate::hidden_windows::Purpose;
 use crate::ipc::ControlError;
 
 pub const CLOSE_AFTER: Duration = Duration::from_secs(5);
-pub const CONFIRM_AFTER: Duration = Duration::from_millis(500);
-pub const SWEEPS: u32 = 12;
-pub const RECHECK_WAIT: Duration = Duration::from_secs(5);
+pub const METHOD_WAIT: Duration = Duration::from_secs(10);
+pub const REQUEST_LIMIT: Duration = Duration::from_secs(9);
 const ADOPT_TRIES: u32 = 50;
 const ADOPT_RETRY: Duration = Duration::from_millis(20);
 const WINDOW_WIDTH: f64 = 1280.0;
@@ -32,8 +30,7 @@ const CLOSED_IT: &str = "Ardia couldn't take that tab off-screen, and closed it.
 
 #[derive(Default)]
 pub struct Offscreen {
-    windows: HashMap<EngineProfileId, EngineWindowId>,
-    reserved: HashMap<EngineWindowId, u32>,
+    request_limit: Option<Duration>,
     served: bool,
     epoch: u64,
     schedules: u64,
@@ -124,53 +121,7 @@ fn shown(c: &AppCoordinator, tab: &TabId) -> bool {
     active || in_split || hosted
 }
 
-struct Reservation {
-    coordinator: Weak<AppCoordinator>,
-    profile: EngineProfileId,
-    window: EngineWindowId,
-}
-
-impl Reservation {
-    fn hold(c: &AppCoordinator, profile: EngineProfileId, window: EngineWindowId) -> Self {
-        with_book(c, |book| *book.reserved.entry(window).or_default() += 1);
-        Self {
-            coordinator: c.weak(),
-            profile,
-            window,
-        }
-    }
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        let Some(c) = self.coordinator.upgrade() else {
-            return;
-        };
-        with_book(&c, |book| {
-            if let Some(held) = book.reserved.get_mut(&self.window) {
-                *held = held.saturating_sub(1);
-                if *held == 0 {
-                    book.reserved.remove(&self.window);
-                }
-            }
-        });
-        if let Some(engine) = c.engine() {
-            release_if_idle(&c, &engine, self.profile, self.window);
-        }
-    }
-}
-
-fn offscreen_window(
-    c: &AppCoordinator,
-    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
-    profile: EngineProfileId,
-) -> Option<Reservation> {
-    let known = with_book(c, |book| book.windows.get(&profile).copied());
-    if let Some(window) = known
-        && engine.window_info(window).is_ok()
-    {
-        return Some(Reservation::hold(c, profile, window));
-    }
+fn make_window(engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>) -> Option<EngineWindowId> {
     let window = engine
         .create_window(Rect::new(0.0, 0.0, WINDOW_WIDTH, WINDOW_HEIGHT))
         .ok()?;
@@ -181,8 +132,7 @@ fn offscreen_window(
         let _ = engine.close_window(window);
         return None;
     }
-    with_book(c, |book| book.windows.insert(profile, window));
-    Some(Reservation::hold(c, profile, window))
+    Some(window)
 }
 
 fn host_page(
@@ -223,8 +173,12 @@ async fn adoption(
     engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
     window: EngineWindowId,
     tab: EngineTabId,
+    deadline: Instant,
 ) -> Adoption {
     for _ in 0..ADOPT_TRIES {
+        if Instant::now() >= deadline {
+            return Adoption::Busy;
+        }
         match engine.can_adopt_tab(window, tab) {
             Ok(Adoption::Busy) => {
                 let _ = timer(ADOPT_RETRY).await;
@@ -256,6 +210,7 @@ fn take_off_screen(
             return Err(refused(CLOSED_IT));
         }
     }
+    c.hidden_tab_added(window, engine_tab);
     c.unbind_tab(tab);
     if c.config.hosts_native_windows {
         host_page(&engine, window, engine_tab);
@@ -269,7 +224,8 @@ fn take_off_screen(
 }
 
 fn count(field: &'static str) {
-    add(field, 1);
+    let consent = ardia_telemetry::counts::consent_in_scope();
+    ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
 }
 
 fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
@@ -285,6 +241,8 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     if shown(c, &tab) {
         return done(Err(refused(SHOWN)));
     }
+    let deadline =
+        Instant::now() + with_book(c, |book| book.request_limit.unwrap_or(REQUEST_LIMIT));
     let serving = Serving::new(c, connection, "offscreen");
     let (Some(engine), Some(engine_tab)) = (c.engine(), c.engine_tab(&tab)) else {
         return done(Err(refused(NO_PAGE)));
@@ -326,12 +284,14 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         let Some(profile) = info.profile else {
             return done(Err(refused(NO_PAGE)));
         };
-        let Some(reservation) = offscreen_window(&coordinator, &engine, profile) else {
+        let Some(reservation) =
+            coordinator.reserve_hidden(profile, Purpose::Offscreen, || make_window(&engine))
+        else {
             return done(Err(refused(COULDNT)));
         };
         let window = reservation.window;
         drop(coordinator);
-        let found = adoption(&engine, window, engine_tab).await;
+        let found = adoption(&engine, window, engine_tab, deadline).await;
         let Some(coordinator) = weak.upgrade() else {
             return done(Err(ControlError::new("failed", STOPPED)));
         };
@@ -344,11 +304,12 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             &json!({ "tab": info.tab_id }).to_string(),
         );
         drop(coordinator);
-        let recheck =
-            match futures::future::select(Box::pin(recheck), Box::pin(timer(RECHECK_WAIT))).await {
-                futures::future::Either::Left((answer, _)) => answer,
-                futures::future::Either::Right(_) => return done(Err(refused(COULDNT))),
-            };
+        let left = deadline.saturating_duration_since(Instant::now());
+        let recheck = match futures::future::select(Box::pin(recheck), Box::pin(timer(left))).await
+        {
+            futures::future::Either::Left((answer, _)) => answer,
+            futures::future::Either::Right(_) => return done(Err(refused(COULDNT))),
+        };
         match recheck {
             Ok(owner) if owner.get("owned") != Some(&Value::Bool(true)) => {
                 return done(Err(refused(NOT_OPENED)));
@@ -365,6 +326,9 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         if !serving.serving() {
             return done(Err(ControlError::new("failed", STOPPED)));
         }
+        if Instant::now() >= deadline {
+            return done(Err(refused(COULDNT)));
+        }
         if coordinator.engine_tab(&tab) != Some(engine_tab)
             || !eligible_tab(&coordinator.store().snapshot(), tab.as_str())
         {
@@ -375,6 +339,14 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     });
 }
 
+impl AppCoordinator {
+    pub fn set_offscreen_request_limit(&self, limit: Duration) {
+        with_book(self, |book| {
+            book.request_limit = Some(limit.min(REQUEST_LIMIT))
+        });
+    }
+}
+
 pub fn note_connections(c: &AppCoordinator, payload: &Value) {
     if connections_in(payload) > 0 {
         with_book(c, |book| {
@@ -382,6 +354,7 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
             book.epoch += 1;
             book.scheduled = None;
         });
+        c.hidden_reconnected();
         return;
     }
     let armed = with_book(c, |book| {
@@ -398,8 +371,6 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
     let weak = c.weak();
     c.spawn(async move {
         let mut wait = CLOSE_AFTER;
-        let mut sweeps = 0;
-        let mut pending: HashSet<EngineTabId> = HashSet::new();
         loop {
             let _ = timer(wait).await;
             let Some(coordinator) = weak.upgrade() else {
@@ -424,8 +395,7 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
             if !with_book(&coordinator, |book| book.owns(epoch, schedule)) {
                 return;
             }
-            let idle = coordinator.feed.control_idle_for();
-            match idle {
+            match coordinator.feed.control_idle_for() {
                 Some(idle) if live == 0 && idle < CLOSE_AFTER => {
                     wait = CLOSE_AFTER - idle;
                     continue;
@@ -436,197 +406,14 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
                     return;
                 }
             }
-            let asked = close_offscreen_tabs(&coordinator, &engine);
-            pending.extend(asked.tabs.iter().copied());
-            drop(coordinator);
-            let _ = timer(CONFIRM_AFTER).await;
-            let Some(coordinator) = weak.upgrade() else {
-                return;
-            };
-            if !with_book(&coordinator, |book| book.owns(epoch, schedule)) {
-                return;
-            }
-            let gone: Vec<EngineTabId> = pending
-                .iter()
-                .filter(|tab| match engine.tab_info(**tab) {
-                    Ok(info) => info.closed,
-                    Err(problem) => problem.is_gone(),
-                })
-                .copied()
-                .collect();
-            for tab in &gone {
-                pending.remove(tab);
-            }
-            add("cli_offscreen_tabs_closed", gone.len() as u64);
-            release_idle_windows(&coordinator, &engine);
-            if coordinator.feed.control_idle_for().is_none() {
-                with_book(&coordinator, |book| book.release(schedule));
-                return;
-            }
-            let left = offscreen_tabs(&coordinator, &engine, false);
-            let busy = with_book(&coordinator, |book| {
-                !book.reserved.is_empty() || !book.windows.is_empty()
+            with_book(&coordinator, |book| {
+                book.release(schedule);
+                book.served = false;
             });
-            if pending.is_empty() && left.complete && left.tabs.is_empty() && !busy {
-                with_book(&coordinator, |book| {
-                    book.release(schedule);
-                    book.served = false;
-                });
-                return;
-            }
-            sweeps += 1;
-            if sweeps >= SWEEPS {
-                with_book(&coordinator, |book| book.release(schedule));
-                pending.extend(left.tabs);
-                add("cli_offscreen_tabs_left_open", pending.len() as u64);
-                return;
-            }
-            wait = CLOSE_AFTER;
+            coordinator.begin_offscreen_cleanup();
+            return;
         }
     });
-}
-
-pub struct Listed {
-    pub tabs: Vec<EngineTabId>,
-    pub complete: bool,
-}
-
-pub fn offscreen_tabs(
-    c: &AppCoordinator,
-    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
-    skip_reserved: bool,
-) -> Listed {
-    let windows: Vec<(EngineProfileId, EngineWindowId)> = with_book(c, |book| {
-        book.windows
-            .iter()
-            .filter(|(_, window)| !skip_reserved || !book.reserved.contains_key(*window))
-            .map(|(p, w)| (*p, *w))
-            .collect()
-    });
-    let mut listed = Listed {
-        tabs: Vec::new(),
-        complete: true,
-    };
-    for (profile, window) in windows {
-        match engine.tabs_for_profile(window, profile) {
-            Ok(tabs) => listed.tabs.extend(tabs),
-            Err(problem) if problem.is_gone() => forget_window(c, profile, window),
-            Err(_) => listed.complete = false,
-        }
-    }
-    listed
-}
-
-fn forget_window(c: &AppCoordinator, profile: EngineProfileId, window: EngineWindowId) {
-    with_book(c, |book| {
-        if book.windows.get(&profile) == Some(&window) {
-            book.windows.remove(&profile);
-        }
-    });
-}
-
-fn release_if_idle(
-    c: &AppCoordinator,
-    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
-    profile: EngineProfileId,
-    window: EngineWindowId,
-) -> bool {
-    if with_book(c, |book| book.reserved.contains_key(&window)) {
-        return false;
-    }
-    let empty = match engine.tabs_for_profile(window, profile) {
-        Ok(tabs) => tabs.is_empty(),
-        Err(_) if engine.window_info(window).is_err() => {
-            forget_window(c, profile, window);
-            return true;
-        }
-        Err(problem) => profile_gone(&problem),
-    };
-    if !empty {
-        return false;
-    }
-    let _ = engine.close_window(window);
-    if engine.window_info(window).is_ok() {
-        return false;
-    }
-    forget_window(c, profile, window);
-    add("cli_offscreen_windows_released", 1);
-    true
-}
-
-fn profile_gone(problem: &ardia_engine::EngineError) -> bool {
-    matches!(
-        problem,
-        ardia_engine::EngineError::UnknownProfile(_) | ardia_engine::EngineError::BadArgument(_)
-    )
-}
-
-fn release_idle_windows(
-    c: &AppCoordinator,
-    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
-) {
-    let windows: Vec<(EngineProfileId, EngineWindowId)> = with_book(c, |book| {
-        book.windows.iter().map(|(p, w)| (*p, *w)).collect()
-    });
-    for (profile, window) in windows {
-        release_if_idle(c, engine, profile, window);
-    }
-}
-
-pub fn holds_profile(c: &AppCoordinator, profile: EngineProfileId) -> bool {
-    let Some(window) = with_book(c, |book| book.windows.get(&profile).copied()) else {
-        return false;
-    };
-    if with_book(c, |book| book.reserved.contains_key(&window)) {
-        return true;
-    }
-    c.engine().is_some_and(|engine| {
-        engine
-            .tabs_for_profile(window, profile)
-            .is_ok_and(|tabs| !tabs.is_empty())
-    })
-}
-
-pub fn release_profile_window(c: &AppCoordinator, profile: EngineProfileId) -> bool {
-    let Some(window) = with_book(c, |book| book.windows.get(&profile).copied()) else {
-        return true;
-    };
-    c.engine()
-        .is_some_and(|engine| release_if_idle(c, &engine, profile, window))
-}
-
-#[cfg(test)]
-pub(crate) fn reserve_for_tests(
-    c: &AppCoordinator,
-    profile: EngineProfileId,
-    window: EngineWindowId,
-) -> impl Drop {
-    Reservation::hold(c, profile, window)
-}
-
-#[cfg(test)]
-pub(crate) fn remember_window(
-    c: &AppCoordinator,
-    profile: EngineProfileId,
-    window: EngineWindowId,
-) {
-    with_book(c, |book| book.windows.insert(profile, window));
-}
-
-fn add(field: &'static str, by: u64) {
-    let consent = ardia_telemetry::counts::consent_in_scope();
-    ardia_telemetry::counts::add_for(consent.as_ref(), field, by);
-}
-
-pub fn close_offscreen_tabs(
-    c: &AppCoordinator,
-    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
-) -> Listed {
-    let listed = offscreen_tabs(c, engine, true);
-    for tab in &listed.tabs {
-        let _ = engine.close(*tab);
-    }
-    listed
 }
 
 pub const METHODS: &[SocketMethod] = &[SocketMethod {
@@ -636,5 +423,5 @@ pub const METHODS: &[SocketMethod] = &[SocketMethod {
     params: || json!({ "type": "object", "properties": { "tab": { "type": "string" } }, "required": ["tab"], "additionalProperties": false }),
     result: "{ok}",
     run: Run::Later(offscreen),
-    wait: Some(Duration::from_secs(10)),
+    wait: Some(METHOD_WAIT),
 }];

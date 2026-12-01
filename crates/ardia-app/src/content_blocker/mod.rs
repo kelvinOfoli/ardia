@@ -8,8 +8,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ardia_engine::{
-    EngineEvent, EngineProfileId, EngineTabId, EngineWindowId, OpenTab, ProfileCommand, Rect,
-    TabCommand, WindowCommand,
+    EngineEvent, EngineProfileId, EngineTabId, OpenTab, ProfileCommand, Rect, TabCommand,
+    WindowCommand,
 };
 use ardia_state::windows::{Toast, ToastKind};
 use ardia_state::{Action, ProfileId, TabId};
@@ -41,7 +41,6 @@ pub struct BlockerBook {
     extension: Option<Option<PathBuf>>,
     loaded: HashMap<EngineProfileId, String>,
     pages: HashMap<EngineProfileId, EngineTabId>,
-    windows: HashMap<EngineProfileId, EngineWindowId>,
     locks: HashMap<EngineProfileId, ProfileLock>,
     uses: HashMap<EngineProfileId, u64>,
     default_profile: Option<EngineProfileId>,
@@ -67,10 +66,6 @@ impl BlockerBook {
 
     pub fn is_page(&self, tab: EngineTabId) -> bool {
         self.pages.values().any(|known| *known == tab)
-    }
-
-    pub fn is_page_window(&self, window: EngineWindowId) -> bool {
-        self.windows.values().any(|known| *known == window)
     }
 
     fn keys(&mut self) -> Arc<PickerKeys> {
@@ -448,35 +443,45 @@ impl AppCoordinator {
         {
             return Ok(tab);
         }
-        let window = {
-            let existing = self.bridge.lock().blocker.windows.get(&profile).copied();
-            match existing.filter(|window| engine.window_info(*window).is_ok()) {
-                Some(window) => window,
-                None => {
-                    let window = engine
-                        .create_window(Rect {
-                            x: 0.0,
-                            y: 0.0,
-                            width: 400.0,
-                            height: 300.0,
-                        })
-                        .map_err(|e| e.to_string())?;
-                    let _ = engine.window_command(window, WindowCommand::SetInternal { on: true });
-                    self.bridge.lock().blocker.windows.insert(profile, window);
-                    window
-                }
-            }
-        };
-        let tab = engine
-            .open_tab(
-                window,
-                OpenTab {
-                    url: format!("{}{}", scripts::origin_of(extension), scripts::PAGE_FILE),
-                    profile,
-                    foreground: true,
+        let mut made_error = None;
+        let window = self
+            .hidden_window(
+                profile,
+                crate::hidden_windows::Purpose::Blocker,
+                || match engine.create_window(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 400.0,
+                    height: 300.0,
+                }) {
+                    Ok(window) => {
+                        let _ =
+                            engine.window_command(window, WindowCommand::SetInternal { on: true });
+                        Some(window)
+                    }
+                    Err(problem) => {
+                        made_error = Some(problem.to_string());
+                        None
+                    }
                 },
             )
-            .map_err(|e| e.to_string())?;
+            .ok_or_else(|| made_error.unwrap_or_else(|| "no hidden window".to_owned()))?;
+        let opened = engine.open_tab(
+            window,
+            OpenTab {
+                url: format!("{}{}", scripts::origin_of(extension), scripts::PAGE_FILE),
+                profile,
+                foreground: true,
+            },
+        );
+        let tab = match opened {
+            Ok(tab) => tab,
+            Err(problem) => {
+                self.close_hidden_if_idle_and_empty(window);
+                return Err(problem.to_string());
+            }
+        };
+        self.hidden_tab_added(window, tab);
         self.bridge.lock().blocker.pages.insert(profile, tab);
         Ok(tab)
     }
@@ -489,9 +494,10 @@ impl AppCoordinator {
     }
 
     fn close_blocker_window(&self, profile: EngineProfileId) {
-        let window = self.bridge.lock().blocker.windows.remove(&profile);
-        if let (Some(window), Some(engine)) = (window, self.engine()) {
-            let _ = engine.window_command(window, WindowCommand::Close);
+        for window in self.hidden(|book| {
+            book.windows_of(Some(profile), Some(crate::hidden_windows::Purpose::Blocker))
+        }) {
+            self.close_hidden(window);
         }
     }
 
@@ -1328,16 +1334,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_blocker_event(&self, event: &EngineEvent) {
-        match event {
-            EngineEvent::LoadingChanged {
-                tab,
-                loading: false,
-            } => self.apply_session_hiding(*tab),
-            EngineEvent::WindowClosed { window } => {
-                let mut bridge = self.bridge.lock();
-                bridge.blocker.windows.retain(|_, known| known != window);
-            }
-            _ => {}
+        if let EngineEvent::LoadingChanged {
+            tab,
+            loading: false,
+        } = event
+        {
+            self.apply_session_hiding(*tab);
         }
     }
 

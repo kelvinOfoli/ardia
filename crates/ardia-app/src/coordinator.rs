@@ -200,6 +200,7 @@ pub struct Bridge {
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
+    pub hidden: crate::hidden_windows::HiddenWindows,
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,

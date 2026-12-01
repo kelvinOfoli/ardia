@@ -57,6 +57,7 @@ pub mod folder_watch;
 pub mod global_hotkey;
 pub mod hidden_frames;
 pub mod hidden_pages;
+pub mod hidden_windows;
 pub mod history_sync;
 mod host_idn;
 #[cfg(target_os = "macos")]
