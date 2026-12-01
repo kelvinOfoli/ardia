@@ -270,6 +270,7 @@ pub struct Bridge {
     pub cast_screens: HashSet<i32>,
     pub imported_folders: Option<crate::bookmark_merge::ImportedFolders>,
     pub window_failures: HashMap<WindowId, u32>,
+    pub unattached: HashMap<WindowId, (u64, ardia_engine::Rect)>,
     pub menu_signature: Option<u64>,
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,

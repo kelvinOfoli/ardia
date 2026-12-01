@@ -574,7 +574,12 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         payload["keepShape"] = json!(keep_shape);
         self.later("tab.op", self.tab_target(tab, payload), |answer| {
             let covered: bool = field("coverPage", &answer, "covered")?;
-            let cover: u64 = field("coverPage", &answer, "cover")?;
+            let cover = match answer.get("cover") {
+                Some(Value::String(text)) => text.parse::<u64>().ok(),
+                Some(Value::Number(number)) => number.as_u64(),
+                _ => None,
+            }
+            .ok_or_else(|| EngineError::BadReply(format!("coverPage sent cover {answer}")))?;
             Ok((covered && cover > 0).then_some(cover))
         })
     }
@@ -590,7 +595,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 "uncover needs the cover it lifts",
             ));
         }
-        let payload = json!({ "op": "uncoverPage", "cover": cover, "fade": fade });
+        let payload = json!({ "op": "uncoverPage", "cover": cover.to_string(), "fade": fade });
         self.now("tab.op", self.tab_target(tab, payload))
             .map(|_| ())
     }
@@ -1107,6 +1112,17 @@ mod tests {
         );
         answer(&s.host, "tab.op nativeView", json!({ "handle": "0" }));
         assert!(s.engine.native_view_handle(s.tab).is_err());
+        answer(
+            &s.host,
+            "tab.op coverPage",
+            json!({ "covered": true, "cover": "18446744073709551615" }),
+        );
+        assert_eq!(
+            s.engine.cover_page(s.tab, true).block().unwrap(),
+            Some(u64::MAX)
+        );
+        s.engine.uncover_page(s.tab, u64::MAX, false).unwrap();
+        assert_eq!(last(&s.host).1["cover"], json!("18446744073709551615"));
     }
 
     #[test]

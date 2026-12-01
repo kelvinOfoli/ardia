@@ -186,7 +186,22 @@ impl AppCoordinator {
                 continue;
             }
             if engine.app_owns_windows() {
-                self.request_gpui_window(&window.id, window.kind, None);
+                let retry = {
+                    let bridge = self.bridge.lock();
+                    bridge
+                        .unattached
+                        .get(&window.id)
+                        .copied()
+                        .filter(|_| bridge.gpui.contains_key(&window.id))
+                };
+                match retry {
+                    Some((native, content)) => self.attach_app_window(
+                        &window.id,
+                        ardia_engine::NativeWindowHandle(native as usize as *mut std::ffi::c_void),
+                        content,
+                    ),
+                    None => self.request_gpui_window(&window.id, window.kind, None),
+                }
                 continue;
             }
             let fallback = if window.kind == WindowKind::LittleArdia {
@@ -273,20 +288,21 @@ impl AppCoordinator {
         }
         match engine.attach_app_window(native, Some(content)) {
             Ok(engine_window) => {
-                self.bridge
-                    .lock()
-                    .windows
-                    .insert(window.clone(), engine_window);
+                let mut bridge = self.bridge.lock();
+                bridge.unattached.remove(window);
+                bridge.windows.insert(window.clone(), engine_window);
+                drop(bridge);
                 self.mark_dirty();
             }
             Err(problem) => {
                 log::warn!("{window} couldn't take page content: {problem}");
-                *self
-                    .bridge
-                    .lock()
-                    .window_failures
-                    .entry(window.clone())
-                    .or_default() += 1;
+                let mut bridge = self.bridge.lock();
+                *bridge.window_failures.entry(window.clone()).or_default() += 1;
+                bridge
+                    .unattached
+                    .insert(window.clone(), (native.as_ptr() as usize as u64, content));
+                drop(bridge);
+                self.mark_dirty();
             }
         }
     }
@@ -550,6 +566,7 @@ impl AppCoordinator {
                 bridge.window_profiles.remove(&window);
                 bridge.placeholders.remove(&window);
                 bridge.gpui_requested.remove(&window);
+                bridge.unattached.remove(&window);
             }
             self.forget_closed_window(&window);
             if let Err(problem) = engine.close_window(engine_window)

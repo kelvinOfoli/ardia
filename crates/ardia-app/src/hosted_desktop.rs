@@ -11,6 +11,7 @@ use crate::coordinator::AppCoordinator;
 use crate::shell::{self, ShellMode};
 
 struct Hosted {
+    _instance: crate::instance::InstanceLock,
     coordinator: Arc<AppCoordinator>,
     app: Option<gpui::ApplicationHandle>,
     kept: Vec<Box<dyn std::any::Any>>,
@@ -54,7 +55,7 @@ pub fn start(
     config: LaunchConfig,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!is_running(), "the app already runs on this thread");
-    prepare_profile(&config)?;
+    let instance = prepare_profile(&config)?;
     crate::telemetry_events::mark_main();
     if !engine.is_started() {
         engine.run_with_args(&config.launch_options().to_args())?;
@@ -75,6 +76,7 @@ pub fn start(
         .run_embedded(move |cx| shell::install(cx, installing, wakes, ShellMode::Hosted));
     HOSTED.with_borrow_mut(|slot| {
         *slot = Some(Hosted {
+            _instance: instance,
             coordinator,
             app: Some(app),
             kept,
@@ -83,7 +85,16 @@ pub fn start(
     Ok(())
 }
 
-pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<()> {
+pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance::InstanceLock> {
+    let instance = match crate::instance::claim(&config.data_dir)? {
+        crate::instance::Claim::Ours(lock) => lock,
+        crate::instance::Claim::Taken { pid } => anyhow::bail!(
+            "another Ardia{} has {} open",
+            pid.map(|pid| format!(" (process {pid})"))
+                .unwrap_or_default(),
+            config.data_dir.display()
+        ),
+    };
     let env = |name: &str| std::env::var(name).ok();
     let adopts = crate::adopt::adopts(
         config.scratch,
@@ -98,14 +109,16 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<()> {
     }
     let crate::adopt::Prepared::Needed(adoption) = crate::adopt::decide(&config.data_dir, adopts)
     else {
-        return Ok(());
+        return Ok(instance);
     };
-    crate::boot::take_adoption(adoption, config).map_err(|refusal| {
-        crate::adopt::refuse_without_backup(&refusal);
-        anyhow::anyhow!(
-            "Ardia didn't start because it couldn't back up its earlier data: {refusal}"
-        )
-    })
+    crate::boot::take_adoption(adoption, config)
+        .map(|()| instance)
+        .map_err(|refusal| {
+            crate::adopt::refuse_without_backup(&refusal);
+            anyhow::anyhow!(
+                "Ardia didn't start because it couldn't back up its earlier data: {refusal}"
+            )
+        })
 }
 
 pub fn request_quit() {
