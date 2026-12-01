@@ -184,7 +184,16 @@ jobs:
       - name: Test
         run: scripts/gpui-checks.sh test
       - name: Start-up dialogs
+        env:
+          REFUSAL_DIALOG_SHOT: ${{ runner.os == 'Linux' && format('{0}/refusal-dialog.png', runner.temp) || '' }}
         run: scripts/gpui-checks.sh dialogs
+      - name: Start-up dialog screenshot
+        if: ${{ always() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: refusal-dialog-linux
+          path: ${{ runner.temp }}/refusal-dialog.png
+          if-no-files-found: ignore
 
   attached-linux:
     name: GPUI attached (Linux x64)

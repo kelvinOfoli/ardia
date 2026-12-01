@@ -181,6 +181,11 @@ mod harness {
         let app = host.application().run_embedded(|_| {});
 
         let (answered, shown) = open_dialog(&host, &app);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os(os::SHOT_ENV) {
+            host.settle();
+            host.capture(&shown, std::path::Path::new(&path));
+        }
         host.key(&shown, Key::Enter);
         answered_with(
             &host,
@@ -369,6 +374,7 @@ mod os {
     }
 
     const SETTLE: Duration = Duration::from_millis(300);
+    pub const SHOT_ENV: &str = "REFUSAL_DIALOG_SHOT";
     const RETURN: u32 = 0xff0d;
     const ESCAPE: u32 = 0xff1b;
 
@@ -502,6 +508,45 @@ mod os {
                     .unwrap();
             }
             self.input.sync().unwrap();
+        }
+
+        pub fn capture(&self, shown: &Shown, path: &std::path::Path) {
+            let window = Self::window(shown);
+            let geometry = self.input.get_geometry(window).unwrap().reply().unwrap();
+            let image = self
+                .input
+                .get_image(
+                    xproto::ImageFormat::Z_PIXMAP,
+                    window,
+                    0,
+                    0,
+                    geometry.width,
+                    geometry.height,
+                    u32::MAX,
+                )
+                .unwrap()
+                .reply()
+                .unwrap();
+            let pixels = usize::from(geometry.width) * usize::from(geometry.height);
+            assert_eq!(
+                image.data.len(),
+                pixels * 4,
+                "a 32-bit Z pixmap of the dialog"
+            );
+            let rgb: Vec<u8> = image
+                .data
+                .chunks_exact(4)
+                .flat_map(|bgrx| [bgrx[2], bgrx[1], bgrx[0]])
+                .collect();
+            assert!(
+                rgb.iter().any(|channel| *channel != rgb[0]),
+                "the dialog drew something"
+            );
+            image::RgbImage::from_raw(u32::from(geometry.width), u32::from(geometry.height), rgb)
+                .expect("the pixels fill the image")
+                .save(path)
+                .expect("the screenshot saves");
+            eprintln!("refusal_dialog_attached: saved {}", path.display());
         }
 
         pub fn close(&self, shown: &Shown) {
