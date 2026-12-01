@@ -170,7 +170,9 @@ pub mod desktop {
 pub mod desktop {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::Shell::{
+        ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW, ShellExecuteW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     use super::{LoginStatus, SystemCalls, WINDOWS_DEFAULT_APPS, is_windows_default};
@@ -179,9 +181,39 @@ pub mod desktop {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn user_choice(scheme: &str) -> Option<String> {
+    fn shell_choice(scheme: &str) -> Option<String> {
+        let scheme = wide(scheme);
+        let mut buffer = [0u16; 256];
+        let mut length = buffer.len() as u32;
+        let answered = unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL,
+                ASSOCSTR_PROGID,
+                scheme.as_ptr(),
+                std::ptr::null(),
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if answered != 0 || length == 0 {
+            return None;
+        }
+        let text = &buffer[..(length as usize).min(buffer.len())];
+        let end = text.iter().position(|&u| u == 0).unwrap_or(text.len());
+        String::from_utf16(&text[..end])
+            .ok()
+            .filter(|id| !id.is_empty())
+    }
+
+    fn current_choice(scheme: &str) -> Option<String> {
+        shell_choice(scheme)
+            .or_else(|| user_choice(scheme, "UserChoiceLatest"))
+            .or_else(|| user_choice(scheme, "UserChoice"))
+    }
+
+    fn user_choice(scheme: &str, leaf: &str) -> Option<String> {
         let key = wide(&format!(
-            "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice"
+            "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\{leaf}"
         ));
         let name = wide("ProgId");
         let mut buffer = [0u16; 256];
@@ -211,8 +243,8 @@ pub mod desktop {
     impl SystemCalls for DesktopSystem {
         fn is_default_browser(&self) -> bool {
             is_windows_default(
-                user_choice("http").as_deref(),
-                user_choice("https").as_deref(),
+                current_choice("http").as_deref(),
+                current_choice("https").as_deref(),
             )
         }
 
@@ -229,10 +261,11 @@ pub mod desktop {
                     SW_SHOWNORMAL,
                 )
             };
-            if (shown as isize) <= 32 {
+            let opened = (shown as isize) > 32;
+            if !opened {
                 log::warn!("[system] Windows' Default Apps settings didn't open");
             }
-            self.is_default_browser()
+            opened || self.is_default_browser()
         }
 
         fn in_dock(&self) -> Option<bool> {
@@ -255,6 +288,64 @@ pub mod desktop {
 
 #[cfg(any(target_os = "linux", windows))]
 pub use desktop::DesktopSystem as PlatformSystem;
+#[cfg(any(target_os = "linux", windows))]
+pub mod background {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ardia_ui::{OnboardingSystem, OnboardingSystemChoice};
+    use parking_lot::Mutex;
+
+    use super::PlatformSystem;
+
+    static PROBED: Mutex<Option<OnboardingSystem>> = Mutex::new(None);
+    static PROBING: AtomicBool = AtomicBool::new(false);
+
+    fn refresh() {
+        if PROBING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let started =
+            crate::counted::thread_under("ardia-default-browser", crate::counted::token(), || {
+                *PROBED.lock() = Some(super::probe(&PlatformSystem));
+                PROBING.store(false, Ordering::Release);
+            });
+        if started.is_err() {
+            PROBING.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn probed() -> OnboardingSystem {
+        refresh();
+        PROBED.lock().unwrap_or_default()
+    }
+
+    pub fn apply(
+        choice: OnboardingSystemChoice,
+        allowed: bool,
+        data_dir: Option<std::path::PathBuf>,
+    ) {
+        let started = crate::counted::thread_under(
+            "ardia-default-browser",
+            crate::counted::token(),
+            move || {
+                let calls = PlatformSystem;
+                let before = super::probe(&calls);
+                let applied = super::apply(&calls, choice, before, allowed);
+                if applied.became_default
+                    && choice.trial
+                    && let Some(dir) = data_dir
+                {
+                    crate::onboarding_doc::record_trial(&dir, ardia_state::store::now_ms());
+                }
+                *PROBED.lock() = Some(super::probe(&calls));
+            },
+        );
+        if let Err(problem) = started {
+            log::warn!("[system] the default-browser choice wasn't applied: {problem}");
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::MacSystem as PlatformSystem;
 

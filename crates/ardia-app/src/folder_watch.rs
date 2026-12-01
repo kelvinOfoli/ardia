@@ -423,8 +423,12 @@ mod platform {
     }
 
     fn deliver(shared: &Shared, event: notify::Result<notify::Event>) {
-        let Ok(event) = event else {
-            return;
+        let event = match event {
+            Ok(event) => event,
+            Err(problem) => {
+                log::warn!("[watch] a watched folder reported a problem: {problem}");
+                return;
+            }
         };
         if !counts(event.kind) {
             return;
