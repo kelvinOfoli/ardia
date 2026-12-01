@@ -274,6 +274,13 @@ impl AdoptingKeyStore {
 impl KeyStore for AdoptingKeyStore {
     fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
         if let Some(found) = self.secure.load(account) {
+            if self
+                .legacy
+                .load(account)
+                .is_some_and(|legacy| legacy.as_slice() == found.as_slice())
+            {
+                self.legacy.delete(account);
+            }
             return Some(found);
         }
         let legacy = self.legacy.load(account)?;
@@ -504,6 +511,9 @@ mod tests {
         assert_eq!(adopting.load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
         assert!(!dir.path().join("sync-key-DEVICE3").exists());
         assert_eq!(sealed().load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(legacy.save(&[4u8; 32], "DEVICE3"));
+        assert_eq!(adopting.load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+        assert!(!dir.path().join("sync-key-DEVICE3").exists());
         assert!(legacy.save(&[5u8; 32], "DEVICE3"));
         assert!(adopting.save(&[6u8; 32], "DEVICE3"));
         assert!(!dir.path().join("sync-key-DEVICE3").exists());

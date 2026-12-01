@@ -320,6 +320,7 @@ mod kwallet {
             let connection = zbus::Connection::session()
                 .await
                 .map_err(|error| Failure::NoService(error.to_string()))?;
+            let mut answered = false;
             for (name, path) in DAEMONS {
                 let proxy = zbus::Proxy::new(&connection, name, path, INTERFACE)
                     .await
@@ -331,6 +332,19 @@ mod kwallet {
                         other => return Err(other),
                     },
                 };
+                answered = true;
+                let folder = format!("{} Keys", storage.product);
+                let key = format!("{} Safe Storage", storage.product);
+                let missing: bool = proxy
+                    .call(
+                        "keyDoesNotExist",
+                        &(wallet.as_str(), folder.as_str(), key.as_str()),
+                    )
+                    .await
+                    .map_err(failed)?;
+                if missing {
+                    continue;
+                }
                 let handle: i32 = proxy
                     .call("open", &(wallet.as_str(), 0i64, APP_ID))
                     .await
@@ -342,7 +356,11 @@ mod kwallet {
                 let _: Result<i32, _> = proxy.call("close", &(handle, false, APP_ID)).await;
                 return read;
             }
-            Err(Failure::NoService("no KWallet daemon".into()))
+            if answered {
+                Ok(None)
+            } else {
+                Err(Failure::NoService("no KWallet daemon".into()))
+            }
         })
     }
 

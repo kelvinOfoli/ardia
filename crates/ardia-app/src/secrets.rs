@@ -27,9 +27,10 @@ impl SecretStore {
     }
 
     pub fn for_instance(data_dir: Option<&std::path::Path>, scratch: bool) -> SecretStore {
-        match data_dir.filter(|_| scratch) {
-            Some(dir) => SecretStore::isolated(dir.to_path_buf()),
-            None => SecretStore::for_launch(),
+        match (data_dir, scratch) {
+            (Some(dir), true) => SecretStore::isolated(dir.to_path_buf()),
+            (Some(_), false) => SecretStore::keychain(),
+            (None, _) => SecretStore::for_launch(),
         }
     }
 
@@ -239,6 +240,10 @@ mod tests {
         );
         assert!(store.set("github", "scratch-token"));
         assert!(dir.path().join(ISOLATED_FILE).is_file());
+        assert_eq!(
+            SecretStore::for_instance(Some(dir.path()), false).isolated,
+            None
+        );
     }
 
     #[test]

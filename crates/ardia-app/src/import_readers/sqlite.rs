@@ -190,6 +190,7 @@ fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+#[cfg(not(windows))]
 fn private_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -198,6 +199,51 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(path)
+}
+
+pub const OWNER_ONLY_SDDL: &str = "D:P(A;OICI;FA;;;OW)";
+
+#[cfg(windows)]
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+
+    let sddl: Vec<u16> = OWNER_ONLY_SDDL
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 || descriptor.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let made = unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) };
+    let problem = std::io::Error::last_os_error();
+    unsafe { LocalFree(descriptor as HLOCAL) };
+    if made == 0 { Err(problem) } else { Ok(()) }
 }
 
 fn unique_dir() -> PathBuf {
@@ -559,6 +605,66 @@ mod tests {
         drop(db);
         assert_eq!(std::fs::read(&source).unwrap(), before);
         assert!(Snapshot::copying(&fixture("nope.db")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copied_database_folder_grants_only_its_owner_on_windows() {
+        use std::os::windows::ffi::OsStrExt;
+
+        use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+        let profile = tempfile::tempdir().unwrap();
+        let source = profile.path().join("Login Data");
+        std::fs::copy(fixture("home/Library/Safari/History.db"), &source).unwrap();
+        let snapshot = Snapshot::copying(&source).unwrap();
+        let dir = snapshot.dir.clone().expect("a copy on disk");
+        let wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let read = unsafe {
+            GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(read, 0, "the folder's DACL reads back");
+        let mut text: *mut u16 = std::ptr::null_mut();
+        let mut length = 0u32;
+        let converted = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                &mut length,
+            )
+        };
+        assert_ne!(converted, 0);
+        let sddl = String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(text, length.saturating_sub(1) as usize)
+        });
+        unsafe {
+            LocalFree(text as HLOCAL);
+            LocalFree(descriptor as HLOCAL);
+        }
+        assert!(sddl.starts_with("D:P"), "{sddl}");
+        assert_eq!(sddl.matches("(A;").count(), 1, "{sddl}");
+        assert!(sddl.contains(";;;OW)"), "{sddl}");
     }
 
     #[cfg(unix)]
