@@ -1,7 +1,7 @@
 package com.ardia.browser
 
 object PageMediaRetention {
-    data class Candidate(val id: String, val playing: Boolean, val startedAt: Long, val pausedAt: Long?)
+    data class Candidate(val id: String, val playing: Boolean, val startedAt: Long, val pausedAt: Long?, val hasVideo: Boolean = false)
 
     data class Kept(val firm: Set<String>, val whileMemoryAllows: Set<String>) {
         companion object {

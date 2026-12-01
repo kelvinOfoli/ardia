@@ -333,6 +333,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         page?.id?.let(PhonePages::activate)
+        page?.view?.value?.let { web -> if (web.parent !== host && (web.parent == null || PhonePages.parksMedia(web))) show(web) }
         viewTreeObserver.addOnPreDrawListener(asksWhenShown)
         viewTreeObserver.addOnScrollChangedListener(pageScrolled)
         applyObscuredInsets()

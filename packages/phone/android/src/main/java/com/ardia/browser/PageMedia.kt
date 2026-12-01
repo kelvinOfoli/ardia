@@ -38,7 +38,7 @@ internal class PageMedia(
         if (next == null && sent == null) return
         if (next == sent && !answering) return
         sent = next
-        val candidate = frame?.let { PageMediaRetention.Candidate(pageId, it.report.state == PageMediaState.Playing, it.startedAt, it.pausedAt) }
+        val candidate = frame?.let { PageMediaRetention.Candidate(pageId, it.report.state == PageMediaState.Playing, it.startedAt, it.pausedAt, it.report.hasVideo) }
         changed(pageId, candidate, payload(pageId, isPrivate, frame, System.currentTimeMillis().toDouble()))
     }
 

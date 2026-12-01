@@ -222,12 +222,28 @@ class DevelopmentWebViewEngine(
 
     override fun existing(id: String): Page? = roster.page(id)
 
+    private val mediaParking = PageMediaParking({ hostActivity() }, { pageSize })
+
     internal fun mediaChanged(pageId: String, candidate: PageMediaRetention.Candidate?, payload: Map<String, Any?>) {
         if (candidate == null) mediaCandidates.remove(pageId) else mediaCandidates[pageId] = candidate
+        roster.page(pageId)?.let(::settleParking)
         onPageMedia?.invoke(payload)
     }
 
-    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = roster.page(pageId)?.media?.command(command, seconds) ?: false
+    internal fun settleParking(page: WebViewPage, playing: Boolean = false) {
+        val web = page.webViewOrNull ?: return
+        val candidate = mediaCandidates[page.id]
+        if (candidate?.hasVideo == true && (candidate.playing || playing)) mediaParking.park(web)
+        else if (mediaParking.holds(web)) mediaParking.release(web)
+    }
+
+    fun parksMedia(view: android.view.View): Boolean = mediaParking.holds(view)
+
+    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean {
+        val page = roster.page(pageId) ?: return false
+        if (command == "play") settleParking(page, playing = true)
+        return page.media.command(command, seconds)
+    }
 
     override fun close(id: String) {
         val page = roster.remove(id) ?: return
@@ -249,6 +265,7 @@ class DevelopmentWebViewEngine(
     }
 
     override fun detach(activity: Context) {
+        mediaParking.leave(activity)
         if (hostActivity !== activity) return
         hostActivity = null
         applyPageNight()

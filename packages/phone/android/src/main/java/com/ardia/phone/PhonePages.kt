@@ -219,6 +219,8 @@ object PhonePages {
 
     fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = shared?.mediaCommand(pageId, command, seconds) ?: false
 
+    fun parksMedia(view: android.view.View): Boolean = shared?.parksMedia(view) == true
+
     fun setShownPage(pageId: String?) {
         shownPageId = pageId
         val engine = shared ?: return
