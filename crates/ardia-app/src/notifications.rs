@@ -61,8 +61,16 @@ pub fn install_responder(responder: Responder) {
     if macos::bundled() {
         macos::install_hub(responder);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    freedesktop::install_responder(responder);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = responder;
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn background() -> bool {
+    std::env::var(crate::cli::BACKGROUND_ENV)
+        .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"))
 }
 
 #[derive(Default)]
@@ -81,8 +89,24 @@ pub fn system() -> Arc<dyn Notifier> {
     if macos::bundled() {
         return Arc::new(macos::UserNotifications::default());
     }
+    #[cfg(target_os = "linux")]
+    if !background() {
+        return Arc::new(freedesktop::DesktopNotifications::default());
+    }
+    #[cfg(windows)]
+    if !background() {
+        return Arc::new(toast::DesktopNotifications);
+    }
     Arc::new(Silent)
 }
+
+#[cfg(target_os = "linux")]
+#[path = "notifications_freedesktop.rs"]
+pub mod freedesktop;
+
+#[cfg(windows)]
+#[path = "notifications_toast.rs"]
+pub mod toast;
 
 #[cfg(target_os = "macos")]
 mod macos {
