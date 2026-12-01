@@ -290,6 +290,7 @@ fn persist_and_stop_by(
             let _ = stored_tx.send(store.save_and_close_by(deadline));
         })
         .is_ok();
+    crate::sync_engine::ui_bridge::note_cold_start_at_quit(coordinator);
     let telemetry = start_telemetry_end(budget, deadline);
     use ardia_state::settled::Settled;
     let services = coordinator.stop_sync_by(deadline);
@@ -304,8 +305,6 @@ fn persist_and_stop_by(
         .and(history)
         .and(stored)
         .and(Settled::of(fenced, true));
-    let finished = required.finished && crate::shutdown_watchdog::finished_by(deadline);
-    let _ = done.send(finished);
     if !required.finished {
         log::warn!(
             "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced})"
@@ -316,20 +315,34 @@ fn persist_and_stop_by(
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }
-    if !finished {
+    if !required.finished {
+        ardia_telemetry::seal_writes_by(deadline);
+        let _ = done.send(false);
         return;
     }
-    coordinator.stop_extras();
-    crate::profiling::stop();
-    let ending = telemetry.and_then(|ended| ended.recv_timeout(left()).ok().flatten());
+    let seal_reserve = std::time::Duration::from_millis(500).min(left() / 2);
+    let telemetry_deadline = deadline - seal_reserve;
+    let ending = telemetry.and_then(|ended| {
+        ended
+            .recv_timeout(telemetry_deadline.saturating_duration_since(std::time::Instant::now()))
+            .ok()
+            .flatten()
+    });
     if let Some((end, snapshot_saved)) = ending {
-        let finished_saved = end.finish_by(budget.finished_counter, deadline);
+        let finished_saved = end.finish_by(budget.finished_counter, telemetry_deadline);
         if !(snapshot_saved && finished_saved) {
             log::warn!(
                 "telemetry's quit counts weren't saved in time (started {snapshot_saved}, finished {finished_saved})"
             );
         }
     }
+    let sealed = ardia_telemetry::seal_writes_by(deadline);
+    if !sealed {
+        log::warn!("a telemetry write was still running at the deadline");
+    }
+    let _ = done.send(sealed && crate::shutdown_watchdog::finished_by(deadline));
+    coordinator.stop_extras();
+    crate::profiling::stop();
 }
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {

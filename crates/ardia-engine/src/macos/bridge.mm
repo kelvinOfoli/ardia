@@ -103,6 +103,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <map>
+#include <set>
 #include <pthread.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -379,9 +380,152 @@ uint64_t gTerminateAsked = 0;
 uint64_t gTerminateAsks = 0;
 double gTerminateCheckSeconds = 30;
 
-void AnswerTerminate(bool quit) {
+using TerminateReply = NSApplicationTerminateReply (*)(id, SEL, NSApplication *);
+
+std::set<IMP> &TerminateWrappers() {
+  static std::set<IMP> wrappers;
+  return wrappers;
+}
+
+id gTerminateDelegate = nil;
+IMP gTerminateDelegateAnswer = nullptr;
+bool gAnsweringTerminate = false;
+uint64_t gDelegateTerminateAsked = 0;
+id gDelegateTerminateWaiting = nil;
+IMP gReplyToTerminate = nullptr;
+bool gBridgeReplyingTerminate = false;
+
+NSString *NativeQuit(uint64_t asked) {
+  return [NSString stringWithFormat:@"%llu", (unsigned long long)asked];
+}
+
+bool ParseTerminateAttempt(NSDictionary *args, uint64_t *out) {
+  id value = args[@"attempt"];
+  if (!value || value == NSNull.null) {
+    *out = 0;
+    return true;
+  }
+  if (![value isKindOfClass:NSString.class]) return false;
+  NSString *text = (NSString *)value;
+  const NSUInteger len = text.length;
+  if (len == 0 || (len > 1 && [text characterAtIndex:0] == '0')) return false;
+  uint64_t parsed = 0;
+  for (NSUInteger i = 0; i < len; ++i) {
+    const unichar c = [text characterAtIndex:i];
+    if (c < '0' || c > '9') return false;
+    const uint64_t digit = (uint64_t)(c - '0');
+    if (parsed > (UINT64_MAX - digit) / 10) return false;
+    parsed = parsed * 10 + digit;
+  }
+  if (parsed == 0) return false;
+  *out = parsed;
+  return true;
+}
+
+void CallOriginalReplyToTerminate(id app, SEL cmd, BOOL quit) {
+  if (gReplyToTerminate) {
+    reinterpret_cast<void (*)(id, SEL, BOOL)>(gReplyToTerminate)(app, cmd, quit);
+  } else {
+    [app replyToApplicationShouldTerminate:quit];
+  }
+}
+
+void ReplyToTerminate(bool quit) {
+  gBridgeReplyingTerminate = true;
+  @try {
+    [NSApp replyToApplicationShouldTerminate:quit ? YES : NO];
+  } @finally {
+    gBridgeReplyingTerminate = false;
+  }
+}
+
+void ReplyToTerminateGuarded(id app, SEL cmd, BOOL quit) {
+  if (gBridgeReplyingTerminate) {
+    CallOriginalReplyToTerminate(app, cmd, quit);
+    return;
+  }
+  if (gDelegateTerminateAsked != 0) {
+    gDelegateTerminateAsked = 0;
+    gDelegateTerminateWaiting = nil;
+    CallOriginalReplyToTerminate(app, cmd, quit);
+    return;
+  }
+  if (gTerminateAsked != 0) {
+    NSLog(@"[ardia-engine] a late delegate reply for an ended system quit was ignored");
+    return;
+  }
+  CallOriginalReplyToTerminate(app, cmd, quit);
+}
+
+void InstallReplyToTerminateHook() {
+  if (!NSApp) return;
+  Class app = [NSApp class];
+  const SEL cmd = @selector(replyToApplicationShouldTerminate:);
+  Method method = class_getInstanceMethod(app, cmd);
+  if (!method) return;
+  const IMP current = method_getImplementation(method);
+  const IMP guarded = reinterpret_cast<IMP>(ReplyToTerminateGuarded);
+  if (current == guarded) return;
+  gReplyToTerminate = current;
+  class_replaceMethod(app, cmd, guarded, method_getTypeEncoding(method));
+}
+
+void CheckDelegateTerminate(uint64_t asked) {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gTerminateCheckSeconds * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   if (gDelegateTerminateAsked != asked) return;
+                   NSLog(@"[ardia-engine] the app delegate didn't finish answering the system quit in time, so it is cancelled");
+                   gDelegateTerminateAsked = 0;
+                   gDelegateTerminateWaiting = nil;
+                   ReplyToTerminate(false);
+                 });
+}
+
+NSApplicationTerminateReply DelegateAnswer(IMP own, id delegate) {
+  gAnsweringTerminate = true;
+  @try {
+    const NSApplicationTerminateReply reply =
+        reinterpret_cast<TerminateReply>(own)(delegate, @selector(applicationShouldTerminate:), NSApp);
+    gAnsweringTerminate = false;
+    return reply;
+  } @catch (NSException *exception) {
+    gAnsweringTerminate = false;
+    gDelegateTerminateAsked = 0;
+    gDelegateTerminateWaiting = nil;
+    NSLog(@"[ardia-engine] the app delegate failed answering the system quit, so it is cancelled: %@",
+          exception.reason);
+    ReplyToTerminate(false);
+    @throw;
+  }
+}
+
+bool AnswerTerminate(bool quit, uint64_t asked) {
+  if (gTerminateAsked == 0 || (asked != 0 && asked != gTerminateAsked)) {
+    NSLog(@"[ardia-engine] an answer for a system quit that already ended was ignored");
+    return false;
+  }
+  const uint64_t answering = gTerminateAsked;
   gTerminateAsked = 0;
-  [NSApp replyToApplicationShouldTerminate:quit];
+  id delegate = gTerminateDelegate;
+  IMP own = gTerminateDelegateAnswer;
+  gTerminateDelegate = nil;
+  gTerminateDelegateAnswer = nullptr;
+  if (quit && delegate && own) {
+    InstallReplyToTerminateHook();
+    gDelegateTerminateAsked = answering;
+    gDelegateTerminateWaiting = delegate;
+    const NSApplicationTerminateReply reply = DelegateAnswer(own, delegate);
+    if (reply == NSTerminateLater) {
+      if (gDelegateTerminateAsked == answering) CheckDelegateTerminate(answering);
+      return true;
+    }
+    gDelegateTerminateAsked = 0;
+    gDelegateTerminateWaiting = nil;
+    ReplyToTerminate(reply == NSTerminateNow);
+    return true;
+  }
+  ReplyToTerminate(quit);
+  return true;
 }
 
 void CheckTerminateHeld(uint64_t asked) {
@@ -390,18 +534,37 @@ void CheckTerminateHeld(uint64_t asked) {
                    if (gTerminateAsked != asked) return;
                    if (Decide(@{@"question" : @"holdsTerminate"}, false)) return CheckTerminateHeld(asked);
                    NSLog(@"[ardia-engine] nothing is answering the system quit, so it is cancelled");
-                   AnswerTerminate(false);
-                   Emit(@{@"event" : @"menuCommand", @"command" : @"terminateUnanswered"});
+                   if (AnswerTerminate(false, asked))
+                     Emit(@{@"event" : @"menuCommand", @"command" : @"terminateUnanswered", @"arg" : NativeQuit(asked)});
                  });
 }
 
-NSApplicationTerminateReply AskHostBeforeTerminating(id, SEL, NSApplication *) {
-  if (!Hosted() || !gHost.event) return NSTerminateNow;
+NSApplicationTerminateReply BeginTerminateAsk(id delegate, IMP own) {
+  gDelegateTerminateAsked = 0;
+  gDelegateTerminateWaiting = nil;
+  gTerminateDelegate = delegate;
+  gTerminateDelegateAnswer = own;
   const uint64_t asked = ++gTerminateAsks;
   gTerminateAsked = asked;
-  Emit(@{@"event" : @"menuCommand", @"command" : @"terminateRequested"});
+  Emit(@{@"event" : @"menuCommand", @"command" : @"terminateRequested", @"arg" : NativeQuit(asked)});
   CheckTerminateHeld(asked);
   return NSTerminateLater;
+}
+
+NSApplicationTerminateReply AskHostBeforeTerminating(id, SEL, NSApplication *) {
+  if (gAnsweringTerminate || !Hosted() || !gHost.event) return NSTerminateNow;
+  return BeginTerminateAsk(nil, nullptr);
+}
+
+IMP AskHostBefore(IMP own) {
+  const IMP wrapper = imp_implementationWithBlock(^NSApplicationTerminateReply(id delegate, NSApplication *app) {
+    const SEL cmd = @selector(applicationShouldTerminate:);
+    if (gAnsweringTerminate || !Hosted() || !gHost.event)
+      return reinterpret_cast<TerminateReply>(own)(delegate, cmd, app);
+    return BeginTerminateAsk(delegate, own);
+  });
+  TerminateWrappers().insert(wrapper);
+  return wrapper;
 }
 
 IMP gSetAppDelegate = nullptr;
@@ -410,10 +573,16 @@ bool gAskHostBeforeTerminating = false;
 bool AsksHostBeforeTerminating(id delegate) {
   if (!delegate) return false;
   const IMP asks = reinterpret_cast<IMP>(AskHostBeforeTerminating);
+  const SEL cmd = @selector(applicationShouldTerminate:);
   Class cls = object_getClass(delegate);
-  Method method = class_getInstanceMethod(cls, @selector(applicationShouldTerminate:));
-  if (!method) return class_addMethod(cls, @selector(applicationShouldTerminate:), asks, "Q@:@");
-  return method_getImplementation(method) == asks;
+  Method method = class_getInstanceMethod(cls, cmd);
+  if (!method) return class_addMethod(cls, cmd, asks, "Q@:@");
+  const IMP current = method_getImplementation(method);
+  if (current == asks || TerminateWrappers().count(current)) return true;
+  const IMP wrapper = AskHostBefore(current);
+  if (!class_addMethod(cls, cmd, wrapper, method_getTypeEncoding(method)))
+    method_setImplementation(class_getInstanceMethod(cls, cmd), wrapper);
+  return true;
 }
 
 id HostAppDelegate() {
@@ -426,10 +595,11 @@ void SetAppDelegateAskingHost(id app, SEL cmd, id delegate) {
   const bool asks = AsksHostBeforeTerminating(delegate);
   reinterpret_cast<void (*)(id, SEL, id)>(gSetAppDelegate)(app, cmd, delegate);
   if (gAskHostBeforeTerminating && !asks)
-    NSLog(@"[ardia-engine] the new app delegate answers quits itself, so a system quit won't ask Ardia first");
+    NSLog(@"[ardia-engine] the new app delegate couldn't be made to ask Ardia before a system quit");
 }
 
 bool AskBeforeTerminating() {
+  InstallReplyToTerminateHook();
   if (!gSetAppDelegate) {
     Class app = [NSApp class];
     gSetAppDelegate = class_getMethodImplementation(app, @selector(setDelegate:));
@@ -1921,8 +2091,13 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
         return nil;
       },
       @"answerTerminate" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
-        AnswerTerminate(Flag(a, @"quit"));
-        return nil;
+        id quitVal = a[@"quit"];
+        if (![quitVal isKindOfClass:NSNumber.class] ||
+            CFGetTypeID((__bridge CFTypeRef)quitVal) != CFBooleanGetTypeID())
+          Bad(@"quit must be a boolean");
+        uint64_t asked = 0;
+        if (!ParseTerminateAttempt(a, &asked)) return @NO;
+        return @(AnswerTerminate([quitVal boolValue], asked));
       },
       @"resolveCloseWithDownloads" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
         NSNumber *request = @(Ident(a, @"request"));
@@ -3358,6 +3533,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_ask_before_terminating(void) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
     return AskBeforeTerminating() ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_FAILED;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_answer_terminate(bool quit, uint64_t asked) {
+  if (!NSThread.isMainThread) return ARDIA_BRIDGE_WRONG_THREAD;
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
+    return AnswerTerminate(quit, asked) ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_FAILED;
   });
 }
 

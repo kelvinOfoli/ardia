@@ -927,6 +927,26 @@ impl BrowserEngine for MacEngine {
 
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {
         command.validate()?;
+        if let GlobalCommand::AnswerTerminate { ref attempt, .. } = command {
+            let open = self.shared.bus.open_quit();
+            if let Some(answered) = attempt.as_deref()
+                && open.as_ref().and_then(|(arg, _)| arg.as_deref()) != Some(answered)
+            {
+                return Err(EngineError::failed(
+                    "the engine was no longer waiting on that quit",
+                ));
+            }
+            let accepted = self.engine_call(&command)?;
+            if accepted != Value::Bool(true) {
+                return Err(EngineError::failed(
+                    "the engine was no longer waiting on that quit",
+                ));
+            }
+            if let Some((_, request)) = open {
+                self.shared.bus.settle_quit(request);
+            }
+            return Ok(());
+        }
         self.engine_call(&command)?;
         if let Some(prompt) = command.settles() {
             self.shared.bus.settle_prompt(&prompt);

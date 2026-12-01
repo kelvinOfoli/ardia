@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::gate::WriteGate;
 use crate::ids::{now_ms, utc_day, valid_day};
 use crate::store;
 
@@ -35,6 +36,7 @@ pub struct LocalReading {
 
 pub struct LocalStore {
     dir: PathBuf,
+    gate: WriteGate,
     buffer: Vec<(String, String)>,
     buffer_chars: usize,
     due: Option<Instant>,
@@ -79,10 +81,11 @@ fn app_files(dir: &Path) -> Vec<(String, PathBuf, u64)> {
 }
 
 impl LocalStore {
-    pub fn new(dir: PathBuf) -> LocalStore {
+    pub fn new(dir: PathBuf, gate: WriteGate) -> LocalStore {
         let total_bytes = app_files(&dir).iter().map(|(_, _, size)| size).sum();
         LocalStore {
             dir,
+            gate,
             buffer: Vec::new(),
             buffer_chars: 0,
             due: None,
@@ -100,6 +103,9 @@ impl LocalStore {
     }
 
     pub fn record(&mut self, day: String, line: String) {
+        if self.gate.sealed() {
+            return;
+        }
         if line.len() > MAX_LINE_CHARS {
             self.meter.oversize += 1;
             return;
@@ -121,6 +127,18 @@ impl LocalStore {
         if self.buffer.is_empty() {
             return true;
         }
+        let gate = self.gate.clone();
+        match gate.write(|| self.flush_now()) {
+            Some(flushed) => flushed,
+            None => {
+                self.buffer.clear();
+                self.buffer_chars = 0;
+                false
+            }
+        }
+    }
+
+    fn flush_now(&mut self) -> bool {
         let flush_started = Instant::now();
         let pending = std::mem::take(&mut self.buffer);
         self.buffer_chars = 0;
@@ -161,7 +179,8 @@ impl LocalStore {
         }
         self.total_bytes += written;
         if self.total_bytes > LOCAL_MAX_BYTES {
-            self.prune(now_ms());
+            self.next_prune = Instant::now() + PRUNE_EVERY;
+            self.prune_now(now_ms());
         }
         all_written
     }
@@ -174,6 +193,11 @@ impl LocalStore {
 
     pub fn prune(&mut self, now: i64) {
         self.next_prune = Instant::now() + PRUNE_EVERY;
+        let gate = self.gate.clone();
+        let _ = gate.write(|| self.prune_now(now));
+    }
+
+    fn prune_now(&mut self, now: i64) {
         let cutoff = now - KEEP_MS;
         let oldest_day = utc_day(cutoff);
         let newest_day = utc_day(now + 86_400_000);
@@ -253,10 +277,14 @@ impl LocalStore {
         self.buffer.clear();
         self.buffer_chars = 0;
         self.due = None;
-        for (_, path, _) in app_files(&self.dir) {
-            let _ = std::fs::remove_file(path);
+        let removed = self.gate.write(|| {
+            for (_, path, _) in app_files(&self.dir) {
+                let _ = std::fs::remove_file(path);
+            }
+        });
+        if removed.is_some() {
+            self.total_bytes = 0;
         }
-        self.total_bytes = 0;
     }
 }
 
@@ -268,7 +296,7 @@ mod tests {
     fn lines_land_in_day_files_and_old_days_are_pruned() {
         let dir = tempfile::tempdir().expect("dir");
         let local = dir.path().join("local");
-        let mut store = LocalStore::new(local.clone());
+        let mut store = LocalStore::new(local.clone(), WriteGate::default());
         let now = 1_795_524_295_184;
         store.record(utc_day(now), format!("{{\"at\":{now},\"kind\":\"event\"}}"));
         store.record("../escape".into(), "{}".into());
@@ -295,9 +323,26 @@ mod tests {
     #[test]
     fn oversize_lines_are_dropped() {
         let dir = tempfile::tempdir().expect("dir");
-        let mut store = LocalStore::new(dir.path().to_path_buf());
+        let mut store = LocalStore::new(dir.path().to_path_buf(), WriteGate::default());
         store.record("2026-11-24".into(), "x".repeat(MAX_LINE_CHARS + 1));
         assert_eq!(store.meter.oversize, 1);
+        assert!(store.due().is_none());
+    }
+
+    #[test]
+    fn a_sealed_local_store_drops_buffered_lines_and_ignores_new_records() {
+        let dir = tempfile::tempdir().expect("dir");
+        let gate = WriteGate::default();
+        let mut store = LocalStore::new(dir.path().to_path_buf(), gate.clone());
+        store.record("2026-11-24".into(), "{\"at\":1}".into());
+        assert_eq!(store.buffer.len(), 1);
+        assert!(gate.seal_by(Instant::now() + Duration::from_secs(5)));
+        assert!(!store.flush());
+        assert!(store.buffer.is_empty());
+        assert_eq!(store.buffer_chars, 0);
+        store.record("2026-11-24".into(), "{\"at\":2}".into());
+        assert!(store.buffer.is_empty());
+        assert_eq!(store.buffer_chars, 0);
         assert!(store.due().is_none());
     }
 }

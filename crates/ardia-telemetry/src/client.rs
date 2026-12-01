@@ -248,6 +248,7 @@ pub struct Client {
     dropped_while_off: AtomicU64,
     dropped_full: AtomicU64,
     ending: AtomicBool,
+    gate: crate::gate::WriteGate,
     requests: AtomicU64,
     dry_runs: AtomicU64,
     post_stats: Mutex<Option<PostStats>>,
@@ -332,6 +333,7 @@ fn build(config: Config) -> (Arc<Client>, Receiver<Msg>) {
         dropped_while_off: AtomicU64::new(0),
         dropped_full: AtomicU64::new(0),
         ending: AtomicBool::new(false),
+        gate: crate::gate::WriteGate::default(),
         requests: AtomicU64::new(0),
         dry_runs: AtomicU64::new(0),
         post_stats: Mutex::new(None),
@@ -808,6 +810,10 @@ impl Client {
     }
 
     fn write_saved(&self) -> bool {
+        self.gate.write(|| self.write_saved_now()).unwrap_or(false)
+    }
+
+    fn write_saved_now(&self) -> bool {
         let mut written = self.written.lock();
         let (revision, bytes) = {
             let saved = self.saved.lock();
@@ -1180,6 +1186,18 @@ impl Client {
         self.ending.store(true, Ordering::Release);
     }
 
+    pub fn seal_by(&self, deadline: std::time::Instant) -> bool {
+        self.gate.seal_by(deadline)
+    }
+
+    pub fn sealed(&self) -> bool {
+        self.gate.sealed()
+    }
+
+    pub(crate) fn write_under_profile<R>(&self, work: impl FnOnce() -> R) -> Option<R> {
+        self.gate.write(work)
+    }
+
     pub fn persist_by(&self, deadline: std::time::Instant) -> bool {
         let (ack, landed) = mpsc::sync_channel(1);
         self.enqueue_by(Msg::Persist { ack: Some(ack) }, deadline)
@@ -1322,7 +1340,10 @@ struct Worker {
 
 impl Worker {
     fn new(client: Arc<Client>, jobs: Sender<Job>) -> Worker {
-        let local = LocalStore::new(client.dir.join("Telemetry").join("local"));
+        let local = LocalStore::new(
+            client.dir.join("Telemetry").join("local"),
+            client.gate.clone(),
+        );
         Worker {
             client,
             jobs,
@@ -1598,9 +1619,14 @@ impl Worker {
             "epoch": self.queue_epoch,
             "version": QUEUE_VERSION,
         });
-        serde_json::to_vec(&doc)
-            .ok()
-            .is_some_and(|bytes| store::write_atomic(&self.queue_path(), &bytes).is_ok())
+        let Ok(bytes) = serde_json::to_vec(&doc) else {
+            return false;
+        };
+        let queue = self.queue_path();
+        self.client
+            .gate
+            .write(|| store::write_atomic(&queue, &bytes).is_ok())
+            .unwrap_or(false)
     }
 
     fn schedule_flush(&mut self, delay: Duration) {
@@ -1894,6 +1920,49 @@ mod tests {
             dispatch(&h.client, job);
         }
         assert_eq!(h.poster.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_sealed_client_writes_nothing_more_under_the_profile() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(true);
+        let queue = h.worker.queue_path();
+        let saved = Saved::path(&h.client.dir);
+        let saved_before = std::fs::read(&saved).ok();
+        let _ = std::fs::remove_file(&queue);
+        let local = h.client.dir.join("Telemetry").join("local");
+        let _ = std::fs::remove_dir_all(&local);
+        assert!(h.client.seal_by(Instant::now() + Duration::from_secs(5)));
+        queue_event(&mut h, "translate_used");
+        h.worker
+            .local
+            .record(crate::ids::utc_day(now_ms()), "{\"at\":1}".to_owned());
+        h.client
+            .save(Map::from_iter([("sessionOpen".to_owned(), json!(false))]));
+        let (ack, landed) = mpsc::sync_channel(1);
+        h.worker.handle(Msg::Persist { ack: Some(ack) });
+        assert_eq!(landed.try_recv(), Ok(false));
+        let (ack, done) = mpsc::sync_channel(1);
+        h.worker.handle(Msg::Shutdown(ack));
+        assert_eq!(
+            done.try_recv(),
+            Ok(false),
+            "the acknowledgement says nothing landed"
+        );
+        assert!(!queue.exists(), "no queue written after the seal");
+        assert_eq!(
+            std::fs::read(&saved).ok(),
+            saved_before,
+            "the saved state isn't rewritten after the seal"
+        );
+        h.worker.local.prune(now_ms());
+        h.worker.local.clear();
+        assert!(!local.exists(), "no local log written after the seal");
+        assert_eq!(
+            h.worker.local.due(),
+            None,
+            "a refused flush leaves no deadline to spin on"
+        );
     }
 
     #[test]

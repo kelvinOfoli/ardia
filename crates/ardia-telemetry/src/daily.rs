@@ -111,7 +111,13 @@ pub fn read_state(dir: &Path) -> DailyState {
     DailyState { last_day, pending }
 }
 
-fn save_state(dir: &Path, state: &DailyState) -> bool {
+fn save_state(client: &Client, state: &DailyState) -> bool {
+    client
+        .write_under_profile(|| write_state(client.data_dir(), state))
+        .unwrap_or(false)
+}
+
+fn write_state(dir: &Path, state: &DailyState) -> bool {
     let doc = json!({
         "lastDay": state.last_day,
         "pending": state.pending.iter().map(|p| json!({
@@ -191,7 +197,7 @@ pub fn send_daily_ping(
         let keep = state.pending.len().saturating_sub(MAX_PENDING);
         state.pending.drain(..keep);
         state.last_day = Some(today);
-        if !save_state(dir, &state) {
+        if !save_state(client, &state) {
             return DailyResult::Failed;
         }
     }
@@ -211,7 +217,7 @@ pub fn send_daily_ping(
         }
         let mut current = read_state(dir);
         current.pending.retain(|p| p.id != ping.id);
-        save_state(dir, &current);
+        save_state(client, &current);
     }
     if sent {
         DailyResult::Sent

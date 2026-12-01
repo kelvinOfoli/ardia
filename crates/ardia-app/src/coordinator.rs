@@ -76,6 +76,14 @@ pub(crate) struct QuitAttempt {
     pub from_system: bool,
     pub downloads_confirmed: bool,
     pub handed_to_engine: bool,
+    pub update_hold_until: Option<std::time::Instant>,
+}
+
+#[derive(Clone, Debug)]
+struct DownloadQuitHold {
+    chosen: bool,
+    asked: Option<ardia_engine::EngineEvent>,
+    until: std::time::Instant,
 }
 
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
@@ -290,6 +298,11 @@ pub(crate) struct EngineSide {
 
 pub const PLUGIN_START_MS: &str = "plugin_start_ms";
 
+const UPDATE_HOLD_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
+pub const QUITS_HELD_FOR_REJECTED_UPDATE: &str = "quits_held_for_rejected_update";
+pub const QUIT_HOLDS_FOR_UPDATES_TIMED_OUT: &str = "quit_holds_for_rejected_update_timed_out";
+
 pub struct AppCoordinator {
     me: Weak<AppCoordinator>,
     pub(crate) store: Arc<BrowserStore>,
@@ -308,6 +321,7 @@ pub struct AppCoordinator {
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
+    download_quit_holds: Mutex<HashMap<u64, DownloadQuitHold>>,
     pub(crate) system_quit: Mutex<crate::system_quit::SystemQuit>,
     quit_cancels_applied: AtomicU64,
     pub(crate) events_ahead: Mutex<VecDeque<ardia_engine::EngineEvent>>,
@@ -392,6 +406,7 @@ impl AppCoordinator {
             shows_windows_before_tabs: AtomicBool::new(false),
             shutting_down,
             quit_attempt: Mutex::new(None),
+            download_quit_holds: Mutex::new(HashMap::new()),
             system_quit: Mutex::new(crate::system_quit::SystemQuit::default()),
             quit_cancels_applied: AtomicU64::new(0),
             events_ahead: Mutex::new(VecDeque::new()),
@@ -1962,6 +1977,7 @@ impl AppCoordinator {
                     from_system,
                     downloads_confirmed: false,
                     handed_to_engine: false,
+                    update_hold_until: None,
                 });
                 (id, true)
             }
@@ -1996,6 +2012,169 @@ impl AppCoordinator {
     }
 
     fn finish_quit(&self) {
+        if !crate::updater::rejected_update_outstanding() {
+            return self.finish_quit_now();
+        }
+        let held = match self.quit_attempt.lock().as_mut() {
+            None => None,
+            Some(attempt) if attempt.update_hold_until.is_some() => return,
+            Some(attempt) => {
+                attempt.update_hold_until =
+                    Some(std::time::Instant::now() + crate::updater::REJECTED_UPDATE_HOLD);
+                Some(attempt.id)
+            }
+        };
+        let Some(attempt) = held else {
+            return self.finish_quit_now();
+        };
+        ardia_telemetry::counts::count(QUITS_HELD_FOR_REJECTED_UPDATE);
+        log::info!("[updater] quitting waits for the rejected update to be cancelled");
+        self.check_update_hold_later(attempt);
+    }
+
+    fn check_update_hold_later(&self, attempt: u64) {
+        let scheduled = self.later_under(
+            "ardia-quit-update-hold",
+            crate::counted::token(),
+            UPDATE_HOLD_CHECK,
+            move |coordinator| coordinator.check_update_hold(attempt, std::time::Instant::now()),
+        );
+        if !scheduled {
+            log::warn!(
+                "[updater] the quit couldn't wait for the rejected update, so it goes ahead"
+            );
+            self.release_update_hold(attempt);
+        }
+    }
+
+    pub(crate) fn check_update_hold(&self, attempt: u64, now: std::time::Instant) {
+        let until = self
+            .quit_attempt
+            .lock()
+            .as_ref()
+            .filter(|held| held.id == attempt)
+            .and_then(|held| held.update_hold_until);
+        let Some(until) = until else {
+            return;
+        };
+        if crate::updater::rejected_update_outstanding() {
+            if now < until {
+                return self.check_update_hold_later(attempt);
+            }
+            ardia_telemetry::counts::count(QUIT_HOLDS_FOR_UPDATES_TIMED_OUT);
+            log::warn!(
+                "[updater] Sparkle didn't drop the rejected update before the quit deadline; quitting, and it may install"
+            );
+        }
+        self.release_update_hold(attempt);
+    }
+
+    fn release_update_hold(&self, attempt: u64) {
+        let released = match self.quit_attempt.lock().as_mut() {
+            Some(held) if held.id == attempt && held.update_hold_until.is_some() => {
+                held.update_hold_until = None;
+                true
+            }
+            _ => false,
+        };
+        if released {
+            self.finish_quit_now();
+        }
+    }
+
+    pub(crate) fn hold_download_quit_for_update(
+        &self,
+        request: u64,
+        chosen: bool,
+        asked: Option<ardia_engine::EngineEvent>,
+    ) -> bool {
+        {
+            let mut holds = self.download_quit_holds.lock();
+            if holds.contains_key(&request) {
+                return true;
+            }
+            holds.insert(
+                request,
+                DownloadQuitHold {
+                    chosen,
+                    asked,
+                    until: std::time::Instant::now() + crate::updater::REJECTED_UPDATE_HOLD,
+                },
+            );
+        }
+        ardia_telemetry::counts::count(QUITS_HELD_FOR_REJECTED_UPDATE);
+        log::info!(
+            "[updater] quitting with downloads waits for the rejected update to be cancelled"
+        );
+        self.check_download_quit_hold_later(request);
+        true
+    }
+
+    pub(crate) fn cancel_download_quit_hold(&self, request: u64) {
+        self.download_quit_holds.lock().remove(&request);
+    }
+
+    fn check_download_quit_hold_later(&self, request: u64) {
+        let scheduled = self.later_under(
+            "ardia-quit-download-update-hold",
+            crate::counted::token(),
+            UPDATE_HOLD_CHECK,
+            move |coordinator| {
+                coordinator.check_download_quit_hold(request, std::time::Instant::now())
+            },
+        );
+        if !scheduled {
+            log::warn!(
+                "[updater] the quit couldn't wait for the rejected update, so it goes ahead"
+            );
+            self.release_download_quit_hold(request);
+        }
+    }
+
+    pub(crate) fn check_download_quit_hold(&self, request: u64, now: std::time::Instant) {
+        let until = self
+            .download_quit_holds
+            .lock()
+            .get(&request)
+            .map(|hold| hold.until);
+        let Some(until) = until else {
+            return;
+        };
+        let key = ardia_engine::PromptKey::CloseWithDownloads(request);
+        if self
+            .engine()
+            .is_some_and(|engine| !engine.events().has_open_prompt(&key))
+        {
+            self.download_quit_holds.lock().remove(&request);
+            return;
+        }
+        if crate::updater::rejected_update_outstanding() {
+            if now < until {
+                return self.check_download_quit_hold_later(request);
+            }
+            ardia_telemetry::counts::count(QUIT_HOLDS_FOR_UPDATES_TIMED_OUT);
+            log::warn!(
+                "[updater] Sparkle didn't drop the rejected update before the quit deadline; quitting, and it may install"
+            );
+        }
+        self.release_download_quit_hold(request);
+    }
+
+    fn release_download_quit_hold(&self, request: u64) {
+        let Some(hold) = self.download_quit_holds.lock().remove(&request) else {
+            return;
+        };
+        let key = ardia_engine::PromptKey::CloseWithDownloads(request);
+        if self
+            .engine()
+            .is_some_and(|engine| !engine.events().has_open_prompt(&key))
+        {
+            return;
+        }
+        self.resolve_downloads_question_now(request, true, hold.chosen, hold.asked);
+    }
+
+    fn finish_quit_now(&self) {
         let Some(attempt) = *self.quit_attempt.lock() else {
             return;
         };
@@ -2116,6 +2295,7 @@ impl AppCoordinator {
                 attempt.take();
             }
         }
+        self.download_quit_holds.lock().clear();
         self.shutting_down.store(false, Ordering::Release);
         self.control_quit_cancelled();
     }
@@ -5648,5 +5828,351 @@ mod tests {
             unloaded: tabs(&["p"]),
         };
         assert_eq!(pages.all(), tabs(&["a", "p"]));
+    }
+
+    fn plain_app() -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        app.take_effects();
+        (app, mock)
+    }
+
+    fn quits(app: &AppCoordinator) -> bool {
+        app.take_effects().contains(&ShellEffect::Quit)
+    }
+
+    #[test]
+    fn a_quit_waits_until_sparkle_has_dropped_the_rejected_staged_copy() {
+        let caches = tempfile::tempdir().unwrap();
+        let copy = caches.path().join("abc").join("Ardia.app");
+        std::fs::create_dir_all(copy.join("Contents")).unwrap();
+        std::fs::write(
+            copy.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <plist version=\"1.0\"><dict>\
+             <key>CFBundleVersion</key><string>100</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        crate::updater::reject_staged_for_test("100");
+        let (app, _) = plain_app();
+        let asked = std::time::Instant::now();
+        app.request_quit_from_user();
+        assert!(
+            !quits(&app),
+            "quitting waits while the rejected update is still to be skipped"
+        );
+        let attempt = current_attempt(&app);
+        assert!(matches!(
+            crate::updater::answer_for_staged("100", "1.0", None, false),
+            crate::updater::StagedAnswer::Skip
+        ));
+        crate::updater::wait_for_skip_probe_for_test();
+        app.check_update_hold(attempt, asked);
+        assert!(
+            !quits(&app),
+            "Sparkle was told to skip, but its staged copy is still there"
+        );
+        std::fs::remove_dir_all(caches.path().join("abc")).unwrap();
+        crate::updater::recheck_skip_probe_for_test();
+        app.check_update_hold(attempt, asked);
+        assert!(
+            quits(&app),
+            "once the staged copy is gone, the quit goes ahead"
+        );
+        assert!(!crate::updater::rejected_update_outstanding());
+    }
+
+    #[test]
+    fn a_quit_held_for_a_rejected_update_goes_ahead_at_its_deadline() {
+        let caches = tempfile::tempdir().unwrap();
+        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        crate::updater::reject_staged_for_test("100");
+        let (app, _) = plain_app();
+        app.request_quit_from_user();
+        let attempt = current_attempt(&app);
+        app.check_update_hold(attempt, std::time::Instant::now());
+        assert!(!quits(&app));
+        app.check_update_hold(
+            attempt,
+            std::time::Instant::now() + crate::updater::REJECTED_UPDATE_HOLD,
+        );
+        assert!(quits(&app), "the hold ends at its deadline");
+        app.check_update_hold(
+            attempt,
+            std::time::Instant::now() + crate::updater::REJECTED_UPDATE_HOLD,
+        );
+        assert!(!quits(&app), "a late check doesn't quit a second time");
+    }
+
+    #[test]
+    fn a_hold_for_a_quit_that_ended_never_moves_another_quit() {
+        let caches = tempfile::tempdir().unwrap();
+        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        crate::updater::reject_staged_for_test("100");
+        let (app, _) = plain_app();
+        app.request_quit_from_user();
+        let ended = current_attempt(&app);
+        app.end_quit_attempt(ended);
+        app.request_quit_from_user();
+        let next = current_attempt(&app);
+        assert_ne!(next, ended);
+        crate::updater::answer_for_staged("100", "1.0", None, false);
+        crate::updater::wait_for_skip_probe_for_test();
+        app.check_update_hold(ended, std::time::Instant::now());
+        assert!(
+            !quits(&app),
+            "the ended quit's check doesn't move the new one"
+        );
+        app.check_update_hold(next, std::time::Instant::now());
+        assert!(quits(&app));
+    }
+
+    #[test]
+    fn a_system_quit_held_for_a_rejected_update_answers_the_engine_once_dropped() {
+        let caches = tempfile::tempdir().unwrap();
+        let copy = caches.path().join("abc").join("Ardia.app");
+        std::fs::create_dir_all(copy.join("Contents")).unwrap();
+        std::fs::write(
+            copy.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <plist version=\"1.0\"><dict>\
+             <key>CFBundleVersion</key><string>100</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        crate::updater::reject_staged_for_test("100");
+        let (app, mock) = plain_app();
+        let asked = std::time::Instant::now();
+        mock.emit(system_quit_attempt("terminateRequested", "7"));
+        app.pump();
+        assert!(
+            app.holds_system_quit(),
+            "the bridge keeps waiting while the update hold is active"
+        );
+        assert!(terminate_attempts(&mock).is_empty());
+        let attempt = current_attempt(&app);
+        assert!(matches!(
+            crate::updater::answer_for_staged("100", "1.0", None, false),
+            crate::updater::StagedAnswer::Skip
+        ));
+        crate::updater::wait_for_skip_probe_for_test();
+        app.check_update_hold(attempt, asked);
+        assert!(terminate_attempts(&mock).is_empty());
+        std::fs::remove_dir_all(caches.path().join("abc")).unwrap();
+        crate::updater::recheck_skip_probe_for_test();
+        app.check_update_hold(attempt, asked);
+        assert_eq!(terminate_attempts(&mock), [(true, Some("7".into()))]);
+    }
+
+    #[test]
+    fn confirming_engine_downloads_during_quit_waits_for_a_rejected_update_but_window_close_does_not()
+     {
+        let caches = tempfile::tempdir().unwrap();
+        let copy = caches.path().join("abc").join("Ardia.app");
+        std::fs::create_dir_all(copy.join("Contents")).unwrap();
+        std::fs::write(
+            copy.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <plist version=\"1.0\"><dict>\
+             <key>CFBundleVersion</key><string>100</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        let (app, mock) = quitting_app();
+        let window = *app
+            .bridge
+            .lock()
+            .windows
+            .iter()
+            .next()
+            .expect("engine window")
+            .1;
+        crate::updater::reject_staged_for_test("100");
+        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
+            window,
+            count: 1,
+            request: 41,
+        });
+        app.pump();
+        app.answer_close_with_downloads(41, true);
+        assert!(
+            mock.calls().contains(&ardia_engine::mock::MockCall::Global(
+                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
+                    request: 41,
+                    close_anyway: true,
+                },
+            )),
+            "an ordinary window close isn't held for an update"
+        );
+        app.hold_for_quit();
+        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
+            window,
+            count: 1,
+            request: 42,
+        });
+        app.pump();
+        let asked = std::time::Instant::now();
+        app.answer_close_with_downloads(42, true);
+        assert!(
+            !mock.calls().contains(&ardia_engine::mock::MockCall::Global(
+                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
+                    request: 42,
+                    close_anyway: true,
+                },
+            )),
+            "confirming a quit's downloads waits while a rejected update is outstanding"
+        );
+        assert!(matches!(
+            crate::updater::answer_for_staged("100", "1.0", None, false),
+            crate::updater::StagedAnswer::Skip
+        ));
+        crate::updater::wait_for_skip_probe_for_test();
+        app.check_download_quit_hold(42, asked);
+        assert!(
+            !mock.calls().contains(&ardia_engine::mock::MockCall::Global(
+                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
+                    request: 42,
+                    close_anyway: true,
+                },
+            )),
+        );
+        std::fs::remove_dir_all(caches.path().join("abc")).unwrap();
+        crate::updater::recheck_skip_probe_for_test();
+        app.check_download_quit_hold(42, asked);
+        assert!(
+            mock.calls().contains(&ardia_engine::mock::MockCall::Global(
+                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
+                    request: 42,
+                    close_anyway: true,
+                },
+            )),
+            "once dropped, the quit downloads confirmation resolves"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_quit_never_resolves_a_held_downloads_confirmation_late() {
+        let caches = tempfile::tempdir().unwrap();
+        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        crate::updater::reject_staged_for_test("100");
+        let (app, mock) = quitting_app();
+        let window = *app
+            .bridge
+            .lock()
+            .windows
+            .iter()
+            .next()
+            .expect("engine window")
+            .1;
+        app.hold_for_quit();
+        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
+            window,
+            count: 1,
+            request: 55,
+        });
+        app.pump();
+        app.answer_close_with_downloads(55, true);
+        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        app.pump();
+        crate::updater::answer_for_staged("100", "1.0", None, false);
+        crate::updater::wait_for_skip_probe_for_test();
+        app.check_download_quit_hold(55, std::time::Instant::now());
+        assert!(
+            !mock.calls().contains(&ardia_engine::mock::MockCall::Global(
+                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
+                    request: 55,
+                    close_anyway: true,
+                },
+            )),
+            "a cancelled quit never answers its old downloads confirmation"
+        );
+    }
+
+    #[test]
+    fn a_newer_staged_build_clears_a_previous_skip_hold() {
+        let caches = tempfile::tempdir().unwrap();
+        let copy = caches.path().join("abc").join("Ardia.app");
+        std::fs::create_dir_all(copy.join("Contents")).unwrap();
+        std::fs::write(
+            copy.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <plist version=\"1.0\"><dict>\
+             <key>CFBundleVersion</key><string>100</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        crate::updater::reject_staged_for_test("100");
+        assert!(matches!(
+            crate::updater::answer_for_staged("100", "1.0", None, false),
+            crate::updater::StagedAnswer::Skip
+        ));
+        crate::updater::wait_for_skip_probe_for_test();
+        assert!(crate::updater::rejected_update_outstanding());
+        crate::updater::on_staged("101", "1.1", None);
+        assert!(!crate::updater::rejected_update_outstanding());
+    }
+
+    #[test]
+    fn a_system_quit_the_delegate_cancelled_after_our_yes_frees_the_next_quit() {
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "9"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let answered = current_attempt(&app);
+        app.quit_with_downloads_confirmed(answered);
+        assert_eq!(terminate_attempts(&mock), [(true, Some("9".into()))]);
+        assert!(app.is_shutting_down());
+        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        app.pump();
+        assert!(
+            !app.is_shutting_down(),
+            "a delegate's cancel clears shutdown state"
+        );
+        app.request_quit_from_user();
+        assert_ne!(
+            current_attempt(&app),
+            answered,
+            "the next quit is a fresh attempt"
+        );
+        assert_eq!(
+            download_questions(&app),
+            [(1, true)],
+            "the next quit asks instead of joining the cancelled one"
+        );
+    }
+
+    #[test]
+    fn terminate_unanswered_after_an_approved_system_quit_clears_shutting_down() {
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "11"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(app.is_shutting_down());
+        mock.emit(system_quit_attempt("terminateUnanswered", "11"));
+        app.pump();
+        assert!(
+            !app.is_shutting_down(),
+            "unanswered clears shutting_down when the approved attempt ended"
+        );
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
     }
 }

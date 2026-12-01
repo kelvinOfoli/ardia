@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ardia_engine::{
     AutofillPrompt, BlockedPopup, EngineEvent, PasswordPrompt, PermissionRequest, PromptKey,
@@ -109,11 +109,24 @@ pub struct PromptBook {
     popups: HashMap<TabId, Vec<BlockedPopup>>,
     others: Vec<(PromptKey, EngineEvent)>,
     answered_downloads: Vec<u64>,
+    quitting_downloads: HashSet<u64>,
 }
 
 pub const ANSWERED_DOWNLOADS_KEPT: usize = 64;
 
 impl PromptBook {
+    pub fn note_downloads_quitting(&mut self, request: u64, quitting: bool) {
+        if quitting {
+            self.quitting_downloads.insert(request);
+        } else {
+            self.quitting_downloads.remove(&request);
+        }
+    }
+
+    pub fn take_downloads_quitting(&mut self, request: u64) -> bool {
+        self.quitting_downloads.remove(&request)
+    }
+
     pub fn note_downloads_answered(&mut self, request: u64) {
         if self.answered_downloads.len() >= ANSWERED_DOWNLOADS_KEPT {
             self.answered_downloads.remove(0);

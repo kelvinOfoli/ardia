@@ -189,6 +189,7 @@ unsafe extern "C" {
     pub fn ardia_bridge_install_app_events(urls: bool, reopen: bool) -> Status;
     pub fn ardia_bridge_ask_before_terminating() -> Status;
     pub fn ardia_bridge_set_terminate_check_seconds(seconds: f64) -> Status;
+    pub fn ardia_bridge_answer_terminate(quit: bool, asked: u64) -> Status;
     pub fn ardia_bridge_set_handoff(
         window: *mut c_void,
         url: *const c_char,

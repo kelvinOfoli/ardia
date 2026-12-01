@@ -1,0 +1,1 @@
+Quits that began while sync was still starting cold (reading sync.json and building the engine), so the drain waited for it

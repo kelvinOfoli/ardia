@@ -97,6 +97,7 @@ ArdiaBridgeStatus ardia_bridge_workspace(const char *json, char **out_json);
 ArdiaBridgeStatus ardia_bridge_install_app_events(bool urls, bool reopen);
 ArdiaBridgeStatus ardia_bridge_ask_before_terminating(void);
 ArdiaBridgeStatus ardia_bridge_set_terminate_check_seconds(double seconds);
+ArdiaBridgeStatus ardia_bridge_answer_terminate(bool quit, uint64_t asked);
 ArdiaBridgeStatus ardia_bridge_set_handoff(void *window, const char *url, const char *title);
 
 typedef void (*ArdiaHostedVoidSuper)(void *thunk);

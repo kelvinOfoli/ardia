@@ -105,6 +105,10 @@ pub fn ask_before_terminating() -> EngineResult<()> {
     checked(unsafe { ffi::ardia_bridge_ask_before_terminating() })
 }
 
+pub fn answer_terminate(quit: bool, asked: u64) -> EngineResult<()> {
+    checked(unsafe { ffi::ardia_bridge_answer_terminate(quit, asked) })
+}
+
 pub fn set_terminate_check_interval(interval: std::time::Duration) -> EngineResult<()> {
     checked(unsafe { ffi::ardia_bridge_set_terminate_check_seconds(interval.as_secs_f64()) })
 }

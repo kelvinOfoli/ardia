@@ -5,6 +5,7 @@ pub mod context;
 pub mod counts;
 pub mod crash;
 pub mod daily;
+pub mod gate;
 pub mod ids;
 pub mod journeys;
 pub mod local;
@@ -328,6 +329,10 @@ pub struct SessionEnd {
     scope: scope::Carried,
 }
 
+pub fn seal_writes_by(deadline: std::time::Instant) -> bool {
+    client().is_none_or(|client| client.seal_by(deadline))
+}
+
 pub fn capture_session_end(
     counting: &'static str,
     snapshot_by: std::time::Instant,
@@ -366,7 +371,8 @@ impl SessionEnd {
         scope.run(|| {
             counts::add_for(consent.as_ref(), counting, 1);
             emit_usage(consent.as_ref());
-            client.end_session_by(deadline)
+            let ended = client.end_session_by(deadline);
+            client.seal_by(deadline) && ended
         })
     }
 }

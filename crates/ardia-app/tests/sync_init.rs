@@ -187,6 +187,105 @@ fn sync_that_gets_ready_after_quit_began_is_never_started() {
 }
 
 #[test]
+fn quitting_while_sync_still_gets_ready_waits_for_it_before_the_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("sync.json"),
+        enabled_doc(dir.path()).to_string(),
+    )
+    .unwrap();
+    let release = held_key(dir.path(), "dev");
+    let app = coordinator(dir.path());
+    app.set_sync_type("history".into(), false);
+    app.hold_for_quit();
+    let held = ui_bridge::shutdown_by(&app, Instant::now() + Duration::from_millis(200));
+    assert!(
+        !held.finished,
+        "a cold start still reading sync.json is unfinished work for the drain"
+    );
+    drop(release);
+    let done = ui_bridge::shutdown_by(&app, Instant::now() + Duration::from_secs(10));
+    assert!(
+        done.finished,
+        "once the cold start is built the drain finishes, so nothing it builds writes after the fence"
+    );
+    app.begin_shutdown();
+}
+
+#[test]
+fn a_cold_start_that_ends_after_held_choices_are_saved_still_finishes_the_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("sync.json"),
+        enabled_doc(dir.path()).to_string(),
+    )
+    .unwrap();
+    let release = held_key_for(dir.path(), "dev", Duration::from_secs(60));
+    let app = coordinator(dir.path());
+    app.set_sync_type("history".into(), false);
+    app.hold_for_quit();
+    let watched = dir.path().to_path_buf();
+    let watcher = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut saved_first = false;
+        while Instant::now() < deadline {
+            if saved_doc(&watched).is_some_and(|saved| saved["types"]["history"] == json!(false)) {
+                saved_first = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(release);
+        saved_first
+    });
+    let done = ui_bridge::shutdown_by(&app, Instant::now() + Duration::from_secs(4));
+    assert!(
+        watcher.join().unwrap(),
+        "the held choice was saved while the cold start still waited on its key"
+    );
+    assert!(
+        done.finished,
+        "a cold start that ends inside the drain's deadline, after the held choices are saved, doesn't fail the drain"
+    );
+    assert_eq!(
+        saved_doc(dir.path()).map(|saved| saved["types"]["history"].clone()),
+        Some(json!(false)),
+        "the held choice is still saved after the cold start"
+    );
+    app.begin_shutdown();
+}
+
+#[test]
+fn a_second_drain_caller_waits_for_the_same_running_cold_start() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("sync.json"),
+        enabled_doc(dir.path()).to_string(),
+    )
+    .unwrap();
+    let release = held_key_for(dir.path(), "dev", Duration::from_secs(60));
+    let app = coordinator(dir.path());
+    app.set_sync_type("history".into(), false);
+    app.hold_for_quit();
+    let first = {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            ui_bridge::shutdown_by(&app, Instant::now() + Duration::from_millis(300))
+        })
+    };
+    std::thread::sleep(Duration::from_millis(30));
+    let second = ui_bridge::shutdown_by(&app, Instant::now() + Duration::from_millis(120));
+    assert!(
+        !second.finished,
+        "a concurrent drain caller still sees the running cold start as unfinished"
+    );
+    assert!(!first.join().unwrap().finished);
+    drop(release);
+    assert!(ui_bridge::shutdown_by(&app, Instant::now() + Duration::from_secs(10)).finished);
+    app.begin_shutdown();
+}
+
+#[test]
 fn a_sync_choice_made_while_sync_gets_ready_reaches_the_engine() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -207,6 +306,10 @@ fn a_sync_choice_made_while_sync_gets_ready_reaches_the_engine() {
 }
 
 fn held_key(dir: &Path, device: &str) -> std::sync::mpsc::Sender<()> {
+    held_key_for(dir, device, HELD)
+}
+
+fn held_key_for(dir: &Path, device: &str, hold: Duration) -> std::sync::mpsc::Sender<()> {
     let key = dir.join(format!("sync-key-{device}"));
     let made = std::process::Command::new("mkfifo")
         .arg(&key)
@@ -215,7 +318,7 @@ fn held_key(dir: &Path, device: &str) -> std::sync::mpsc::Sender<()> {
     assert!(made.success());
     let (release, released) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        let _ = released.recv_timeout(HELD);
+        let _ = released.recv_timeout(hold);
         serve_every_reader(&key, &[7u8; 32]);
     });
     release

@@ -489,12 +489,432 @@ mod appkit {
         Ok(())
     }
 
+    mod own_quit_answer {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use objc2::runtime::{AnyObject, Sel};
+
+        pub static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+        pub static SUBCLASS_ASKED: AtomicUsize = AtomicUsize::new(0);
+
+        pub extern "C-unwind" fn answer_now(_: *mut AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            1
+        }
+
+        pub extern "C-unwind" fn ask_super(
+            this: *mut AnyObject,
+            _: Sel,
+            app: *mut AnyObject,
+        ) -> usize {
+            SUBCLASS_ASKED.fetch_add(1, Ordering::SeqCst);
+            let base = objc2::runtime::AnyClass::get(c"ArdiaSelfAnsweringAppDelegate")
+                .expect("the base delegate class");
+            let this = unsafe { &*this };
+            unsafe { objc2::msg_send![super(this, base), applicationShouldTerminate: app] }
+        }
+
+        pub extern "C-unwind" fn ask_plain_super(
+            this: *mut AnyObject,
+            _: Sel,
+            app: *mut AnyObject,
+        ) -> usize {
+            SUBCLASS_ASKED.fetch_add(1, Ordering::SeqCst);
+            let base = objc2::runtime::AnyClass::get(c"ArdiaPlainAppDelegate")
+                .expect("the plain base delegate class");
+            let this = unsafe { &*this };
+            unsafe { objc2::msg_send![super(this, base), applicationShouldTerminate: app] }
+        }
+
+        pub extern "C-unwind" fn answer_cancel(
+            _: *mut AnyObject,
+            _: Sel,
+            _: *mut AnyObject,
+        ) -> usize {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            0
+        }
+
+        pub extern "C-unwind" fn answer_later(
+            _: *mut AnyObject,
+            _: Sel,
+            _: *mut AnyObject,
+        ) -> usize {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            2
+        }
+
+        pub extern "C-unwind" fn fail(_: *mut AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+            let reason = objc2_foundation::NSString::from_str("the delegate failed");
+            let name = objc2_foundation::NSString::from_str("ArdiaDelegateFailure");
+            let failure: *mut AnyObject = unsafe {
+                objc2::msg_send![
+                    objc2::class!(NSException),
+                    exceptionWithName: &*name,
+                    reason: &*reason,
+                    userInfo: std::ptr::null_mut::<AnyObject>()
+                ]
+            };
+            let _: () = unsafe { objc2::msg_send![failure, raise] };
+            1
+        }
+    }
+
+    fn delegate_class(
+        name: &'static std::ffi::CStr,
+        parent: &'static objc2::runtime::AnyClass,
+        answer: extern "C-unwind" fn(
+            *mut objc2::runtime::AnyObject,
+            objc2::runtime::Sel,
+            *mut objc2::runtime::AnyObject,
+        ) -> usize,
+    ) -> &'static objc2::runtime::AnyClass {
+        use objc2::runtime::{AnyClass, ClassBuilder};
+        AnyClass::get(name).unwrap_or_else(|| {
+            let mut builder = ClassBuilder::new(name, parent).expect("a fresh class");
+            unsafe {
+                builder.add_method(objc2::sel!(applicationShouldTerminate:), answer);
+            }
+            builder.register()
+        })
+    }
+
+    fn a_later_delegate_that_answers_quits_itself_still_waits_for_ardia(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        use objc2::runtime::NSObject;
+        use objc2::{ClassType, msg_send};
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        let class = delegate_class(
+            c"ArdiaSelfAnsweringAppDelegate",
+            NSObject::class(),
+            own_quit_answer::answer_now,
+        );
+        let own: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*own] };
+        own_quit_answer::ASKED.store(0, Ordering::SeqCst);
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let reply: usize = unsafe { msg_send![&*own, applicationShouldTerminate: &*app] };
+        ensure(
+            reply == 2,
+            format!("a delegate that answers Now itself still waits for Ardia, answered {reply}"),
+        )?;
+        ensure(
+            own_quit_answer::ASKED.load(Ordering::SeqCst) == 0,
+            "the delegate isn't asked before Ardia answers",
+        )?;
+        platform::answer_terminate(false, 0).map_err(|e| format!("answering no: {e}"))?;
+        ensure(
+            own_quit_answer::ASKED.load(Ordering::SeqCst) == 0
+                && terminate_replies::LAST.load(Ordering::SeqCst) == 0,
+            "when Ardia says no, the quit stops without asking the delegate",
+        )?;
+        let reply: usize = unsafe { msg_send![&*own, applicationShouldTerminate: &*app] };
+        ensure(
+            reply == 2,
+            format!("the next quit waits too, answered {reply}"),
+        )?;
+        platform::answer_terminate(true, 0).map_err(|e| format!("answering yes: {e}"))?;
+        ensure(
+            own_quit_answer::ASKED.load(Ordering::SeqCst) == 1
+                && terminate_replies::LAST.load(Ordering::SeqCst) == 1,
+            format!(
+                "when Ardia says yes, the delegate answers and its Now quits (asked {}, replied {})",
+                own_quit_answer::ASKED.load(Ordering::SeqCst),
+                terminate_replies::LAST.load(Ordering::SeqCst)
+            ),
+        )?;
+        let _: () = unsafe {
+            msg_send![&*app, setDelegate: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        };
+        Ok(())
+    }
+
+    fn a_delegate_subclass_that_asks_super_answers_once_after_ardia(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        use objc2::ClassType;
+        use objc2::msg_send;
+        use objc2::runtime::NSObject;
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        let base_class = delegate_class(
+            c"ArdiaSelfAnsweringAppDelegate",
+            NSObject::class(),
+            own_quit_answer::answer_now,
+        );
+        let base: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![base_class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*base] };
+        let sub_class = delegate_class(
+            c"ArdiaSuperAskingAppDelegate",
+            base_class,
+            own_quit_answer::ask_super,
+        );
+        let sub: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![sub_class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*sub] };
+        own_quit_answer::ASKED.store(0, Ordering::SeqCst);
+        own_quit_answer::SUBCLASS_ASKED.store(0, Ordering::SeqCst);
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let reply: usize = unsafe { msg_send![&*sub, applicationShouldTerminate: &*app] };
+        ensure(
+            reply == 2,
+            format!("the subclass waits for Ardia, answered {reply}"),
+        )?;
+        platform::answer_terminate(true, 0).map_err(|e| format!("answering yes: {e}"))?;
+        let (asked, sub_asked, last) = (
+            own_quit_answer::ASKED.load(Ordering::SeqCst),
+            own_quit_answer::SUBCLASS_ASKED.load(Ordering::SeqCst),
+            terminate_replies::LAST.load(Ordering::SeqCst),
+        );
+        ensure(
+            asked == 1 && sub_asked == 1 && last == 1,
+            format!(
+                "after Ardia's yes the subclass and its super each answer once and the quit goes on (super {asked}, subclass {sub_asked}, replied {last})"
+            ),
+        )?;
+        let _: () = unsafe {
+            msg_send![&*app, setDelegate: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        };
+        Ok(())
+    }
+
+    fn a_subclass_asking_super_on_a_plain_delegate_quits_once_after_ardia(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        use objc2::ClassType;
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, ClassBuilder, NSObject};
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        let plain: &AnyClass = AnyClass::get(c"ArdiaPlainAppDelegate").unwrap_or_else(|| {
+            ClassBuilder::new(c"ArdiaPlainAppDelegate", NSObject::class())
+                .expect("a fresh class")
+                .register()
+        });
+        let base: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![plain, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*base] };
+        let sub_class = delegate_class(
+            c"ArdiaPlainSuperAskingAppDelegate",
+            plain,
+            own_quit_answer::ask_plain_super,
+        );
+        let sub: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![sub_class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*sub] };
+        own_quit_answer::SUBCLASS_ASKED.store(0, Ordering::SeqCst);
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let reply: usize = unsafe { msg_send![&*sub, applicationShouldTerminate: &*app] };
+        ensure(
+            reply == 2,
+            format!("the subclass waits for Ardia, answered {reply}"),
+        )?;
+        platform::answer_terminate(true, 0).map_err(|e| format!("answering yes: {e}"))?;
+        let (sub_asked, last) = (
+            own_quit_answer::SUBCLASS_ASKED.load(Ordering::SeqCst),
+            terminate_replies::LAST.load(Ordering::SeqCst),
+        );
+        ensure(
+            sub_asked == 1 && last == 1,
+            format!(
+                "after Ardia's yes the super call through the added default answers Now instead of asking again (subclass {sub_asked}, replied {last})"
+            ),
+        )?;
+        let _: () = unsafe {
+            msg_send![&*app, setDelegate: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        };
+        Ok(())
+    }
+
+    fn an_answer_for_a_quit_that_already_ended_is_ignored(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        use objc2::msg_send;
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        let delegate = app_delegate(&app);
+        ensure(!delegate.is_null(), "an app delegate is installed")?;
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let reply: usize = unsafe { msg_send![delegate, applicationShouldTerminate: &*app] };
+        ensure(reply == 2, format!("terminate waits, answered {reply}"))?;
+        let stale = platform::answer_terminate(true, u64::MAX);
+        ensure(
+            stale.is_err(),
+            "an answer for another system quit fails instead of reporting OK",
+        )?;
+        ensure(
+            terminate_replies::LAST.load(Ordering::SeqCst) == -1,
+            "an answer for another system quit doesn't reply to this one",
+        )?;
+        platform::answer_terminate(false, 0).map_err(|e| format!("answering no: {e}"))?;
+        ensure(
+            terminate_replies::LAST.load(Ordering::SeqCst) == 0,
+            "the current quit's answer still replies",
+        )
+    }
+
+    fn a_delegate_that_cancels_after_ardia_says_yes_stops_the_quit(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        use objc2::ClassType;
+        use objc2::msg_send;
+        use objc2::runtime::NSObject;
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        let class = delegate_class(
+            c"ArdiaCancellingAppDelegate",
+            NSObject::class(),
+            own_quit_answer::answer_cancel,
+        );
+        let cancelling: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*cancelling] };
+        own_quit_answer::ASKED.store(0, Ordering::SeqCst);
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let reply: usize = unsafe { msg_send![&*cancelling, applicationShouldTerminate: &*app] };
+        ensure(reply == 2, format!("terminate waits, answered {reply}"))?;
+        platform::answer_terminate(true, 0).map_err(|e| format!("answering yes: {e}"))?;
+        ensure(
+            own_quit_answer::ASKED.load(Ordering::SeqCst) == 1
+                && terminate_replies::LAST.load(Ordering::SeqCst) == 0,
+            format!(
+                "the delegate's own Cancel stops the quit (asked {}, replied {})",
+                own_quit_answer::ASKED.load(Ordering::SeqCst),
+                terminate_replies::LAST.load(Ordering::SeqCst)
+            ),
+        )?;
+        let _: () = unsafe {
+            msg_send![&*app, setDelegate: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        };
+        Ok(())
+    }
+
+    fn a_delegate_that_fails_answering_cancels_the_quit(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        use objc2::ClassType;
+        use objc2::msg_send;
+        use objc2::runtime::NSObject;
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        let class = delegate_class(
+            c"ArdiaFailingAppDelegate",
+            NSObject::class(),
+            own_quit_answer::fail,
+        );
+        let failing: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*failing] };
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let reply: usize = unsafe { msg_send![&*failing, applicationShouldTerminate: &*app] };
+        ensure(reply == 2, format!("terminate waits, answered {reply}"))?;
+        let answered = platform::answer_terminate(true, 0);
+        ensure(
+            answered.is_err(),
+            "the delegate's failure reaches the host as an error",
+        )?;
+        ensure(
+            terminate_replies::LAST.load(Ordering::SeqCst) == 0,
+            format!(
+                "the native quit is cancelled instead of left waiting, replied {}",
+                terminate_replies::LAST.load(Ordering::SeqCst)
+            ),
+        )?;
+        let _: () = unsafe {
+            msg_send![&*app, setDelegate: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        };
+        Ok(())
+    }
+
+    fn a_delegate_that_answers_later_is_cancelled_if_it_never_replies_and_late_replies_are_ignored(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        use objc2::ClassType;
+        use objc2::msg_send;
+        use objc2::runtime::{AnyObject, Bool, NSObject};
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        platform::set_terminate_check_interval(Duration::from_millis(150))
+            .map_err(|e| format!("interval: {e}"))?;
+        let class = delegate_class(
+            c"ArdiaAsyncAppDelegate",
+            NSObject::class(),
+            own_quit_answer::answer_later,
+        );
+        let async_delegate: Retained<AnyObject> = unsafe { msg_send![class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*async_delegate] };
+        own_quit_answer::ASKED.store(0, Ordering::SeqCst);
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let reply: usize =
+            unsafe { msg_send![&*async_delegate, applicationShouldTerminate: &*app] };
+        ensure(reply == 2, format!("terminate waits, answered {reply}"))?;
+        platform::answer_terminate(true, 0).map_err(|e| format!("answering yes: {e}"))?;
+        ensure(
+            own_quit_answer::ASKED.load(Ordering::SeqCst) == 1
+                && terminate_replies::LAST.load(Ordering::SeqCst) == -1,
+            "the async delegate returned Later so no reply was sent immediately",
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminate_replies::LAST.load(Ordering::SeqCst) < 0 && Instant::now() < deadline {
+            unsafe {
+                let until: *mut AnyObject =
+                    msg_send![objc2::class!(NSDate), dateWithTimeIntervalSinceNow: 0.05f64];
+                let run_loop: *mut AnyObject = msg_send![objc2::class!(NSRunLoop), currentRunLoop];
+                let _: () = msg_send![run_loop, runUntilDate: until];
+            }
+        }
+        ensure(
+            terminate_replies::LAST.load(Ordering::SeqCst) == 0,
+            format!(
+                "an async delegate that never replies is cancelled after the timeout, got {}",
+                terminate_replies::LAST.load(Ordering::SeqCst)
+            ),
+        )?;
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let reply: usize =
+            unsafe { msg_send![&*async_delegate, applicationShouldTerminate: &*app] };
+        ensure(reply == 2, format!("a newer quit waits, answered {reply}"))?;
+        let _: () = unsafe { msg_send![&*app, replyToApplicationShouldTerminate: Bool::YES] };
+        ensure(
+            terminate_replies::LAST.load(Ordering::SeqCst) == -1,
+            "a stray late reply while a newer quit awaits Ardia is ignored",
+        )?;
+        platform::answer_terminate(true, 0).map_err(|e| format!("answering yes: {e}"))?;
+        let _: () = unsafe { msg_send![&*app, replyToApplicationShouldTerminate: Bool::YES] };
+        ensure(
+            terminate_replies::LAST.load(Ordering::SeqCst) == 1,
+            "an in-time reply from the active async delegate goes through",
+        )?;
+        let _: () = unsafe { msg_send![&*app, setDelegate: std::ptr::null_mut::<AnyObject>()] };
+        Ok(())
+    }
+
     pub fn run() -> i32 {
         let Some(mtm) = MainThreadMarker::new() else {
             eprintln!("appkit checks need the main thread");
             return 1;
         };
-        let checks: [(&str, Check); 10] = [
+        let checks: [(&str, Check); 17] = [
             (
                 "a hosted quit asks the host with no app delegate and after one is set",
                 a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set,
@@ -502,6 +922,34 @@ mod appkit {
             (
                 "a system quit nobody holds is cancelled instead of waiting forever",
                 a_system_quit_nobody_holds_is_cancelled_instead_of_waiting_forever,
+            ),
+            (
+                "a later delegate that answers quits itself still waits for Ardia",
+                a_later_delegate_that_answers_quits_itself_still_waits_for_ardia,
+            ),
+            (
+                "a delegate subclass that asks super answers once after Ardia",
+                a_delegate_subclass_that_asks_super_answers_once_after_ardia,
+            ),
+            (
+                "a subclass asking super on a plain delegate quits once after Ardia",
+                a_subclass_asking_super_on_a_plain_delegate_quits_once_after_ardia,
+            ),
+            (
+                "an answer for a quit that already ended is ignored",
+                an_answer_for_a_quit_that_already_ended_is_ignored,
+            ),
+            (
+                "a delegate that cancels after Ardia says yes stops the quit",
+                a_delegate_that_cancels_after_ardia_says_yes_stops_the_quit,
+            ),
+            (
+                "a delegate that fails answering cancels the quit",
+                a_delegate_that_fails_answering_cancels_the_quit,
+            ),
+            (
+                "a delegate that answers later is cancelled if it never replies and late replies are ignored",
+                a_delegate_that_answers_later_is_cancelled_if_it_never_replies_and_late_replies_are_ignored,
             ),
             (
                 "menu bar materializes through AppKit",
