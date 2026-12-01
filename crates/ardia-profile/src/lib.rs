@@ -623,6 +623,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_span_that_began_on_the_period_boundary_belongs_to_the_old_period() {
+        let _guard = lock();
+        record::reset_for_tests();
+        let boundary = now_ns();
+        record::period_began_at(boundary);
+        let on_boundary = record::base() + Duration::from_nanos(boundary);
+        record_since(Span::SessionSave, on_boundary);
+        record_since(Span::SettingsQuery, on_boundary + Duration::from_nanos(1));
+        assert_eq!(record::SPANS[Span::SessionSave as usize].count(), 0);
+        assert_eq!(record::SPANS[Span::SettingsQuery as usize].count(), 1);
+    }
+
+    #[test]
     fn a_span_that_began_before_a_period_change_is_not_counted_in_the_new_period() {
         let _guard = lock();
         record::reset_for_tests();

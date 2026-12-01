@@ -244,7 +244,7 @@ impl Drop for SpanGuard {
 
 #[inline]
 fn began_this_period(start_ns: u64) -> bool {
-    start_ns >= PERIOD_STARTED_NS.load(Relaxed)
+    start_ns > PERIOD_STARTED_NS.load(Relaxed)
 }
 
 #[inline]
