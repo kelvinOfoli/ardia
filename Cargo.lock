@@ -349,6 +349,7 @@ dependencies = [
  "anyhow",
  "ardia-app",
  "ardia-engine",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "libc",
