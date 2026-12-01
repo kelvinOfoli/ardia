@@ -15,7 +15,10 @@ PORTABLE = {
     "support": ("ardia-engine", "ardia-profile", "ardia-telemetry", "ardia-theme"),
 }
 VISUAL = {("ardia-ui", "scale"), ("ardia-ui", "shots"), ("gpui_platform", "attached_macos")}
-MACOS = {("ardia-engine", "auto_pip_hold"), *VISUAL}
+MACOS_TARGETS = {("ardia-engine", "auto_pip_hold")}
+MACOS_CASES = {
+    ("ardia-state", "ardia_state", "downloads::tests::move_to_trash_only_moves_the_row_and_file_the_user_chose"),
+}
 SUMMARY = re.compile(
     r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; "
     r"(\d+) measured; (\d+) filtered out;",
@@ -41,7 +44,9 @@ def owner(package, target, test):
         return "visual"
     if package == "ardia-app" and test and test.startswith("race_lab::"):
         return "macos-race"
-    if (package, target) not in MACOS and test != "@harness":
+    if (package, target) in MACOS_TARGETS or (package, target, test) in MACOS_CASES or test == "@harness":
+        return "macos"
+    if test:
         for lane, packages in PORTABLE.items():
             if package in packages:
                 return lane
@@ -179,7 +184,8 @@ def verify(directory):
                for lane in ("macos", "visual", *PORTABLE)}
     macos = reports["macos"]
     visual = reports["visual"]
-    native = set(macos["expected"]) | set(visual["expected"])
+    visual_harnesses = {f"{package}/{target}/@harness" for package, target in VISUAL}
+    native = set(macos["expected"]) | set(visual["expected"]) | visual_harnesses
     required = native | {test for lane in PORTABLE for test in reports[lane]["expected"]
                          if not test.endswith("/@harness")}
     passed = set()
