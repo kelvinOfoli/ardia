@@ -1654,7 +1654,7 @@ mod tests {
 
     #[test]
     fn sending_a_report_that_asks_for_the_watch_starts_it() {
-        let started = crate::telemetry::test_client::start(false);
+        let started = crate::telemetry::test_client::start_shared(false);
         let stub = StubTransport::new(Box::new(|method, url, _| {
             if method == "POST" && url.ends_with("/feedback") {
                 reply(201, json!({"id": "FB-31", "upload_token": "tok"}))

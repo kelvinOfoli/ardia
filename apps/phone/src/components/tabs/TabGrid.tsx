@@ -146,7 +146,7 @@ const TabGridCell = memo(function TabGridCell({ tab, selected, width, aspect, co
           >
             <Animated.View testID="tabGridFace" style={[styles.card, { width, height: width / aspect, backgroundColor: fill, boxShadow: shadowCss("card", theme.dark) }, coverStyle]}>
               <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} />
-              {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+              {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={tabsLayout.cardRadius} /> : null}
               <View
                 testID="tabGridEdge"
                 pointerEvents="none"
