@@ -1463,6 +1463,14 @@ fn control_status(r: &Running, connections: u64) {
     pump(&r.app);
 }
 
+fn closes_once_idle(r: &Running, page: ardia_engine::EngineTabId) -> bool {
+    pump(&r.app);
+    r.app.poll_parked();
+    pump(&r.app);
+    r.idle_tick(CLOSE_AFTER);
+    closes_of(&r.engine, page) > 0
+}
+
 fn wait_pumping(r: &Running, done: impl Fn() -> bool, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
@@ -1538,11 +1546,7 @@ fn off_screen_tabs_still_close_when_the_last_disconnect_was_lost() {
     ));
     bury_behind_a_hard_overflow(&r.engine, page);
     assert!(
-        wait_pumping(
-            &r,
-            || closes_of(&r.engine, page) > 0,
-            CLOSE_AFTER + Duration::from_secs(4)
-        ),
+        closes_once_idle(&r, page),
         "the off-screen tab closes although the engine's last disconnect never reached the app"
     );
 }
@@ -1574,11 +1578,7 @@ fn off_screen_tabs_close_when_a_whole_connection_was_lost() {
     ));
     bury_behind_a_hard_overflow(&r.engine, page);
     assert!(
-        wait_pumping(
-            &r,
-            || closes_of(&r.engine, page) > 0,
-            CLOSE_AFTER + Duration::from_secs(4)
-        ),
+        closes_once_idle(&r, page),
         "the engine's status looks unchanged, yet the off-screen tab outlived a connection and closes"
     );
 }
@@ -1622,11 +1622,7 @@ fn off_screen_tabs_close_after_a_lost_connect_and_the_real_disconnect() {
     live.store(0, Ordering::SeqCst);
     control_status(&r, 0);
     assert!(
-        wait_pumping(
-            &r,
-            || closes_of(&r.engine, page) > 0,
-            CLOSE_AFTER + Duration::from_secs(4)
-        ),
+        closes_once_idle(&r, page),
         "the disconnect after a recovered connect still closes the off-screen tab"
     );
 }
