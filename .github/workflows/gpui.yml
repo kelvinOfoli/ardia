@@ -193,6 +193,8 @@ jobs:
         run: scripts/gpui-checks.sh test
       - name: Attached harness
         run: scripts/gpui-checks.sh attached
+      - name: App library on a fake engine
+        run: scripts/gpui-checks.sh apphost
       - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

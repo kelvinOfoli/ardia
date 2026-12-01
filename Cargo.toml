@@ -6,6 +6,7 @@ members = [
   "crates/ardia-engine",
   "crates/ardia-ui",
   "crates/ardia-app",
+  "crates/ardia-app-host",
   "crates/ardia-telemetry",
   "crates/ardia-profile",
   "third_party/gpui/gpui",

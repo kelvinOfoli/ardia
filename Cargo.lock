@@ -343,6 +343,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ardia-app-host"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "ardia-app",
+ "ardia-engine",
+ "embed-resource",
+ "gpui",
+ "gpui_platform",
+ "libc",
+ "libloading",
+ "log",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "x11rb",
+]
+
+[[package]]
 name = "ardia-crypto"
 version = "0.1.0"
 dependencies = [
@@ -361,6 +380,7 @@ name = "ardia-engine"
 version = "0.3.0"
 dependencies = [
  "ardia-profile",
+ "base64 0.22.1",
  "cc",
  "futures",
  "libc",

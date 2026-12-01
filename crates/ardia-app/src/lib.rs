@@ -65,6 +65,7 @@ pub mod hidden_frames;
 pub mod hidden_pages;
 pub mod history_sync;
 mod host_idn;
+pub mod hosted_desktop;
 #[cfg(target_os = "macos")]
 pub mod hosted_input;
 pub mod hover_wake;

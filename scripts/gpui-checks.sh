@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The GPUI crates checks, exactly as .github/workflows/gpui.yml runs them. Run it before pushing port changes.
 #
-#   scripts/gpui-checks.sh [options] [fmt|lint|check|clippy|test|schema|bundle|attached]...   the steps (default: fmt lint clippy test schema bundle)
+#   scripts/gpui-checks.sh [options] [fmt|lint|check|clippy|test|schema|bundle|attached|apphost]...   the steps (default: fmt lint clippy test schema bundle)
 #
 #   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed),
 #                    or since the stacked base `git config branch.<branch>.ardiaBase <base>` names, once its run is recorded
@@ -32,7 +32,7 @@ export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 . "$repo/scripts/lib/current-copy.sh"
 refuse_old_copy "$0"
 cd "$repo"
-all_crates=(ardia-app ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile)
+all_crates=(ardia-app ardia-app-host ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile)
 rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml)
 
 package_flags() {
@@ -279,7 +279,14 @@ PY
         *) echo "gpui-checks: no attached harness for $(uname -s)" >&2; exit 64 ;;
       esac
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, lint, check, clippy, test, schema, bundle, attached)" >&2; exit 64 ;;
+    apphost)
+      case "$(uname -s)" in
+        Linux) GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked -p ardia-app-host --test fake_engine ;;
+        MINGW* | MSYS* | CYGWIN*) cargo test --locked -p ardia-app-host --test fake_engine ;;
+        *) echo "gpui-checks: the app library runs inside the Linux and Windows engines; apphost runs there" >&2 ;;
+      esac
+      ;;
+    *) echo "gpui-checks: no step '$step' (fmt, lint, check, clippy, test, schema, bundle, attached, apphost)" >&2; exit 64 ;;
   esac
 done
 

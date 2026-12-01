@@ -283,7 +283,7 @@ fn current_period() -> u64 {
 
 #[inline]
 fn began_this_period(start_ns: u64) -> bool {
-    start_ns >= PERIOD_STARTED_NS.load(Relaxed)
+    start_ns > PERIOD_STARTED_NS.load(Relaxed)
 }
 
 #[inline]

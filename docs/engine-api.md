@@ -40,9 +40,37 @@ browser shuts down.
 | `ArdiaAppPreTranslateMessage` | `int32_t (const void *message)` | Windows only. Called with an `MSG *` before Chromium dispatches it; nonzero means the app consumed it. |
 | `ArdiaAppStop` | `void (void)` | Once, on the UI thread, only after a start that returned 0. See [Shutdown](#shutdown). |
 
-`crates/ardia-engine/src/engine_api.rs` has the matching `extern "C"` types (`ArdiaAppStartFn` and friends). When
-`boot.rs` exports these (after #5074), it pins each one with `const _: ArdiaAppStartFn = ArdiaAppStart;` so the
-signatures can't drift from the header.
+`crates/ardia-engine/src/engine_api.rs` has the matching `extern "C"` types (`ArdiaAppStartFn` and friends). The
+exports live in `crates/ardia-app-host` (#5494), a cdylib over `ardia-app`, which pins each one with
+`const _: ArdiaAppStartFn = ArdiaAppStart;` so the signatures can't drift from the header. Cargo names the library
+`ardia_app_host` (`ardia_app_host.dll`, `libardia_app_host.so`); packaging installs it as `ArdiaApp.dll` or
+`libardia_app.so`.
+
+### What the app does in `ArdiaAppStart` and `ArdiaAppStop`
+
+- **Start** reads the table, builds `DesktopEngine` over it and starts GPUI attached to the engine's loop:
+  `gpui_platform::attached_windows_application` on Windows, `attached_linux_application` on Linux with a host loop made
+  of `postTask`, `watchFd` and `unwatchFd` (a Linux engine without them is refused, as is one drawing on Wayland or on
+  another X display). It then boots the coordinator the way the Mac's hosted path does (`boot::hosted_coordinator`,
+  `ShellMode::Hosted`, `run_embedded`) and returns. A start that fails undoes what it set up before it returns.
+  GPUI runs with `QuitMode::Explicit`, as on the Mac: closing the last window never quits the app, because quitting
+  is the engine's flow. Before the coordinator opens the profile, `hosted_desktop::prepare_profile` refuses a data
+  folder another app holds and takes the first-start backup (`adopt::take_for_start`, which asks nothing on desktop
+  yet). A refusal becomes a nonzero start with its reason in `ArdiaAppStartFailureText`. When #5565 lands, its
+  GPUI-drawn refusal dialog (`adopt::take_for_start_in`) replaces that call, answered from the launch callback.
+- **Windows come from the app.** `create_window` stays unsupported on desktop: the coordinator opens a GPUI window
+  first, then `attachWindow`s its `HWND` or XID (`BrowserEngine::attach_app_window`), and that handle is the
+  `windowHandle` of every later call. Closing a window `detachWindow`s it before the GPUI window goes. Until the web
+  slot reports where the page goes, a tab shown without a frame of its own fills the window's content area.
+- **Stop** drains the profile writers (the same 10 s budget as a Mac quit), detaches every window, closes the GPUI
+  windows and drops the app, then removes the event sink, cancels every host and service reply still waiting, and
+  unwatches its fds and drops its queued tasks, so nothing calls the table after it returns. The quit flow itself
+  (`terminateRequested`, `askBeforeTerminating`, `answerTerminate`) is #5463's.
+- `crates/ardia-app-host/tests/fake_engine.rs` loads the built library, hands it a fake table, pumps a loop (Xvfb on
+  Linux, a Win32 message loop with `ArdiaAppPreTranslateMessage` on Windows) and checks a window attaches, a `bridge`
+  `openUrls` event opens a tab with `tab.create` and `tab.show` in that window, closing that last window detaches it
+  without quitting, and stop leaves no calls behind
+  (`scripts/gpui-checks.sh apphost`, the GPUI workflow's attached jobs).
 
 ### Calling convention
 
@@ -362,7 +390,7 @@ only the fields its `size` covers. The table itself starts with `version` and th
 |---|---|---|
 | Tab | `key`: a string the app mints (`t1`, `t2`, … never reused in a run) | `tab`: `EngineTabId` number |
 | Window | `hostCall`'s `windowHandle`; inside JSON, `windowHandle` as a decimal string | `window`: `EngineWindowId` number |
-| Profile | `profile`: the directory name (`""` is the default; private sessions as `profiles.cc` names them) | `profile`: `EngineProfileId` number |
+| Profile | `profile`: the store's profile name (`""` is the default; private sessions as `profiles.cc` names them, `@<original>`). `DesktopEngine::load_profile` takes the Mac folder names the coordinator uses and sends `Default` as `""` and `Profile <name>` as `<name>` | `profile`: `EngineProfileId` number |
 | Tab offered by the engine | `adopt`: the engine's offer id | `tab` of an engine-created tab |
 | Chromium tab id | `tab`: int32 in replies (`tab.create`, `tabs.list`) | `tabId` in `TabInfo` |
 
@@ -466,53 +494,42 @@ payload with ids in desktop form ([Names on the wire](#names-on-the-wire)); wher
 once `version >= 2`. Every command op (a `GlobalCommand`, `ProfileCommand`, `WindowCommand` or `TabCommand`)
 answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 
-`tab.op evaluate` answers `{"json": <JSON text> | null}`, the Mac's form; `tab.call evaluate` answers the v1
-`{"result": <JSON text> | null}`. A reply with neither field is a bad reply. `DesktopEngine::evaluate_js` reads either, parses the JSON text exactly once and
-never parses a string result again, so a page that returns the string `"{\"n\":2}"` gets that string back, not an
-object. A `result` or `json` that is neither a string nor `null` is a bad reply.
-
-| Op | Verb | Payload (beyond `op`) | Desktop reply | Mac reply, where it differs | Serves |
-|---|---|---|---|---|---|
-| every `EngineQuery` (`chromiumVersion`, `keepAliveState`, `pictureInPictureCloses`, `videoUpscalingState`, `desktopCaptureAudio`, `pagesPickDisplayMedia`, `isTracing`, `testExternalLaunches`, `testChooserEvents`) | `engine.op` | none | the value | | `query` |
-| every `GlobalCommand` except the two below (`resolvePermission`, `resolveExtensionInstall`, `resolveExternalApp`, `selectDevice`, `deviceChooserAction`, `startCasting`, `stopCasting`, `closeCastDialog`, `terminateCastRoute`, `allowDesktopCapture`, `setPagesPickDisplayMedia`, `setAutoPictureInPicture`, `setVideoUpscaling`, `setVideoUpscalingTestConditions`, `reservedShortcutsChanged`, `askBeforeTerminating`) | `engine.op` | the command's fields (`tab` as a key) | `{ok: true}` | `null` | `global` and its `resolve_*`/cast/capture wrappers |
-| `resolveCloseWithDownloads` | `engine.op` | `request` (decimal string), `closeAnyway` | `{ok: true, pending}`: `pending` is whether that confirmation was still waiting | a bare bool, the same `pending` | `resolve_close_with_downloads` |
-| `answerTerminate` | `engine.op` | `quit`, `attempt` (decimal string; see [Shutdown](#shutdown)) | `{ok: true, current}`: `current` is whether `attempt` was the open quit | `null`; the Mac has no attempt | `answer_terminate_attempt` (desktop refuses `answer_terminate`, which names no attempt) |
-| `setPageScript` | `engine.op` | `script` (string or null) | `{ok: true}` | `null` | `set_page_script` |
-| `beginTracing` | `engine.op` | none | `{started}` | | `begin_tracing` |
-| `endTracing` | `engine.op` | `keep` | `{path}`: the trace file, or `null` | | `end_tracing` |
-| `holdTabsForCli` | `engine.op` | `holds: [{tab, until, live}]` | `CliHoldsKept`: `{kept, marked}` | | `hold_tabs_for_cli` |
-| every `ProfileCommand` (`release`, `setFlag`, `unloadComponentExtension`, `warmSpareRenderer`, `holdNavigationsUntilRulesetsOf`, `releaseNavigationHold`, `releaseNavigationHoldReady`, `watchCastRoutes`) | `profile.op` | the command's fields | `{ok: true}` | `null` | `profile_command` |
-| `offTheRecord` | `profile.op` | none | `{profile}`: the private profile's directory name | `{profile}` as an `EngineProfileId` number | `off_the_record_profile` |
-| `delete` | `profile.op` | none | `{deleted}` | | `delete_profile` |
-| `info` | `profile.op` | none | `ProfileInfo` | | `profile_info` |
-| `loadComponentExtension` | `profile.op` | `path` | `{id}`: the extension id, or `null` | a bare string or `null` | `load_component_extension` |
-| `sleepIdleProfile` | `profile.op` | `tabs` (keys) | `{reason}`: why it stayed awake, or `null` when it slept | a bare string or `null` | `sleep_idle_profile` |
-| `unloadIdleProfile` | `profile.op` | none | `{outcome}`: the outcome string | a bare string | `unload_idle_profile` |
-| `fetchIcon` | `profile.op` | `url, maxBytes` | `{data}`: the icon's bytes as base64, or `null` for none | raw bytes through the binary completion | `fetch_icon` |
-| `clearBrowsingData` | `profile.op` | `types, sinceMs` | `{ok: true}` | `{}` | `clear_browsing_data` |
-| every `WindowCommand` (`activateTab`, `placeTab`, `setActiveProfile`, `prepareProfile`, `showInactive`, `setActedFullScreen`, `setInternal`, `setAutomation`, `close`) | `window.op` | the command's fields (`tab` as a key, `profile` as a name) | `{ok: true}` | `null` | `window_command` (the parts `tab.show`/`tab.close` don't cover) |
-| `openExtensionView` | `window.op` | `url, profile, kind, key` | `{tab}`: the Chromium tab id as an int32, or `null` when nothing opened | a bare `EngineTabId` or `null` | `open_extension_view` |
-| `restoreTab` | `window.op` | `state, profile, foreground, key` | `{tab}` as above, or `null` | a bare `EngineTabId` or `null` | `restore_tab` |
-| `duplicateTab` | `window.op` | `source` (key), `profile, foreground, key` | `{tab}` as above, or `null` | a bare `EngineTabId` or `null` | `duplicate_tab` |
-| `chromeWindowId` | `window.op` | `profile` | `{id}`: the int32 Chrome window id | a bare number | `chrome_window_id` |
-| `executeChromeCommand` | `window.op` | `command, profile` | `{ran}`: whether the command ran | a bare bool | `execute_chrome_command` |
-| every `TabCommand` not in `tab.call` (`setZoom`, `loadIfNeeded`, `closeDevTools`, `callPage`, `callFrame`, `grantUserActivation`, `deliverHeldPageMessages`, `exitPictureInPicture`, `exitFullscreen`, `exitExclusiveAccess`, `resolvePasswordPrompt`, `resolveAutofillPrompt` (`promptId` as a decimal string), `setPageBackgroundColor`, `setPageColor`, `setContentsBackgroundColor`, `noteInShownSlot`, `setTemporary`, `setTemporarySource`, `executeJavaScript` with `frame`) | `tab.op` | the command's fields | `{ok: true}` | `null` | `tab_command` |
-| every `TabAction` (`discard`, `unloadKeepingHistory`, `showCastDialog`, `showAutofillSuggestions`, `stopCapture`, `hasLiveFrame`, `executeChromeCommand`, `shareThisTabInsteadFor`, `openPopupWindow`) | `tab.op` | the action's fields (`capturer`/`opener` as keys, `home` as a `windowHandle` string) | a bare `true`/`false` | | `tab_action` |
-| `info` | `tab.op` | none | `TabInfo` | | `tab_info` (the app keeps its own copy from events; this re-syncs) |
-| `passwordPrompt` / `autofillPrompt` | `tab.op` | none | the prompt or `null` | | `password_prompt`, `autofill_prompt` |
-| `sleepIfUnused` | `tab.op` | `seconds` | `{keptBy}`: the int32 reasons it stayed awake, `[]` when it slept, `[-1]` for a closed or discarded tab | a bare array | `sleep_if_unused` |
-| `wakeIfSleeping` | `tab.op` | none | a bare bool | | `wake_if_sleeping` |
-| `executeExtensionAction` | `tab.op` | `extensionId` | a bare outcome string (`"none"` when nothing ran) | | `execute_extension_action` |
-| `actionStates` | `tab.op` | `ids` | an object from extension id to `ExtensionActionState` (`ExtensionActionStates`); ids with no action are left out | | `extension_action_states` |
-| `sidePanelUrl` | `tab.op` | `extensionId` | a bare URL string or `null` | | `side_panel_url` |
-| `evaluate` | `tab.op` | `code` | `{json}`: JSON text or `null` | | `evaluate_js` |
-| `askBeforeLeaving` | `tab.op` | none | `{leave}` | | `ask_before_leaving` |
-| `enterPip` | `tab.op` | `clickTime` | `PipEntry`: `{route, opened}` | | `enter_pip` |
-| `coverPage` | `tab.op` | `keepShape` | `{covered, cover}`: `cover` as a decimal string, `"0"` when not covered | `cover` as a number | `cover_page` |
-| `uncoverPage` | `tab.op` | `cover` (decimal string), `fade` | `{ok: true}` | `null` | `uncover_page` |
-| `devToolsCall` | `tab.op` | `method, params, timeoutSeconds` | `{result}` | | `devtools_call` |
-| `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout`: `{devTools, page}` rects | | `devtools_layout` |
-| `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or `null` | not on the Mac | `native_view_handle`, `devtools_view_handle` |
+| Op | Verb | Payload (beyond `op`) | Reply | Serves |
+|---|---|---|---|---|
+| every `EngineQuery` (`chromiumVersion`, `keepAliveState`, `pictureInPictureCloses`, `videoUpscalingState`, `desktopCaptureAudio`, `pagesPickDisplayMedia`, `isTracing`, `testExternalLaunches`, `testChooserEvents`) | `engine.op` | none | the value | `query` |
+| every `GlobalCommand` (`resolvePermission`, `resolveExtensionInstall`, `resolveExternalApp`, `selectDevice`, `deviceChooserAction`, `startCasting`, `stopCasting`, `closeCastDialog`, `terminateCastRoute`, `allowDesktopCapture`, `setPagesPickDisplayMedia`, `setAutoPictureInPicture`, `setVideoUpscaling`, `setVideoUpscalingTestConditions`, `reservedShortcutsChanged`, `resolveCloseWithDownloads`, `askBeforeTerminating`, `answerTerminate`) | `engine.op` | the command's fields (`tab` as a key) | `{ok}` | `global` and its 13 `resolve_*`/cast/capture/terminate wrappers |
+| `setPageScript` | `engine.op` | `script` (string or null) | `{ok}` | `set_page_script` |
+| `beginTracing` / `endTracing` | `engine.op` | `keep` | `{started}` / `{path}` | `begin_tracing`, `end_tracing` |
+| `holdTabsForCli` | `engine.op` | `holds` | `CliHoldsKept` | `hold_tabs_for_cli` |
+| every `ProfileCommand` (`release`, `setFlag`, `unloadComponentExtension`, `warmSpareRenderer`, `holdNavigationsUntilRulesetsOf`, `releaseNavigationHold`, `releaseNavigationHoldReady`, `watchCastRoutes`) | `profile.op` | the command's fields | `{ok}` | `profile_command` |
+| `offTheRecord` | `profile.op` | none | `{profile}`: the private profile's name, `@<original>` as `profiles.cc` names it; any other name is a bad reply | `off_the_record_profile` |
+| `delete` | `profile.op` | none | `{deleted}` | `delete_profile` |
+| `info` | `profile.op` | none | `ProfileInfo` | `profile_info` |
+| `loadComponentExtension` | `profile.op` | `path` | `{id}` or null | `load_component_extension` |
+| `sleepIdleProfile` | `profile.op` | `tabs` (keys) | reason or null | `sleep_idle_profile` |
+| `unloadIdleProfile` | `profile.op` | none | outcome string | `unload_idle_profile` |
+| `fetchIcon` | `profile.op` | `url, maxBytes` | `{bytes}` with base64 `data` | `fetch_icon` |
+| `clearBrowsingData` | `profile.op` | `types, sinceMs` | `{ok}` | `clear_browsing_data` |
+| every `WindowCommand` (`activateTab`, `placeTab`, `setActiveProfile`, `prepareProfile`, `showInactive`, `setActedFullScreen`, `setInternal`, `setAutomation`, `close`) | `window.op` | the command's fields (`tab` as a key, `profile` as a name) | `{ok}` | `window_command` (the parts `tab.show`/`tab.close` don't cover) |
+| `openExtensionView` | `window.op` | `url, profile, kind, key` | `{tab}` | `open_extension_view` |
+| `restoreTab` | `window.op` | `state, profile, foreground, key` | `{tab}` | `restore_tab` |
+| `duplicateTab` | `window.op` | `source` (key), `profile, foreground, key` | `{tab}` | `duplicate_tab` |
+| `chromeWindowId` | `window.op` | `profile` | `{id}` | `chrome_window_id` |
+| `executeChromeCommand` | `window.op` | `command, profile` | `{ok}` | `execute_chrome_command` |
+| every `TabCommand` not in `tab.call` (`setZoom`, `loadIfNeeded`, `closeDevTools`, `callPage`, `callFrame`, `grantUserActivation`, `deliverHeldPageMessages`, `exitPictureInPicture`, `exitFullscreen`, `exitExclusiveAccess`, `resolvePasswordPrompt`, `resolveAutofillPrompt`, `setPageBackgroundColor`, `setPageColor`, `setContentsBackgroundColor`, `noteInShownSlot`, `setTemporary`, `setTemporarySource`, `executeJavaScript` with `frame`) | `tab.op` | the command's fields | `{ok}` | `tab_command` |
+| every `TabAction` (`discard`, `unloadKeepingHistory`, `showCastDialog`, `showAutofillSuggestions`, `stopCapture`, `hasLiveFrame`, `executeChromeCommand`, `shareThisTabInsteadFor`, `openPopupWindow`) | `tab.op` | the action's fields (`capturer`/`opener` as keys, `home` as a `windowHandle` string) | `true`/`false` | `tab_action` |
+| `info` | `tab.op` | none | `TabInfo` | `tab_info` (the app keeps its own copy from events; this re-syncs) |
+| `passwordPrompt` / `autofillPrompt` | `tab.op` | none | the prompt or null | `password_prompt`, `autofill_prompt` |
+| `sleepIfUnused` / `wakeIfSleeping` | `tab.op` | `seconds` / none | `{keptBy}` / bool | `sleep_if_unused`, `wake_if_sleeping` |
+| `executeExtensionAction` | `tab.op` | `extensionId` | outcome string | `execute_extension_action` |
+| `actionStates` | `tab.op` | `ids` | a map from extension id to `ExtensionActionState`, as the Mac bridge answers | `extension_action_states` |
+| `sidePanelUrl` | `tab.op` | `extensionId` | URL or null | `side_panel_url` |
+| `askBeforeLeaving` | `tab.op` | none | `{leave}` | `ask_before_leaving` |
+| `enterPip` | `tab.op` | `clickTime` | `PipEntry` | `enter_pip` |
+| `coverPage` / `uncoverPage` | `tab.op` | `keepShape` / `cover, fade` (`cover` a decimal string) | `{covered, cover}` with `cover` a decimal string / `{ok}` | `cover_page`, `uncover_page` |
+| `devToolsCall` | `tab.op` | `method, params, timeoutSeconds` | `{result}` | `devtools_call` |
+| `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout` | `devtools_layout` |
+| `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or null | `native_view_handle`, `devtools_view_handle` |
 
 Saving a password the user edited (`resolve_password_prompt` with a password, the Mac's `ardia_bridge_tab_password`)
 never goes through a host verb. It uses `engineCall("ac_tab_resolve_password", profile, {"key", "action",
@@ -732,9 +749,14 @@ the yes/no questions, and the schemas below for the rest.
   checked; `started` has one source; `ARDIA_CALL` and the header's layout asserts; and the drop counter
   (`desktop::count_rejected_host_input_with`, which the app points at `usage_counts.engine_host_input_rejected`).
 
-Not yet: the `op` verbs in `DesktopEngine` beyond `answerTerminate` and `resolveCloseWithDownloads` (they follow the engine work), the app exports in `boot.rs` (after #5074),
-and removing `loader.rs`'s `ardia_engine_api` lookup, which looks for an engine table no engine exports. With the app
-loaded by the engine, the app never looks for the engine; `boot.rs` drops `standalone_engine` for the app-entry path.
+With #5494: `DesktopEngine` sends the `op` verbs for the methods in [Coverage](#coverage) (in
+`crates/ardia-engine/src/desktop_ops.rs`; ids go out as keys, handles and profile names and come back the same way),
+keeping `tab.call` and `host.info` where v1 engines answer them and falling back to the old answer where an
+`unsupported` reply means a v1 engine (`ask_before_leaving`, `profile_info`, the prompts, `sleep_if_unused`). The
+quit-flow commands (`askBeforeTerminating`, `answerTerminate`, `resolveCloseWithDownloads`) stay with #5463. The
+app exports moved into `crates/ardia-app-host`, and `loader.rs` no longer looks for `ardiacore.dll` or
+`libardiacore.so` exporting `ardia_engine_api`: the engine loads the app, and the `ardia` binary on Linux and Windows
+runs only on the mock engine, in a scratch folder.
 
 ## Open questions
 

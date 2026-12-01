@@ -599,6 +599,16 @@ impl Shell {
         };
         self.coordinator
             .register_gpui_window(window.clone(), handle);
+        if host.is_none()
+            && self
+                .coordinator
+                .engine()
+                .is_some_and(|engine| engine.app_owns_windows())
+            && let Ok(Some((native, content))) =
+                handle.update(cx, |_, window, _| app_window_surface(window))
+        {
+            self.coordinator.attach_app_window(&window, native, content);
+        }
         let opening = (kind == WindowKind::LittleArdia).then(|| {
             let opening = crate::little_handoff::take_opening(&window);
             if !opening.from_link || opening.return_to.is_some() {
@@ -1259,6 +1269,40 @@ fn shown_on_this_space(window: &mut gpui::Window) -> bool {
 #[cfg(not(target_os = "macos"))]
 fn shown_on_this_space(_window: &mut gpui::Window) -> bool {
     true
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn app_window_surface(
+    window: &mut gpui::Window,
+) -> Option<(ardia_engine::NativeWindowHandle, ardia_engine::Rect)> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let native: u64 = match handle.as_raw() {
+        #[cfg(target_os = "windows")]
+        RawWindowHandle::Win32(win32) => win32.hwnd.get() as u64,
+        #[cfg(target_os = "linux")]
+        RawWindowHandle::Xlib(xlib) => xlib.window,
+        #[cfg(target_os = "linux")]
+        RawWindowHandle::Xcb(xcb) => u64::from(xcb.window.get()),
+        _ => return None,
+    };
+    let size = window.viewport_size();
+    Some((
+        ardia_engine::NativeWindowHandle(native as usize as *mut std::ffi::c_void),
+        ardia_engine::Rect::new(
+            0.0,
+            0.0,
+            f64::from(f32::from(size.width)),
+            f64::from(f32::from(size.height)),
+        ),
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn app_window_surface(
+    _window: &mut gpui::Window,
+) -> Option<(ardia_engine::NativeWindowHandle, ardia_engine::Rect)> {
+    None
 }
 
 #[cfg(test)]

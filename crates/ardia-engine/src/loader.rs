@@ -5,12 +5,10 @@ use std::path::{Path, PathBuf};
 use crate::abi::{
     AcEngineCall, AcEngineDispatch, AcEngineSetEventSink, DISPATCH_SYMBOL, SET_EVENT_SINK_SYMBOL,
 };
-use crate::desktop::{API_ENTRY_SYMBOL, ApiEntry};
 use crate::error::{EngineError, EngineResult};
 use crate::services::ServiceName;
 
 pub const MAC_FRAMEWORK_ENV: &str = "ARDIACORE_FRAMEWORK";
-pub const DESKTOP_LIBRARY_ENV: &str = "ARDIA_ENGINE_LIBRARY";
 pub const MAC_FRAMEWORK_NAME: &str = "Chromium Framework";
 pub const MAC_DEVELOPMENT_BUILD: &str =
     "chromium-build/chromium_git/chromium/src/out/Release_GN_arm64";
@@ -57,10 +55,7 @@ pub struct LoaderEnvironment {
 
 impl LoaderEnvironment {
     pub fn current(platform: Platform) -> Self {
-        let override_var = match platform {
-            Platform::Mac => MAC_FRAMEWORK_ENV,
-            Platform::Linux | Platform::Windows => DESKTOP_LIBRARY_ENV,
-        };
+        let override_var = override_variable(platform);
         Self {
             executable: std::env::current_exe().ok(),
             home: std::env::var_os(if platform == Platform::Windows {
@@ -105,6 +100,9 @@ fn mac_framework_binary(path: &Path) -> PathBuf {
 
 pub fn candidates(platform: Platform, env: &LoaderEnvironment) -> Vec<Candidate> {
     let mut found = Vec::new();
+    if platform != Platform::Mac {
+        return found;
+    }
     let bundled = env.executable.as_deref().is_some_and(runs_from_app_bundle);
     let mut push = |path: PathBuf, source: CandidateSource| {
         if path.is_absolute() && !found.iter().any(|c: &Candidate| c.path == path) {
@@ -114,47 +112,23 @@ pub fn candidates(platform: Platform, env: &LoaderEnvironment) -> Vec<Candidate>
     if let Some(path) = &env.override_path
         && (!bundled || env.trust_override_in_bundle)
     {
-        let path = if platform == Platform::Mac {
-            mac_framework_binary(path)
-        } else {
-            path.clone()
-        };
-        push(path, CandidateSource::Override);
+        push(mac_framework_binary(path), CandidateSource::Override);
     }
-    let exe_dir = env.executable.as_deref().and_then(Path::parent);
-    match platform {
-        Platform::Mac => {
-            if let Some(dir) = exe_dir {
-                push(
-                    dir.join("../Frameworks")
-                        .join(format!("{MAC_FRAMEWORK_NAME}.framework"))
-                        .join(MAC_FRAMEWORK_NAME),
-                    CandidateSource::Bundle,
-                );
-            }
-            if !bundled && let Some(home) = &env.home {
-                push(
-                    home.join(MAC_DEVELOPMENT_BUILD)
-                        .join(format!("{MAC_FRAMEWORK_NAME}.framework"))
-                        .join(MAC_FRAMEWORK_NAME),
-                    CandidateSource::Development,
-                );
-            }
-        }
-        Platform::Linux => {
-            if let Some(dir) = exe_dir {
-                push(dir.join("libardiacore.so"), CandidateSource::Bundle);
-                push(
-                    dir.join("lib").join("libardiacore.so"),
-                    CandidateSource::Bundle,
-                );
-            }
-        }
-        Platform::Windows => {
-            if let Some(dir) = exe_dir {
-                push(dir.join("ardiacore.dll"), CandidateSource::Bundle);
-            }
-        }
+    if let Some(dir) = env.executable.as_deref().and_then(Path::parent) {
+        push(
+            dir.join("../Frameworks")
+                .join(format!("{MAC_FRAMEWORK_NAME}.framework"))
+                .join(MAC_FRAMEWORK_NAME),
+            CandidateSource::Bundle,
+        );
+    }
+    if !bundled && let Some(home) = &env.home {
+        push(
+            home.join(MAC_DEVELOPMENT_BUILD)
+                .join(format!("{MAC_FRAMEWORK_NAME}.framework"))
+                .join(MAC_FRAMEWORK_NAME),
+            CandidateSource::Development,
+        );
     }
     found
 }
@@ -319,22 +293,10 @@ impl EngineLibrary {
         }
         unsafe { self.symbol(name.as_str()) }
     }
-
-    pub fn api_entry(&self) -> Option<ApiEntry> {
-        unsafe { self.symbol(API_ENTRY_SYMBOL) }
-    }
 }
 
 fn default_preflight(platform: Platform, library: &EngineLibrary) -> Result<(), String> {
-    let ready = match platform {
-        Platform::Mac => library.set_event_sink().is_some(),
-        Platform::Linux => {
-            library.api_entry().is_some()
-                || (library.dispatcher().is_some() && library.set_event_sink().is_some())
-        }
-        Platform::Windows => library.api_entry().is_some(),
-    };
-    if ready {
+    if platform == Platform::Mac && library.set_event_sink().is_some() {
         Ok(())
     } else {
         Err("it doesn't export the Ardia engine ABI".into())
@@ -386,11 +348,8 @@ pub fn describe_attempts(attempts: &[LoadAttempt]) -> String {
         .join("; ")
 }
 
-pub fn override_variable(platform: Platform) -> OsString {
-    OsString::from(match platform {
-        Platform::Mac => MAC_FRAMEWORK_ENV,
-        Platform::Linux | Platform::Windows => DESKTOP_LIBRARY_ENV,
-    })
+pub fn override_variable(_platform: Platform) -> OsString {
+    OsString::from(MAC_FRAMEWORK_ENV)
 }
 
 #[cfg(test)]
@@ -472,22 +431,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn desktop_candidates_sit_next_to_the_executable() {
-        let linux = candidates(Platform::Linux, &env("/opt/ardia/ardia"));
-        assert_eq!(linux[0].path, PathBuf::from("/opt/ardia/libardiacore.so"));
-        assert_eq!(
-            linux[1].path,
-            PathBuf::from("/opt/ardia/lib/libardiacore.so")
-        );
+    fn desktop_apps_never_look_for_an_engine_library() {
+        assert!(candidates(Platform::Linux, &env("/opt/ardia/ardia")).is_empty());
         let mut windows_env = env("/c/Program Files/Ardia/Ardia.exe");
         windows_env.override_path = Some(PathBuf::from("/d/engine/ardiacore.dll"));
-        let windows = candidates(Platform::Windows, &windows_env);
-        assert_eq!(windows[0].source, CandidateSource::Override);
-        assert_eq!(
-            windows[1].path,
-            PathBuf::from("/c/Program Files/Ardia/ardiacore.dll")
-        );
+        assert!(candidates(Platform::Windows, &windows_env).is_empty());
     }
 
     #[test]
