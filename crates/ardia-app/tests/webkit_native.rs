@@ -41,9 +41,11 @@ mod macos {
             format!("{}{inner}{}", "<div>".repeat(depth), "</div>".repeat(depth))
         };
         format!(
-            "<!doctype html><title>picker</title><body style=\"margin:0\"><main><div id=\"plain\">plain id</div><div class=\"card\">first card</div>{}{}<p>tail</p></main></body>",
+            "<!doctype html><title>picker</title><body style=\"margin:0\"><main><div id=\"plain\">plain id</div><div class=\"card\">first card</div>{}{}{}{}<p>tail</p></main></body>",
             nested(14, "<span class=\"leaf-x\">deep leaf</span>"),
             nested(14, "<span>deep anonymous</span>"),
+            nested(40, "<span>too deep</span>"),
+            nested(40, "<span>too deep</span>"),
         )
     }
 
@@ -274,7 +276,7 @@ const picker = window[Symbol.for("ardia.elementPicker")];
 picker.start([x, y]).then((r) => {{
   const found = r && r.selector ? [...document.querySelectorAll(r.selector)] : [];
   if (r && r.selector) picker.unhide([r.selector]);
-  post("result", JSON.stringify({{ selector: (r && r.selector) || null, refused: !!(r && r.refused), matches: found.length, own: found.includes(el) }}));
+  post("result", JSON.stringify({{ selector: (r && r.selector) || null, refused: !!(r && r.refused), matches: found.length, own: found.includes(el), shown: getComputedStyle(el).display !== "none" }}));
 }});
 document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }}));"#,
             text = serde_json::to_string(text).ok()?,
@@ -301,6 +303,17 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 only,
             );
         }
+        let refused = pick_rule(tab, "too deep");
+        let turned_down = refused
+            .as_ref()
+            .is_some_and(|p| p["refused"] == true && p["selector"].is_null() && p["shown"] == true);
+        if !turned_down {
+            eprintln!("picked too deep: {refused:?}");
+        }
+        run.check(
+            "Hide Element turns down a pick no rule can single out, and hides nothing",
+            turned_down,
+        );
     }
 
     fn evaluated_on(tab: &TabId, script: &str) -> Option<String> {
