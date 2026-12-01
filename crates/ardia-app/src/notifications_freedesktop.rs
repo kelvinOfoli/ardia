@@ -167,6 +167,14 @@ struct Shared {
     responder: Option<Responder>,
     listening: AtomicBool,
     service: Mutex<Service>,
+    bus: Option<String>,
+}
+
+async fn bus_of(address: Option<&str>) -> zbus::Result<zbus::Connection> {
+    match address {
+        Some(address) => zbus::connection::Builder::address(address)?.build().await,
+        None => zbus::Connection::session().await,
+    }
 }
 
 impl Shared {
@@ -190,7 +198,7 @@ pub struct DesktopNotifications {
 
 impl Default for DesktopNotifications {
     fn default() -> Self {
-        DesktopNotifications::answering(None)
+        DesktopNotifications::answering(None, None)
     }
 }
 
@@ -240,7 +248,7 @@ fn listen(shared: &Arc<Shared>) {
         .name("ardia-notifications".into())
         .spawn(move || {
             let listened = async_io::block_on(async {
-                let connection = zbus::Connection::session().await?;
+                let connection = bus_of(heard.bus.as_deref()).await?;
                 let rule = zbus::MatchRule::builder()
                     .msg_type(zbus::message::Type::Signal)
                     .interface(INTERFACE)?
@@ -255,7 +263,13 @@ fn listen(shared: &Arc<Shared>) {
                     let header = message.header();
                     let sender = header.sender().map(|name| name.as_str().to_owned());
                     if sender.is_none() || sender != owner {
-                        owner = service_owner(&connection).await;
+                        let current = service_owner(&connection).await;
+                        if current != owner {
+                            if owner.is_some() {
+                                heard.tracked.lock().forget_all();
+                            }
+                            owner = current;
+                        }
                         if sender.is_none() || sender != owner {
                             continue;
                         }
@@ -400,7 +414,7 @@ fn work(shared: Arc<Shared>, jobs: mpsc::Receiver<crate::counted::Counted<Job>>)
     for job in jobs {
         job.run(|job| {
             if connection.is_none() {
-                connection = run(zbus::Connection::session())
+                connection = run(bus_of(shared.bus.as_deref()))
                     .inspect_err(|problem| {
                         log::warn!("[notifications] the session bus isn't reachable: {problem}")
                     })
@@ -434,13 +448,14 @@ fn work(shared: Arc<Shared>, jobs: mpsc::Receiver<crate::counted::Counted<Job>>)
 }
 
 impl DesktopNotifications {
-    fn answering(responder: Option<Responder>) -> Self {
+    fn answering(responder: Option<Responder>, bus: Option<String>) -> Self {
         DesktopNotifications {
             shared: Arc::new(Shared {
                 tracked: Mutex::new(Tracked::default()),
                 responder,
                 listening: AtomicBool::new(false),
                 service: Mutex::new(Service::default()),
+                bus,
             }),
             jobs: Mutex::new(None),
         }
@@ -611,10 +626,42 @@ mod tests {
         Close(u32),
     }
 
-    fn fake_service(heard: mpsc::Sender<Heard>, ready: mpsc::Sender<()>) {
+    struct PrivateBus {
+        daemon: std::process::Child,
+        address: String,
+    }
+
+    impl PrivateBus {
+        fn start() -> PrivateBus {
+            use std::io::BufRead;
+            let mut daemon = std::process::Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("dbus-daemon starts a private bus for this test");
+            let mut address = String::new();
+            std::io::BufReader::new(daemon.stdout.take().unwrap())
+                .read_line(&mut address)
+                .expect("the private bus prints its address");
+            PrivateBus {
+                daemon,
+                address: address.trim().to_owned(),
+            }
+        }
+    }
+
+    impl Drop for PrivateBus {
+        fn drop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+        }
+    }
+
+    fn fake_service(address: String, heard: mpsc::Sender<Heard>, ready: mpsc::Sender<()>) {
         std::thread::spawn(move || {
             async_io::block_on(async {
-                let connection = zbus::connection::Builder::session()?
+                let connection = zbus::connection::Builder::address(address.as_str())?
                     .name(DESTINATION)?
                     .build()
                     .await?;
@@ -666,17 +713,21 @@ mod tests {
 
     #[test]
     fn notifications_reach_the_desktop_service_and_clicks_come_back() {
+        let bus = PrivateBus::start();
         let (heard, hearing) = mpsc::channel();
         let (ready, readied) = mpsc::channel();
-        fake_service(heard, ready);
+        fake_service(bus.address.clone(), heard, ready);
         readied
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the fake service owns org.freedesktop.Notifications");
         let (clicked, clicks) = mpsc::channel();
         let clicked = parking_lot::Mutex::new(clicked);
-        let notifier = DesktopNotifications::answering(Some(Arc::new(move |response| {
-            let _ = clicked.lock().send(response);
-        })));
+        let notifier = DesktopNotifications::answering(
+            Some(Arc::new(move |response| {
+                let _ = clicked.lock().send(response);
+            })),
+            Some(bus.address.clone()),
+        );
         notifier.post_rich(&note("meeting"));
         let wait = std::time::Duration::from_secs(10);
         match hearing.recv_timeout(wait).unwrap() {
