@@ -723,11 +723,23 @@ pub fn forward_lines(
         }
         let reply: Value = serde_json::from_str(&line)
             .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
-        let Some(error) = reply.get("error") else {
+        let answer_id = reply.get("id");
+        let matches_request = answer_id.and_then(Value::as_u64) == Some(id as u64);
+        let result = reply.get("result");
+        let error = reply.get("error");
+        if matches_request && result.is_some() && error.is_none() {
             return Ok(());
+        }
+        let refusal = answer_id.is_some_and(Value::is_null) && result.is_none();
+        let Some(error) = error.filter(|_| result.is_none() && (matches_request || refusal)) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the running Ardia sent an invalid reply",
+            ));
         };
-        if error.get("message").and_then(Value::as_str)
-            == Some(crate::control_protocol::NO_ANSWER_IN_TIME)
+        if matches_request
+            && error.get("message").and_then(Value::as_str)
+                == Some(crate::control_protocol::NO_ANSWER_IN_TIME)
         {
             log::info!("the running Ardia is still starting, so the link opens once it's ready");
             return Ok(());
@@ -855,6 +867,24 @@ mod tests {
         assert_eq!(asked[2]["params"]["url"], "https://c.example/");
         let mut hung_up = io::Cursor::new(Vec::new());
         assert_eq!(forward_lines(&mut hung_up, &mut Vec::new(), &urls[..1]), 0);
+    }
+
+    #[test]
+    fn hand_off_requires_an_answer_for_the_link_it_sent() {
+        let urls = ["https://a.example/".to_owned()];
+        for reply in [
+            "{}",
+            r#"{"id":0}"#,
+            r#"{"id":1,"result":{}}"#,
+            r#"{"id":null,"result":{}}"#,
+            r#"{"id":0,"result":{},"error":{}}"#,
+        ] {
+            assert_eq!(
+                forward_lines(&mut io::Cursor::new(reply), &mut Vec::new(), &urls),
+                0,
+                "{reply}"
+            );
+        }
     }
 
     #[test]

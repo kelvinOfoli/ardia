@@ -48,6 +48,9 @@ pub mod identity {
     use windows_sys::Win32::Security::{
         GetLengthSid, GetTokenInformation, IsValidSid, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
     use windows_sys::Win32::System::Pipes::{
         GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     };
@@ -160,13 +163,24 @@ pub mod identity {
             .map(std::path::PathBuf::from)
     }
 
-    pub fn same_image(left: &std::path::Path, right: &std::path::Path) -> bool {
-        let resolved = |path: &std::path::Path| {
-            std::fs::canonicalize(path)
-                .ok()
-                .map(|path| path.to_string_lossy().to_lowercase())
+    fn file_id(file: &std::fs::File) -> Option<(u64, [u8; 16])> {
+        let mut info = FILE_ID_INFO::default();
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&mut info as *mut FILE_ID_INFO).cast(),
+                std::mem::size_of::<FILE_ID_INFO>() as u32,
+            )
         };
-        matches!((resolved(left), resolved(right)), (Some(a), Some(b)) if a == b)
+        (read != 0).then_some((info.VolumeSerialNumber, info.FileId.Identifier))
+    }
+
+    pub fn same_image(left: &std::path::Path, right: &std::path::Path) -> bool {
+        let (Ok(left), Ok(right)) = (std::fs::File::open(left), std::fs::File::open(right)) else {
+            return false;
+        };
+        matches!((file_id(&left), file_id(&right)), (Some(a), Some(b)) if a == b)
     }
 
     pub fn client_is_ardia(pipe: &impl AsRawHandle) -> bool {
@@ -589,6 +603,19 @@ mod tests {
         assert_eq!(identity::process_image(0), None);
         assert_eq!(identity::sid_string(&[]), None);
         assert_eq!(identity::sid_string(&[9, 9, 9]), None);
+    }
+
+    #[test]
+    fn image_identity_follows_the_file_across_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.exe");
+        let alias = dir.path().join("alias.exe");
+        let copy = dir.path().join("copy.exe");
+        std::fs::write(&first, b"image").unwrap();
+        std::fs::hard_link(&first, &alias).unwrap();
+        std::fs::copy(&first, &copy).unwrap();
+        assert!(identity::same_image(&first, &alias));
+        assert!(!identity::same_image(&first, &copy));
     }
 
     #[test]
