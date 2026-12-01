@@ -381,6 +381,18 @@ pub(crate) fn cleanup_began(c: &AppCoordinator) {
     with_book(c, |book| book.served = false);
 }
 
+pub fn holds_windows(c: &AppCoordinator) -> bool {
+    !c.hidden(|book| book.windows_of(None, Some(Purpose::Offscreen)))
+        .is_empty()
+}
+
+pub fn connections_reconciled(c: &AppCoordinator, status: &Value) {
+    if connections_in(status) == 0 && holds_windows(c) {
+        with_book(c, |book| book.served = true);
+    }
+    note_connections(c, status);
+}
+
 pub const METHODS: &[SocketMethod] = &[SocketMethod {
     name: "offscreen",
     mutates: true,

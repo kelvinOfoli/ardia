@@ -19,6 +19,10 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::on(MockBrowserEngine::started())
+    }
+
+    fn on(engine: MockBrowserEngine) -> Self {
         let store = Arc::new(BrowserStore::in_memory(
             BrowserState::from_session(
                 SessionData::fresh(LoadOptions::default()),
@@ -26,7 +30,7 @@ impl Harness {
             ),
             IdGen::with_launch("library"),
         ));
-        let engine = Arc::new(MockBrowserEngine::started());
+        let engine = Arc::new(engine);
         let shared: Arc<dyn BrowserEngine> = engine.clone();
         let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
         app.set_waker(|| {});
@@ -242,4 +246,130 @@ fn open_when_done_is_used_up_when_the_download_ends() {
     }));
     h.pump();
     assert!(!h.app.opens_when_done("dl-1"));
+}
+
+#[test]
+fn a_finished_download_lost_in_an_overflow_is_shown_finished_after_the_engine_lists_it() {
+    let engine = MockBrowserEngine::with_bus(ardia_engine::EventBus::with_capacity(32));
+    engine.run_with_args(&[]).expect("the mock starts");
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let listed = finished.clone();
+    engine.set_service_handler("ac_downloads_list", move |_, _| {
+        Ok(if listed.load(std::sync::atomic::Ordering::SeqCst) {
+            serde_json::json!({ "downloads": [{ "id": "dl-9", "filename": "b.zip", "state": "finished" }] })
+        } else {
+            serde_json::json!({ "downloads": [] })
+        })
+    });
+    let h = Harness::on(engine);
+    let item = |state: &str| DownloadItem {
+        id: "dl-9".into(),
+        filename: "b.zip".into(),
+        state: state.into(),
+        ..DownloadItem::default()
+    };
+    h.engine.emit(EngineEvent::Download(DownloadEvent::Changed {
+        profile: None,
+        item: Box::new(item("downloading")),
+    }));
+    h.pump();
+    let shown = |h: &Harness| {
+        h.app
+            .store()
+            .snapshot()
+            .downloads
+            .get("dl-9")
+            .map(|d| d.state)
+    };
+    assert_eq!(
+        shown(&h),
+        Some(ardia_state::downloads::DownloadState::Downloading)
+    );
+    h.engine.emit(EngineEvent::Download(DownloadEvent::Changed {
+        profile: None,
+        item: Box::new(item("finished")),
+    }));
+    let tab = ardia_engine::EngineTabId::from_raw(9_999).expect("an id");
+    for _ in 0..160 {
+        h.engine.emit(EngineEvent::Unresponsive { tab });
+    }
+    for n in 0..320 {
+        h.engine.emit(EngineEvent::PageMessage {
+            tab,
+            message: ardia_engine::PageMessage {
+                kind: "notification".into(),
+                json: serde_json::json!({ "id": format!("n{n}") }).to_string(),
+                frame_id: "1:1".into(),
+                main_frame: true,
+                origin: Some("https://files.example".into()),
+            },
+        });
+    }
+    finished.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.pump();
+    h.pump();
+    assert_eq!(
+        shown(&h),
+        Some(ardia_state::downloads::DownloadState::Finished),
+        "the finished change was pushed out of the refusal lane; the list after the loss brings it back"
+    );
+}
+
+#[test]
+fn a_download_the_user_cleared_stays_cleared_when_the_engine_lists_again_after_a_loss() {
+    let engine = MockBrowserEngine::with_bus(ardia_engine::EventBus::with_capacity(32));
+    engine.run_with_args(&[]).expect("the mock starts");
+    let listing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lists = listing.clone();
+    engine.set_service_handler("ac_downloads_list", move |_, _| {
+        Ok(if lists.load(std::sync::atomic::Ordering::SeqCst) {
+            serde_json::json!({ "downloads": [{ "id": "dl-gone", "filename": "c.zip", "state": "finished" }] })
+        } else {
+            serde_json::json!({ "downloads": [] })
+        })
+    });
+    let h = Harness::on(engine);
+    h.engine.emit(EngineEvent::Download(DownloadEvent::Changed {
+        profile: None,
+        item: Box::new(DownloadItem {
+            id: "dl-gone".into(),
+            filename: "c.zip".into(),
+            state: "finished".into(),
+            ..DownloadItem::default()
+        }),
+    }));
+    h.pump();
+    assert!(h.app.store().snapshot().downloads.get("dl-gone").is_some());
+    h.app
+        .dispatch_action(Action::RemoveDownload {
+            id: "dl-gone".into(),
+        })
+        .expect("removed");
+    h.pump();
+    listing.store(true, std::sync::atomic::Ordering::SeqCst);
+    let lists_before = list_calls(&h);
+    let tab = ardia_engine::EngineTabId::from_raw(9_998).expect("an id");
+    for _ in 0..160 {
+        h.engine.emit(EngineEvent::Unresponsive { tab });
+    }
+    h.pump();
+    h.pump();
+    assert!(
+        list_calls(&h) > lists_before,
+        "the loss made the app list the engine's downloads again"
+    );
+    assert!(
+        h.app.store().snapshot().downloads.get("dl-gone").is_none(),
+        "a download the user cleared doesn't come back from the engine's list"
+    );
+}
+
+fn list_calls(h: &Harness) -> usize {
+    h.engine
+        .calls()
+        .iter()
+        .filter(
+            |call| matches!(call, MockCall::Service { name, .. } if name == "ac_downloads_list"),
+        )
+        .count()
 }

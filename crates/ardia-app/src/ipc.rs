@@ -1397,6 +1397,7 @@ pub mod socket {
             streams.lock().remove(&connection);
             return;
         }
+        let owner = crate::control_ops::devtools::owner_of(connection);
         let Some(grant) = admit_peer(connection, &stream, coordinator, stop) else {
             streams.lock().remove(&connection);
             return;
@@ -1410,7 +1411,7 @@ pub mod socket {
         if let Some(coordinator) = coordinator.upgrade() {
             coordinator.control_closed(connection);
             coordinator.post(move |coordinator| {
-                crate::control_ops::devtools::close_for(coordinator, connection);
+                crate::control_ops::devtools::close_for(coordinator, connection, &owner);
                 coordinator.with_program_control(|book| book.closed(connection));
                 coordinator.push_cli_holds();
             });

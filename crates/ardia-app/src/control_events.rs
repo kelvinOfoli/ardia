@@ -372,7 +372,7 @@ pub fn stop_all() {
     let plugin = crate::plugins::service::is_plugin_connection;
     let watching = with_book(|book| {
         book.subs.retain(|c, _| plugin(*c));
-        book.queues.clear();
+        book.queues.retain(|c, _| plugin(*c));
         book.pending_replay.retain(|(c, _), _| plugin(*c));
         if !book.subs.is_empty() {
             return None;

@@ -94,6 +94,7 @@ impl Inspection {
             ));
         };
         let owner = inspect_owner();
+        let losses_seen = super::devtools::losses();
         let open = json!({ "tab": target.chrome_tab, "owner": owner, "scope": "inspect" });
         let opening =
             engine.call_service("ac_cli_devtools_open", &target.profile, &open.to_string());
@@ -109,7 +110,21 @@ impl Inspection {
             }
         };
         let session = opened.get("session").and_then(Value::as_i64).unwrap_or(0);
-        watch_inspection(session);
+        if !super::devtools::opened_alive(
+            engine.as_ref(),
+            session,
+            &owner,
+            &target.profile,
+            losses_seen,
+        )
+        .await
+        {
+            return Err(ControlError::new(
+                "failed",
+                "The tab's inspection session ended as it opened.",
+            ));
+        }
+        watch_inspection(session, &target.profile, &owner);
         Ok(Self {
             engine,
             profile: target.profile,

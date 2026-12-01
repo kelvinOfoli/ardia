@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use ardia_app::control_peer::Policy;
+use ardia_app::control_scope::{ControlScope, Entered};
 use ardia_app::ipc::socket::ControlServer;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::{
@@ -28,10 +29,12 @@ struct Rig {
     writer: UnixStream,
     lines: Receiver<Option<Value>>,
     next_id: u64,
+    _scope: Entered,
 }
 
 impl Rig {
     fn new() -> Self {
+        let scope = ControlScope::isolated();
         let dir = tempfile::tempdir().expect("dir");
         let engine = Arc::new(MockBrowserEngine::started());
         let shared: Arc<dyn BrowserEngine> = engine.clone();
@@ -90,6 +93,7 @@ impl Rig {
             writer,
             lines,
             next_id: 0,
+            _scope: scope,
         };
         rig.result("hello", json!({ "protocol": 4 }));
         rig

@@ -2698,20 +2698,23 @@ open through the pulled card in the redesign; and the host pill stays mounted wi
 which the bar's fold needs. No new telemetry: `deck_pulls_hitched` keeps watching the swipe into the deck, and
 `card_opens_waited` the card opens.
 
-### One design on both phones (the owner, 2026-11-30, #4985)
+### Android's default design is the iPhone's (the owner, 2026-11-30, #4985)
 
 "I want the UI of Android to be fully similar to iPhone ... use Material icons and all but other things should be
-same." Android now runs the iPhone's design everywhere; only the icons (Material Symbols in place of SF Symbols) and
+same." With Material You off, Android runs the iPhone's design everywhere; only the icons (Material Symbols in place of SF Symbols) and
 Android's own system behaviour (Back, edge-to-edge insets, the share sheet, a row tap flipping a switch, the start bar
 staying under the rising tray) differ.
 
-- The Material You switch and Dynamic Colors are gone from Settings › Appearance, and Tabs no longer locks Grid
-  behind it. A phone that had it on is moved back once at launch (`retireMaterialYou`, counted on
-  `material_you_turned_off`). Dynamic Colors only fed the Material scheme, so it went with the switch. The Material
-  layout code below is no longer reachable from the app.
+- The Material You switch stays (the owner, 2026-12-01: "bring back the material toggle on android"). For one day
+  (#4985, acbff3723a) the switch and Dynamic Colors were removed and a phone with it on was moved back at launch:
+  that read "fully similar to iPhone" as "one design", which the owner never asked for. "Fully similar" is about the
+  default design, with the switch off. Material You is an opt-in design in Settings › Appearance, and nothing turns
+  it off except the person using the phone. A phone moved back during that day has to turn it on again.
 - Drawn menus on Android take the iPhone's native context-menu look (`iPhoneMenuLook`: 250 wide, 30.5 radius, 17 pt
   labels, leading checks, glass, 9 pt divider bands with a rule inset 24), where they were Material's 16 radius solid
-  menu. Confirmations are the iPhone's centred card, not a Material AlertDialog.
+  menu. Confirmations are the iPhone's centred card, not a Material AlertDialog. With Material You on, menus are
+  `MaterialMenu` and confirmations the Material dialog (`MaterialDialogCard` in `ActionSheet.tsx`), on the phone's
+  scheme.
 - Sheets have the iPhone's 36 × 5 grabber and 10 pt top gap; full sheets (Settings) start at the safe area with the
   display's bottom corners; the floating bar casts the iPhone's shadow; dark chrome is `#2C2C2E`; the hero button is
   63⅓ pt.

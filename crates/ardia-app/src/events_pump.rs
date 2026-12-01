@@ -471,6 +471,11 @@ impl AppCoordinator {
                     self.resync();
                 }
                 self.hidden_reconcile();
+                self.post(|coordinator| {
+                    crate::control_ops::devtools::reconcile(coordinator);
+                    coordinator.reconcile_control_status();
+                    coordinator.relist_engine_downloads();
+                });
             }
             EngineEvent::WindowCreatedByEngine {
                 window,

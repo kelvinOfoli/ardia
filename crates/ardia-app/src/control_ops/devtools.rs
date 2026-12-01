@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use crate::control_scope::PerScope;
@@ -13,7 +12,11 @@ use crate::ipc::ControlError;
 
 pub const MAX_BATCH: usize = 64;
 
-static EPOCH: AtomicU64 = AtomicU64::new(0);
+static EPOCH: PerScope<u64> = PerScope::new();
+
+fn epoch() -> u64 {
+    EPOCH.with(|epoch| *epoch)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Owned {
@@ -24,13 +27,59 @@ pub struct Owned {
 }
 
 static SESSIONS: PerScope<HashMap<i64, Owned>> = PerScope::new();
+static CLOSED_UNSEEN: PerScope<VecDeque<i64>> = PerScope::new();
+static LOSSES: PerScope<u64> = PerScope::new();
+
+const CLOSED_UNSEEN_KEPT: usize = 64;
+
+fn note_closed_unseen(session: i64) {
+    let evicted = CLOSED_UNSEEN.with(|closed| {
+        let evicted = closed.len() >= CLOSED_UNSEEN_KEPT && closed.pop_front().is_some();
+        closed.push_back(session);
+        evicted
+    });
+    if evicted {
+        LOSSES.with(|losses| *losses += 1);
+    }
+}
+
+fn take_closed_unseen(session: i64) -> bool {
+    CLOSED_UNSEEN.with(|closed| {
+        closed
+            .iter()
+            .position(|kept| *kept == session)
+            .and_then(|at| closed.remove(at))
+            .is_some()
+    })
+}
+
+pub fn losses() -> u64 {
+    LOSSES.with(|losses| *losses)
+}
+
+pub async fn opened_alive(
+    engine: &dyn ardia_engine::BrowserEngine,
+    session: i64,
+    owner: &str,
+    profile: &str,
+    mut losses_seen: u64,
+) -> bool {
+    while losses() != losses_seen {
+        losses_seen = losses();
+        if session_gone(engine, session, owner, profile).await {
+            take_closed_unseen(session);
+            return false;
+        }
+    }
+    !take_closed_unseen(session)
+}
 
 fn with_sessions<R>(run: impl FnOnce(&mut HashMap<i64, Owned>) -> R) -> R {
     SESSIONS.with(run)
 }
 
 pub fn owner_of(connection: u64) -> String {
-    format!("s{}c{connection}", EPOCH.load(Ordering::Acquire))
+    format!("s{}c{connection}", epoch())
 }
 
 pub fn live_sessions() -> usize {
@@ -119,7 +168,8 @@ fn attach(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         )));
     };
     let owner = owner_of(connection);
-    let started_in = EPOCH.load(Ordering::Acquire);
+    let started_in = epoch();
+    let losses_seen = losses();
     let serving = Serving::new(c, connection, "devtools.attach");
     let args = json!({ "tab": target.chrome_tab, "owner": owner, "scope": "full" });
     let reply = engine.call_service("ac_cli_devtools_open", &target.profile, &args.to_string());
@@ -134,10 +184,21 @@ fn attach(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        if EPOCH.load(Ordering::Acquire) != started_in || !serving.serving() {
+        let alive = opened_alive(
+            engine.as_ref(),
+            session,
+            &owner,
+            &target.profile,
+            losses_seen,
+        )
+        .await;
+        if epoch() != started_in || !serving.serving() {
             let close = json!({ "session": session, "owner": owner });
             drop(engine.call_service("ac_cli_devtools_close", &target.profile, &close.to_string()));
             return done(Err(ControlError::new("failed", STOPPED)));
+        }
+        if !alive {
+            return done(Err(ended_as_it_opened(&tab)));
         }
         with_sessions(|sessions| {
             sessions.insert(
@@ -342,7 +403,14 @@ fn sessions(_c: &AppCoordinator, connection: u64, _params: &Value) -> Result<Val
     ))
 }
 
-type HeldEvents = HashMap<i64, Vec<(String, Value)>>;
+#[derive(Default)]
+struct Watched {
+    profile: String,
+    owner: String,
+    events: Vec<(String, Value)>,
+}
+
+type HeldEvents = HashMap<i64, Watched>;
 
 static INSPECTING: PerScope<HeldEvents> = PerScope::new();
 
@@ -358,15 +426,27 @@ pub fn inspection_open(session: i64) -> bool {
 }
 
 pub fn inspect_owner() -> String {
-    format!("s{}inspect", EPOCH.load(Ordering::Acquire))
+    format!("s{}inspect", epoch())
 }
 
-pub fn watch_inspection(session: i64) {
-    with_inspecting(|book| book.insert(session, Vec::new()));
+pub fn watch_inspection(session: i64, profile: &str, owner: &str) {
+    with_inspecting(|book| {
+        book.insert(
+            session,
+            Watched {
+                profile: profile.to_owned(),
+                owner: owner.to_owned(),
+                events: Vec::new(),
+            },
+        )
+    });
 }
 
 pub fn inspection_events(session: i64) -> Option<Vec<(String, Value)>> {
-    with_inspecting(|book| book.get_mut(&session).map(std::mem::take))
+    with_inspecting(|book| {
+        book.get_mut(&session)
+            .map(|watched| std::mem::take(&mut watched.events))
+    })
 }
 
 pub fn forget_inspection(session: i64) {
@@ -378,7 +458,7 @@ pub fn route(payload: &Value) {
         return;
     };
     let inspected = with_inspecting(|book| {
-        let Some(events) = book.get_mut(&session) else {
+        let Some(Watched { events, .. }) = book.get_mut(&session) else {
             return false;
         };
         if payload.get("closed").is_some() {
@@ -410,13 +490,8 @@ pub fn route(payload: &Value) {
         return;
     }
     if let Some(reason) = payload.get("closed") {
-        let owned = with_sessions(|sessions| sessions.remove(&session));
-        if let Some(owned) = owned {
-            push(
-                owned.connection,
-                "devtools.detached",
-                json!({ "session": session, "reason": reason }),
-            );
+        if !end(session, None, reason.clone()) {
+            note_closed_unseen(session);
         }
         return;
     }
@@ -455,6 +530,94 @@ pub fn route(payload: &Value) {
     push(owned.connection, "devtools.event", Value::Object(data));
 }
 
+fn end(session: i64, only_if: Option<&Owned>, reason: Value) -> bool {
+    let owned = with_sessions(|sessions| match (sessions.get(&session), only_if) {
+        (Some(held), Some(expected)) if held != expected => None,
+        _ => sessions.remove(&session),
+    });
+    let Some(owned) = owned else {
+        return false;
+    };
+    push(
+        owned.connection,
+        "devtools.detached",
+        json!({ "session": session, "reason": reason }),
+    );
+    true
+}
+
+pub const SESSION_GONE: &str = "no such DevTools session";
+pub const LOST_REASON: &str = "lost";
+
+fn ended_as_it_opened(tab: &impl std::fmt::Display) -> ControlError {
+    ControlError::new(
+        "failed",
+        format!("The DevTools session on tab {tab} ended as it opened."),
+    )
+}
+
+async fn session_gone(
+    engine: &dyn ardia_engine::BrowserEngine,
+    session: i64,
+    owner: &str,
+    profile: &str,
+) -> bool {
+    let probe = json!({ "session": session, "owner": owner, "method": "" });
+    matches!(
+        engine
+            .call_service("ac_cli_devtools_send", profile, &probe.to_string())
+            .await,
+        Err(ardia_engine::EngineError::Service { message, .. }) if message == SESSION_GONE
+    )
+}
+
+pub fn reconcile(c: &AppCoordinator) {
+    LOSSES.with(|losses| *losses += 1);
+    let held: Vec<(i64, Owned)> = with_sessions(|sessions| {
+        sessions
+            .iter()
+            .map(|(session, owned)| (*session, owned.clone()))
+            .collect()
+    });
+    let inspected: Vec<(i64, String, String)> = with_inspecting(|book| {
+        book.iter_mut()
+            .map(|(session, watched)| {
+                if watched.events.len() < INSPECT_HELD_EVENTS {
+                    watched.events.push((TRANSPORT_LOSS.to_owned(), json!({})));
+                }
+                (*session, watched.profile.clone(), watched.owner.clone())
+            })
+            .collect()
+    });
+    if held.is_empty() && inspected.is_empty() {
+        return;
+    }
+    let Some(engine) = c.engine() else {
+        return;
+    };
+    for (session, owned) in held {
+        let engine = engine.clone();
+        c.spawn(async move {
+            let owner = owner_of(owned.connection);
+            if session_gone(engine.as_ref(), session, &owner, &owned.profile).await
+                && end(session, Some(&owned), json!(LOST_REASON))
+            {
+                ardia_telemetry::counts::count("cli_devtools_sessions_reconciled");
+            }
+        });
+    }
+    for (session, profile, owner) in inspected {
+        let engine = engine.clone();
+        c.spawn(async move {
+            if session_gone(engine.as_ref(), session, &owner, &profile).await
+                && with_inspecting(|book| book.remove(&session)).is_some()
+            {
+                ardia_telemetry::counts::count("cli_devtools_sessions_reconciled");
+            }
+        });
+    }
+}
+
 fn truthy(value: &Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false))
         && value.as_str().is_none_or(|s| !s.is_empty())
@@ -465,11 +628,11 @@ fn push(connection: u64, name: &str, data: Value) {
     crate::control_events::send_line(connection, line);
 }
 
-pub fn close_for(c: &AppCoordinator, connection: u64) {
+pub fn close_for(c: &AppCoordinator, connection: u64, owner: &str) {
     with_sessions(|sessions| sessions.retain(|_, owned| owned.connection != connection));
     super::logpoints::drop_for(connection);
     if let Some(engine) = c.engine() {
-        let args = json!({ "owner": owner_of(connection) });
+        let args = json!({ "owner": owner });
         drop(engine.call_service("ac_cli_cancel", "", &args.to_string()));
     }
 }
@@ -479,7 +642,7 @@ pub fn close_served(connections: &[u64]) {
     for connection in connections {
         super::logpoints::drop_for(*connection);
     }
-    EPOCH.fetch_add(1, Ordering::AcqRel);
+    EPOCH.with(|epoch| *epoch += 1);
 }
 
 fn session_param() -> Value {
@@ -554,6 +717,24 @@ pub const METHODS: &[SocketMethod] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgetting_an_early_close_counts_as_a_loss_so_its_attach_probes() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let before = losses();
+        for session in 1..=CLOSED_UNSEEN_KEPT as i64 {
+            route(&json!({ "session": session, "closed": "tab-closed" }));
+        }
+        assert_eq!(losses(), before, "64 early closes are all remembered");
+        route(&json!({ "session": 1_000, "closed": "tab-closed" }));
+        assert_eq!(
+            losses(),
+            before + 1,
+            "the close pushed out of the list makes an attach still waiting probe its session"
+        );
+        assert!(!take_closed_unseen(1));
+        assert!(take_closed_unseen(1_000));
+    }
 
     #[test]
     fn devtools_names_and_children_are_checked_like_the_old_socket() {

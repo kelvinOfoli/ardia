@@ -181,33 +181,63 @@ impl AppCoordinator {
             if !self.bridge.lock().downloads_watched.insert(dir.clone()) {
                 continue;
             }
-            let scratch = self.config().scratch;
-            let data_dir = self.config().data_dir.clone();
-            let me = self.weak();
-            self.spawn(async move {
-                if scratch {
-                    keep_downloads_in(engine.as_ref(), &dir, data_dir.as_deref()).await;
-                }
-                let answer = Services::new(engine.as_ref(), &dir)
-                    .downloads()
-                    .list()
-                    .await;
-                let Some(me) = me.upgrade() else {
-                    return;
-                };
-                match answer {
-                    Ok(answer) => {
-                        for item in listed_items(&answer) {
+            self.list_engine_downloads(engine, dir, true);
+        }
+    }
+
+    pub(crate) fn relist_engine_downloads(&self) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let watched: Vec<String> = self
+            .bridge
+            .lock()
+            .downloads_watched
+            .iter()
+            .cloned()
+            .collect();
+        for dir in watched {
+            self.list_engine_downloads(engine.clone(), dir, false);
+        }
+    }
+
+    fn list_engine_downloads(
+        &self,
+        engine: std::sync::Arc<dyn ardia_engine::BrowserEngine>,
+        dir: String,
+        first: bool,
+    ) {
+        let scratch = first && self.config().scratch;
+        let data_dir = self.config().data_dir.clone();
+        let me = self.weak();
+        self.spawn(async move {
+            if scratch {
+                keep_downloads_in(engine.as_ref(), &dir, data_dir.as_deref()).await;
+            }
+            let answer = Services::new(engine.as_ref(), &dir)
+                .downloads()
+                .list()
+                .await;
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            match answer {
+                Ok(answer) => {
+                    let shown = me.store().snapshot().downloads.clone();
+                    for item in listed_items(&answer) {
+                        if first || shown.get(&item.id).is_some() {
                             me.engine_download_listed(Some(dir.clone()), item);
                         }
                     }
-                    Err(problem) => {
-                        log::warn!("the engine's downloads weren't listed: {problem}");
+                }
+                Err(problem) => {
+                    log::warn!("the engine's downloads weren't listed: {problem}");
+                    if first {
                         me.bridge.lock().downloads_watched.remove(&dir);
                     }
                 }
-            });
-        }
+            }
+        });
     }
 }
 

@@ -336,6 +336,16 @@ export const actionSheetInk = {
   dark: { fill: "rgba(72,72,72,0.92)", solid: "#484848", rim: "#2A2A2A", title: "#FFFFFF", message: "#C8C8C8", button: "#555555", destructive: "#FFB8B9" },
 } as const;
 
+export const materialDialogLook = {
+  maxWidth: 560,
+  padding: 24,
+  messageGap: 16,
+  buttonsGap: 24,
+  buttonSide: 12,
+  buttonsBetween: 8,
+  screenMargin: 24,
+} as const;
+
 export const trayShadow = { opacity: 0.14, radius: 24, offsetY: -4, elevation: 12 } as const;
 
 export const scanInk = {

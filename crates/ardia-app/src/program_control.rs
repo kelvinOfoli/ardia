@@ -79,6 +79,23 @@ pub struct ProgramControlBook {
     restoring: Option<Restoring>,
     deferred_stop: Option<DeferredStop>,
     drags_ended: DragsEnded,
+    statuses_applied: u64,
+    last_status: Option<StatusShown>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Reconciled {
+    Superseded,
+    Unchanged,
+    Applied(Applied),
+}
+
+#[derive(Debug, PartialEq)]
+struct StatusShown {
+    state: String,
+    connections: u32,
+    generation: u64,
+    reason: Option<String>,
 }
 
 const DRAG_ENDS: [(&str, &str); 3] = [
@@ -348,6 +365,51 @@ impl ProgramControlBook {
         self.apply(payload, may_reconcile, None)
     }
 
+    pub fn statuses_applied(&self) -> u64 {
+        self.statuses_applied
+    }
+
+    pub fn status_reconciled(&mut self, payload: &Value, applied_before: u64) -> Reconciled {
+        if self.statuses_applied != applied_before {
+            return Reconciled::Superseded;
+        }
+        if self.last_status.as_ref() == Some(&self.shown_of(payload)) {
+            return Reconciled::Unchanged;
+        }
+        let applied = self.server_changed(payload);
+        if self.statuses_applied == applied_before {
+            return Reconciled::Superseded;
+        }
+        Reconciled::Applied(applied)
+    }
+
+    fn shown_of(&self, payload: &Value) -> StatusShown {
+        let state = payload
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("off")
+            .to_owned();
+        let generation = match payload.get("generation").and_then(Value::as_u64) {
+            Some(generation) if state != "external" => generation,
+            _ => self.newest_generation,
+        };
+        StatusShown {
+            connections: payload
+                .get("connections")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(u64::from(u32::MAX)) as u32,
+            reason: payload
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty())
+                .map(str::to_owned),
+            state,
+            generation,
+        }
+    }
+
     pub fn in_flight_done(&mut self) {
         self.in_flight = self.in_flight.saturating_sub(1);
     }
@@ -463,6 +525,8 @@ impl ProgramControlBook {
             return Applied::default();
         }
         self.newest_generation = generation;
+        self.statuses_applied += 1;
+        self.last_status = Some(self.shown_of(payload));
         let restored = self.settle_restore(state, generation, request);
         let on = state == "on";
         let connections = payload
@@ -677,6 +741,42 @@ impl AppCoordinator {
     pub(crate) fn control_server_changed(&self, service: &ServiceEvent) {
         self.apply_control_status(|book| book.server_changed(&service.payload));
         crate::control_ops::offscreen::note_connections(self, &service.payload);
+    }
+
+    pub(crate) fn reconcile_control_status(&self) {
+        if !self.program_control_on() && !crate::control_ops::offscreen::holds_windows(self) {
+            return;
+        }
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let applied_before = self.bridge.lock().program_control.statuses_applied();
+        let status = engine.call_service("ac_cli_control", "", "{}");
+        let weak = self.weak();
+        self.spawn(async move {
+            let Ok(status) = status.await else {
+                return;
+            };
+            let Some(coordinator) = weak.upgrade() else {
+                return;
+            };
+            let mut outcome = Reconciled::Superseded;
+            coordinator.apply_control_status(|book| {
+                outcome = book.status_reconciled(&status, applied_before);
+                match &outcome {
+                    Reconciled::Applied(applied) => applied.clone(),
+                    _ => Applied::default(),
+                }
+            });
+            match outcome {
+                Reconciled::Superseded => return,
+                Reconciled::Unchanged => {}
+                Reconciled::Applied(_) => {
+                    ardia_telemetry::counts::count("cli_control_status_reconciled")
+                }
+            }
+            crate::control_ops::offscreen::connections_reconciled(&coordinator, &status);
+        });
     }
 
     fn apply_control_status(&self, apply: impl FnOnce(&mut ProgramControlBook) -> Applied) {

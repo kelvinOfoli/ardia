@@ -110,6 +110,13 @@ mod tests {
     const KNOWN_PROCESS_WIDE: &[&str] = &[
         "app_icons.rs PATHS",
         "bookmark_engine.rs READ",
+        "control_events/regressions.rs NEXT",
+        "control_ops/logpoints.rs NEXT_ID",
+        "control_ops/logpoints.rs RETAINED_MAP_BYTES",
+        "control_scope.rs NEXT_SCOPE",
+        "control_signals.rs APP_ACTIVE",
+        "control_signals.rs ASLEEP",
+        "control_workspace.rs LAST_USAGE_READ",
         "import.rs FOLDER_SAVES",
         "library_actions.rs DOWNLOAD_FLOWS",
         "link_sources.rs SENDERS",
@@ -154,6 +161,7 @@ mod tests {
                 .strip_prefix(root)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let control_file = relative.starts_with("control_") || relative == "ipc.rs";
             for line in text.lines() {
                 let Some(rest) = ["pub(crate) static ", "pub static ", "static "]
                     .iter()
@@ -174,7 +182,8 @@ mod tests {
                 ]
                 .iter()
                 .any(|kind| ty.contains(kind));
-                if collection && !ty.contains("PerScope<") {
+                let control_atomic = control_file && ty.contains("Atomic");
+                if (collection || control_atomic) && !ty.contains("PerScope<") {
                     found.push(format!("{relative} {}", name.trim()));
                 }
             }
@@ -202,6 +211,28 @@ mod tests {
         assert!(
             gone.is_empty(),
             "these are no longer process-wide, so take them off KNOWN_PROCESS_WIDE: {gone:?}"
+        );
+    }
+
+    #[test]
+    fn every_integration_test_that_serves_the_socket_enters_its_own_scope() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        let mut unscoped: Vec<String> = files
+            .iter()
+            .filter(|file| {
+                std::fs::read_to_string(file).is_ok_and(|text| {
+                    text.contains("ControlServer::start")
+                        && !text.contains("ControlScope::isolated()")
+                })
+            })
+            .map(|file| file.display().to_string())
+            .collect();
+        unscoped.sort();
+        assert!(
+            unscoped.is_empty(),
+            "a test that starts a ControlServer in the process-wide scope shares its sessions, event queues and teardown with every other such test in the binary: {unscoped:?}. Enter ControlScope::isolated() before building the coordinator and keep the guard until the server drops"
         );
     }
 }
