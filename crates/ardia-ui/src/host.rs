@@ -80,6 +80,16 @@ pub trait UiHost: Send + Sync + 'static {
         username: Option<String>,
         password: Option<String>,
     );
+    fn resolve_shown_password_prompt(
+        &self,
+        tab_id: TabId,
+        _generation: u64,
+        action: String,
+        username: Option<String>,
+        password: Option<String>,
+    ) {
+        self.resolve_password_prompt(tab_id, action, username, password);
+    }
     fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: String);
     fn execute_extension_action(&self, tab_id: TabId, extension_id: String);
     fn open_little_ardia_in_main(&self, window_id: WindowId);
@@ -424,6 +434,11 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn uncover_page(&self, tab_id: TabId, cover: u64, fade: bool) {
         let _ = (tab_id, cover, fade);
+    }
+
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        let _ = tab_id;
+        None
     }
 
     fn page_draw_state(

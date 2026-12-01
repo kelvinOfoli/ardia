@@ -1,8 +1,10 @@
+pub mod after_update;
 pub mod beneath;
 pub mod consent;
 pub mod defaults;
 pub mod fetch;
 pub mod folders;
+pub mod legacy_install;
 pub mod manifest;
 pub mod official;
 pub mod official_update;
@@ -354,6 +356,12 @@ pub fn start(
         scratch,
         home.as_deref(),
         instance.as_deref(),
+    );
+    after_update::take_quit_stops(
+        data_dir,
+        &crate::counted::token()
+            .map(|c| c.epoch().to_owned())
+            .unwrap_or_default(),
     );
     service.set_trash_free(scratch);
     service.set_refuses_removal(coordinator.config.background && !scratch);

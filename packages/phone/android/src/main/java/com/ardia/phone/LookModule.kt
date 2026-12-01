@@ -34,6 +34,10 @@ class LookModule : Module() {
             true
         }
 
+        Function("hasDeckPark") {
+            true
+        }
+
         Function("glassRender") {
             readGlassLaunch()
             val context = appContext.reactContext
@@ -245,6 +249,10 @@ class LookModule : Module() {
 
         View(GlassBackdropView::class) {
             Name("GlassBackdrop")
+        }
+
+        View(DeckParkView::class) {
+            Name("DeckPark")
         }
 
         View(FrameMarkView::class) {

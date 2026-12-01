@@ -10,6 +10,7 @@ import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEn
 import { Keyboard, Platform, StyleSheet, useWindowDimensions, View, type ViewInstance } from "react-native";
 import type { Rect } from "../../lib/menuPlace";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { DeckPark } from "@ardia/phone-native";
 import Animated, { cancelAnimation, Easing, ReduceMotion, runOnJS, runOnUI, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import { countUsage } from "../../state/telemetry/telemetry";
 import { haptics } from "../../state/app/haptics";
@@ -1393,7 +1394,7 @@ export const TabDeck = memo(function TabDeck() {
     <MenuFloorProvider value={deckBarTop}>
     <IncognitoLook value={privateLook}>
     <GlassPrivacy value={glassPrivately}>
-    <Animated.View
+    <ParkedDeck
       testID="tabDeck"
       style={[StyleSheet.absoluteFill, shown ? null : pulls ? styles.parked : styles.hidden, handOverStyle]}
       pointerEvents={shown ? "auto" : "none"} collapsable={false}
@@ -1622,7 +1623,7 @@ export const TabDeck = memo(function TabDeck() {
       ) : null}
       {cardMenu && order.includes(cardMenu.id) ? <CardMenuAt items={cardMenuItems(order.indexOf(cardMenu.id))} privately={tabs.get(cardMenu.id)?.isPrivate === true} at={cardMenu} control={cardMenu.control} floor={deckBarTop} screen={{ width, height }} onDismiss={dismissCardMenu} /> : null}
       {confirmation ? <ConfirmSheet confirmation={confirmation} onClose={() => setConfirmation(null)} /> : null}
-    </Animated.View>
+    </ParkedDeck>
     </GlassPrivacy>
     </IncognitoLook>
     </MenuFloorProvider>
@@ -1690,6 +1691,7 @@ const HANDOVER_CAP_MS = 250;
 const DRAWN_CAP_MS = 200;
 const COVER_LOST_MS = DRAWN_CAP_MS + 300;
 const HANDED_OVER_AWAY = 100_000;
+const ParkedDeck = Animated.createAnimatedComponent(DeckPark);
 const CARD_LANDED = 0.02;
 const DECK_SCREEN_CORNER = iPhoneOr(() => DECK.displayCornerRadius, () => screenCornerRadius(DECK.displayCornerRadius));
 const CHROME_BACK: MotionCurve = { type: "timing", durationMs: 0 };

@@ -1457,6 +1457,47 @@ mod tests {
     use ardia_telemetry::{ClientSession, PreviousSession};
 
     #[test]
+    fn a_page_that_crashed_while_sharing_was_off_stays_uncounted_when_sharing_turns_on_before_it_is_handled()
+     {
+        let started = crate::telemetry::test_client::start_isolated(false);
+        {
+            let mut gone = PAGE_GONE.lock();
+            gone.shared = 0;
+            gone.gone_this_session = 0;
+        }
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let engine_tab = world.engine_tab(&world.hidden[0]);
+        world
+            .engine
+            .simulate_renderer_crash(engine_tab)
+            .expect("crash");
+        started
+            .client
+            .set_sharing(true, ardia_telemetry::SharingSource::Settings, None);
+        assert!(ardia_telemetry::consent_now().is_some());
+        world.pump();
+        {
+            let gone = PAGE_GONE.lock();
+            assert_eq!(
+                (gone.shared, gone.gone_this_session),
+                (0, 0),
+                "the crash happened while sharing was off, so it stays local even though sharing was on by the time it was handled"
+            );
+        }
+        world
+            .engine
+            .simulate_renderer_crash(engine_tab)
+            .expect("crash");
+        world.pump();
+        let gone = PAGE_GONE.lock();
+        assert_eq!(
+            (gone.shared, gone.gone_this_session),
+            (1, 1),
+            "a crash while sharing is on is counted"
+        );
+    }
+
+    #[test]
     fn renderer_hangs_counted_before_a_period_change_never_go_out_under_the_next_one() {
         let started = crate::telemetry::test_client::start(true);
         let client = &started.client;

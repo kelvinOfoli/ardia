@@ -409,6 +409,13 @@ pub enum PageViewQuery {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageFrame {
+    pub mark: u64,
+    pub widget_hidden: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Modifiers(pub u32);
 
@@ -545,6 +552,7 @@ pub struct WindowInfo {
     pub internal: bool,
     pub automation: bool,
     pub visible: bool,
+    #[serde(deserialize_with = "wire_i64_field")]
     pub window_number: i64,
 }
 
@@ -559,6 +567,7 @@ pub struct CliHold {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct CliHoldsKept {
+    #[serde(deserialize_with = "wire_i64_field")]
     pub kept: i64,
     pub marked: Vec<EngineTabId>,
 }
@@ -668,6 +677,17 @@ pub struct PasswordPrompt {
     pub extra: Map<String, Value>,
 }
 
+pub const PASSWORD_PROMPT_GENERATION: &str = "generation";
+
+impl PasswordPrompt {
+    pub fn generation(&self) -> u64 {
+        self.extra
+            .get(PASSWORD_PROMPT_GENERATION)
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PasswordPromptAction {
@@ -689,6 +709,7 @@ pub enum AutofillPromptAction {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutofillPrompt {
+    #[serde(deserialize_with = "wire_i64_field")]
     pub id: i64,
     pub kind: String,
     pub title: String,
@@ -1002,6 +1023,37 @@ fn pip_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PipKind, D::Er
     Ok(match Value::deserialize(deserializer)? {
         Value::String(kind) if kind == "document" => PipKind::Document,
         _ => PipKind::Video,
+    })
+}
+
+pub fn wire_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) if is_decimal(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+pub fn wire_i64(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) if is_decimal(text.strip_prefix('-').unwrap_or(text)) => {
+            text.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+fn is_decimal(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub fn wire_i64_field<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    wire_i64(&value).ok_or_else(|| {
+        de::Error::custom(format!(
+            "expected a 64-bit integer as a number or a decimal string, got {value}"
+        ))
     })
 }
 

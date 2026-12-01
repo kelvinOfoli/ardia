@@ -102,6 +102,8 @@ struct MockState {
     chosen_files: Vec<PathBuf>,
     refuses_popup_windows: bool,
     refuses_terminate_answers: bool,
+    refuses_prompt_answers: bool,
+    refuses_download_answers: bool,
     icons: HashMap<String, Vec<u8>>,
     icon_fetches: Vec<(EngineProfileId, String)>,
     cli_holds: Vec<CliHold>,
@@ -614,6 +616,14 @@ impl MockBrowserEngine {
         self.state.lock().refuses_terminate_answers = refuse;
     }
 
+    pub fn refuse_prompt_answers(&self, refuse: bool) {
+        self.state.lock().refuses_prompt_answers = refuse;
+    }
+
+    pub fn refuse_download_answers(&self, refuse: bool) {
+        self.state.lock().refuses_download_answers = refuse;
+    }
+
     pub fn set_chosen_files(&self, paths: impl IntoIterator<Item = PathBuf>) {
         self.state.lock().chosen_files = paths.into_iter().collect();
     }
@@ -726,6 +736,42 @@ impl MockBrowserEngine {
             tab,
             prompt,
         });
+        Ok(())
+    }
+
+    pub fn simulate_autofill_prompt(
+        &self,
+        tab: EngineTabId,
+        prompt: AutofillPrompt,
+    ) -> EngineResult<()> {
+        let window = {
+            let mut state = self.state.lock();
+            let entry = state.tab(tab)?;
+            let window = entry.window.ok_or(EngineError::UnknownTab(tab))?;
+            if !prompt.closed {
+                entry.autofill_prompt = Some(prompt.clone());
+            } else if entry
+                .autofill_prompt
+                .as_ref()
+                .is_some_and(|open| open.id == prompt.id)
+            {
+                entry.autofill_prompt = None;
+            }
+            window
+        };
+        self.bus.publish(EngineEvent::AutofillPrompt {
+            window,
+            tab,
+            prompt,
+        });
+        Ok(())
+    }
+
+    pub fn close_prompts_without_telling(&self, tab: EngineTabId) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        let entry = state.tab(tab)?;
+        entry.autofill_prompt = None;
+        entry.password_prompt = None;
         Ok(())
     }
 
@@ -961,6 +1007,9 @@ impl BrowserEngine for MockBrowserEngine {
                 state.tab(*tab)?;
             }
             GlobalCommand::AnswerTerminate { .. } if state.refuses_terminate_answers => {
+                return Err(EngineError::failed("the engine refused the answer"));
+            }
+            GlobalCommand::ResolveCloseWithDownloads { .. } if state.refuses_download_answers => {
                 return Err(EngineError::failed("the engine refused the answer"));
             }
             _ => {}
@@ -1722,8 +1771,23 @@ impl BrowserEngine for MockBrowserEngine {
                         });
                     }
                 }
+                TabCommand::ResolvePasswordPrompt { .. }
+                | TabCommand::ResolveAutofillPrompt { .. }
+                    if state.refuses_prompt_answers =>
+                {
+                    return Err(EngineError::failed("the engine refused the prompt answer"));
+                }
                 TabCommand::ResolvePasswordPrompt { .. } => state.tab(tab)?.password_prompt = None,
-                TabCommand::ResolveAutofillPrompt { .. } => state.tab(tab)?.autofill_prompt = None,
+                TabCommand::ResolveAutofillPrompt { prompt_id, .. } => {
+                    let entry = state.tab(tab)?;
+                    if entry
+                        .autofill_prompt
+                        .as_ref()
+                        .is_some_and(|open| open.id == *prompt_id)
+                    {
+                        entry.autofill_prompt = None;
+                    }
+                }
                 TabCommand::NoteShown { shown } => state.tab(tab)?.shown = *shown,
                 TabCommand::SetTemporary { temporary } => {
                     state.tab(tab)?.info.temporary = *temporary
@@ -2162,6 +2226,52 @@ mod tests {
                 },
             )
             .unwrap()
+    }
+
+    #[test]
+    fn a_stale_autofill_answer_keeps_the_prompt_that_replaced_it() {
+        let (engine, window, _) = engine_with_window();
+        let tab = background_tab(&engine, window);
+        let prompt = |id: i64| AutofillPrompt {
+            id,
+            ..AutofillPrompt::default()
+        };
+        engine.simulate_autofill_prompt(tab, prompt(4)).unwrap();
+        engine.simulate_autofill_prompt(tab, prompt(9)).unwrap();
+        engine
+            .resolve_autofill_prompt(tab, 4, AutofillPromptAction::Decline)
+            .unwrap();
+        assert_eq!(
+            engine.autofill_prompt(tab).unwrap().map(|open| open.id),
+            Some(9),
+            "an answer for prompt 4 leaves prompt 9, as on desktop"
+        );
+    }
+
+    #[test]
+    fn a_closed_autofill_prompt_clears_only_its_own_record() {
+        let (engine, window, _) = engine_with_window();
+        let tab = background_tab(&engine, window);
+        let prompt = |id: i64, closed: bool| AutofillPrompt {
+            id,
+            closed,
+            ..AutofillPrompt::default()
+        };
+        engine
+            .simulate_autofill_prompt(tab, prompt(4, false))
+            .unwrap();
+        engine
+            .simulate_autofill_prompt(tab, prompt(9, true))
+            .unwrap();
+        assert_eq!(
+            engine.autofill_prompt(tab).unwrap().map(|open| open.id),
+            Some(4),
+            "a close for another prompt leaves the open one, as on desktop"
+        );
+        engine
+            .simulate_autofill_prompt(tab, prompt(4, true))
+            .unwrap();
+        assert_eq!(engine.autofill_prompt(tab).unwrap(), None);
     }
 
     #[test]

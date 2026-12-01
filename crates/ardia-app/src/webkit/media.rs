@@ -1473,13 +1473,14 @@ mod tests {
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 const source = readFileSync(process.argv[1], "utf8");
+class VideoElement {}
 function pageWithVideos(videos, shown = {}, parent = null) {
   const noop = () => {};
   const listeners = {};
   const posted = [];
   const document = { readyState: "complete", addEventListener: (name, run) => (listeners[name] = run), removeEventListener: noop, querySelectorAll: (s) => (s === "video" ? videos.slice() : []), dispatchEvent: () => true, pictureInPictureElement: null, body: null, documentElement: {}, ...shown };
   const windowListeners = {};
-  const window = { document, addEventListener: (name, run) => (windowListeners[name] ??= []).push(run), location: { protocol: "https:", hostname: "example.test", origin: "https://example.test" }, navigator: {}, performance: { now: () => 0 }, setTimeout: noop, requestAnimationFrame: noop, EventTarget: class { addEventListener() {} }, webkit: { messageHandlers: { ardia: { postMessage: (m) => posted.push(m) } } } };
+  const window = { document, addEventListener: (name, run) => (windowListeners[name] ??= []).push(run), location: { protocol: "https:", hostname: "example.test", origin: "https://example.test" }, navigator: {}, performance: { now: () => 0 }, setTimeout: noop, requestAnimationFrame: noop, EventTarget: class { addEventListener() {} }, HTMLVideoElement: VideoElement, webkit: { messageHandlers: { ardia: { postMessage: (m) => posted.push(m) } } } };
   window.window = window;
   window.parent = parent ?? window;
   window.top = parent ? (parent.top ?? parent) : window;
@@ -1488,7 +1489,7 @@ function pageWithVideos(videos, shown = {}, parent = null) {
   return { ardia: window.__ardia, listeners, windowListeners, pips };
 }
 function video(name, { paused }) {
-  const v = { name, paused, ended: false, clientWidth: 640, clientHeight: 360, webkitPresentationMode: "inline", entered: false };
+  const v = Object.assign(new VideoElement(), { name, paused, ended: false, clientWidth: 640, clientHeight: 360, webkitPresentationMode: "inline", entered: false });
   v.webkitSupportsPresentationMode = (mode) => mode === "picture-in-picture";
   v.webkitSetPresentationMode = (mode) => { v.webkitPresentationMode = mode; v.entered = mode === "picture-in-picture"; };
   return v;
@@ -1516,14 +1517,29 @@ out.not_full_screen = pageWithVideos([video("plain", { paused: false })]).ardia.
 const first = video("first", { paused: false });
 const second = video("second", { paused: false });
 const page = pageWithVideos([first, second]);
-page.listeners.enterpictureinpicture({ target: first });
-page.listeners.enterpictureinpicture({ target: first });
-page.listeners.leavepictureinpicture({ target: second });
-page.listeners.enterpictureinpicture({ target: second });
-page.listeners.leavepictureinpicture({ target: first });
-for (const run of page.windowListeners.pagehide) run({});
-for (const run of page.windowListeners.pagehide) run({});
+page.listeners.enterpictureinpicture({ target: first, isTrusted: true });
+page.listeners.enterpictureinpicture({ target: first, isTrusted: true });
+page.listeners.leavepictureinpicture({ target: second, isTrusted: true });
+page.listeners.enterpictureinpicture({ target: second, isTrusted: true });
+page.listeners.leavepictureinpicture({ target: first, isTrusted: true });
+for (const run of page.windowListeners.pagehide) run({ isTrusted: true });
+for (const run of page.windowListeners.pagehide) run({ isTrusted: true });
 out.reports = page.pips();
+const forged = pageWithVideos([first, second]);
+forged.listeners.enterpictureinpicture({ target: first, isTrusted: false });
+forged.listeners.enterpictureinpicture({ target: second, isTrusted: true });
+forged.listeners.leavepictureinpicture({ target: second, isTrusted: false });
+for (const run of forged.windowListeners.pagehide) run({ isTrusted: false });
+out.forged = forged.pips();
+const shown = video("shown", { paused: false });
+const presented = pageWithVideos([shown]);
+shown.webkitPresentationMode = "picture-in-picture";
+presented.listeners.webkitpresentationmodechanged({ target: shown, isTrusted: false });
+out.presented_forged_enter = presented.pips();
+presented.listeners.webkitpresentationmodechanged({ target: shown, isTrusted: true });
+shown.webkitPresentationMode = "inline";
+presented.listeners.webkitpresentationmodechanged({ target: shown, isTrusted: false });
+out.presented = presented.pips();
 process.stdout.write(JSON.stringify(out));
 "#;
 
@@ -1564,6 +1580,13 @@ process.stdout.write(JSON.stringify(out));
                     {"active": true},
                     {"active": true},
                     {"active": false, "unloaded": true}
+                ],
+                "forged": [
+                    {"active": true}
+                ],
+                "presented_forged_enter": [],
+                "presented": [
+                    {"active": true}
                 ]
             })
         );

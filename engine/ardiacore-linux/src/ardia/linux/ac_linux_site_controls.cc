@@ -152,16 +152,49 @@ bool FilterText(std::string_view filter) {
          filter.find_first_of(std::string_view("\n\r\0", 3)) == std::string_view::npos;
 }
 
-bool HidingRule(std::string_view filter) {
-  if (!FilterText(filter)) return false;
-  const size_t marker = filter.find("##");
-  if (marker == std::string_view::npos || marker == 0) return false;
-  for (char c : filter.substr(0, marker)) {
-    if (!HostChar(c)) return false;
+bool StartsWithUnicodeSpace(std::string_view text) {
+  for (const std::string_view space :
+       {"\xC2\xA0", "\xE1\x9A\x80", "\xE2\x80\xAF", "\xE2\x81\x9F", "\xE3\x80\x80", "\xEF\xBB\xBF"}) {
+    if (text.starts_with(space)) return true;
   }
-  const std::string_view selector = filter.substr(marker + 2);
-  if (selector.empty() || std::string_view("+^ \t\f\v").find(selector.front()) != std::string_view::npos) return false;
-  return selector.find_first_of("{}") == std::string_view::npos;
+  return text.size() >= 3 && text.starts_with("\xE2\x80") && static_cast<unsigned char>(text[2]) >= 0x80 &&
+         static_cast<unsigned char>(text[2]) <= 0x8A;
+}
+
+bool InertSelector(std::string_view selector) {
+  if (selector.empty() || selector.front() == '+' || selector.front() == '^' || selector.front() == ' ' ||
+      StartsWithUnicodeSpace(selector))
+    return false;
+  for (char c : selector) {
+    const unsigned char byte = static_cast<unsigned char>(c);
+    if (byte < 0x20 || byte == 0x7f || c == '{' || c == '}') return false;
+  }
+  for (const std::string_view refused : {"\xC2\x85", "\xE2\x80\xA8", "\xE2\x80\xA9", "/*"}) {
+    if (selector.find(refused) != std::string_view::npos) return false;
+  }
+  return true;
+}
+
+std::optional<std::string_view> HidingSelector(std::string_view filter) {
+  if (!FilterText(filter)) return std::nullopt;
+  const size_t marker = filter.find("##");
+  if (marker == std::string_view::npos || marker == 0) return std::nullopt;
+  for (char c : filter.substr(0, marker)) {
+    if (!HostChar(c)) return std::nullopt;
+  }
+  return filter.substr(marker + 2);
+}
+
+bool HidingRule(std::string_view filter) {
+  const std::optional<std::string_view> selector = HidingSelector(filter);
+  return selector && InertSelector(*selector);
+}
+
+bool ListedHidingRule(std::string_view filter) {
+  const std::optional<std::string_view> selector = HidingSelector(filter);
+  if (!selector || selector->empty() || std::string_view("+^ \t\f\v").find(selector->front()) != std::string_view::npos)
+    return false;
+  return selector->find_first_of("{}") == std::string_view::npos;
 }
 
 std::optional<std::vector<std::string>> HidingFilters(const base::DictValue& args, bool rules_only) {
@@ -749,7 +782,7 @@ std::variant<base::Value, Failure> CompleteBlockerCall(const BlockerRequest& req
     if (!value || !value->is_list()) return BadReply("The content blocker gave no hidden elements");
     base::ListValue filters;
     for (const base::Value& filter : value->GetList()) {
-      if (filter.is_string() && HidingRule(filter.GetString())) filters.Append(base::Value(filter.GetString()));
+      if (filter.is_string() && ListedHidingRule(filter.GetString())) filters.Append(base::Value(filter.GetString()));
     }
     return base::Value(std::move(filters));
   }

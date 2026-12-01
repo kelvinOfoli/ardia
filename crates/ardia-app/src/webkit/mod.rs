@@ -2,6 +2,7 @@ pub mod answer;
 pub mod autofill;
 pub mod certs;
 pub mod content_rules;
+pub mod context_menu;
 pub mod downloads;
 pub mod dropdown;
 pub mod link_menu;
@@ -76,6 +77,7 @@ pub enum WebKitEvent {
     },
     Unsaved(bool),
     Message(services::PageMessage),
+    Menu(context_menu::MenuCommand),
 }
 
 pub type WebKitSink = Arc<dyn Fn(TabId, WebKitEvent) + Send + Sync>;

@@ -48,7 +48,7 @@ class CanonicalCookie {
       return nullptr;
     }
     return std::make_unique<CanonicalCookie>(Fields{name, value, *cookie_domain, path, creation_time, expiration_time,
-                                                    last_access_time, creation_time, secure, http_only, same_site,
+                                                    last_access_time, base::Time::Now(), secure, http_only, same_site,
                                                     priority, std::move(partition_key)});
   }
   static std::optional<std::string> CookieDomain(const std::string& host, const std::string& domain_attribute) {

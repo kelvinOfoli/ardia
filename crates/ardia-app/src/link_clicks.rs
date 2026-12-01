@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ardia_engine::{EngineTabId, PageMessage};
@@ -23,19 +22,16 @@ const UNBOUND: Duration = Duration::from_secs(1);
 const BLANK_TABS_KEPT: usize = 8;
 const BLANK_NOTES_KEPT: usize = 8;
 
-static LAST_INPUT: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_INPUT: crate::control_scope::PerScope<Option<Instant>> =
+    crate::control_scope::PerScope::new();
 
 pub fn note_input(at: Instant) {
-    if let Ok(mut last) = LAST_INPUT.lock() {
-        *last = Some(at);
-    }
+    LAST_INPUT.with(|last| *last = Some(at));
 }
 
 pub fn may_hold_activation(now: Instant) -> bool {
     LAST_INPUT
-        .lock()
-        .ok()
-        .and_then(|last| *last)
+        .with(|last| *last)
         .is_some_and(|at| now.saturating_duration_since(at) <= ACTIVATION_LIFESPAN)
 }
 

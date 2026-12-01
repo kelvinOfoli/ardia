@@ -328,7 +328,8 @@ test("publish-engine.sh copies the dSYMs with the framework, packs them before s
   assert.match(source, /^symbols_archive="\$out\/\$\(engine_symbols_name "\$tag"\)"$/m);
   assert.match(source, /^uuids_file="\$out\/\$\(engine_uuids_name "\$tag"\)"$/m);
   assert.match(source, /^assets=\("\$archive" "\$archive\.sha256" "\$symbols_archive" "\$uuids_file" "\$source_archive"\)$/m);
-  assert.match(source, /^run gh release upload "\$tag" -R "\$REPO" --clobber "\$\{assets\[@\]\}"$/m);
+  assert.match(source, /^  run gh release upload "\$tag" -R "\$REPO" --clobber "\$\{assets\[@\]\}"$/m);
+  assert.match(source, /^  run gh release upload "\$tag" -R "\$REPO" "\$\{assets\[@\]\}"$/m);
 });
 
 test("the release names the symbolicate script looks for are the ones publish-engine.sh uploads", () => {

@@ -10,6 +10,7 @@ import {
   utcDay,
   type Counted,
   type DailyCounts,
+  type DailyFacts,
   type DeviceFacts,
   type EventProps,
   type PhoneEvent,
@@ -34,6 +35,7 @@ export type GateDeps = {
   canPost: () => boolean;
   newId: () => string;
   device: () => DeviceFacts;
+  dailyFacts?: () => DailyFacts;
   now: () => number;
   setTimer: (run: () => void, ms: number) => unknown;
   clearTimer: (timer: unknown) => void;
@@ -83,7 +85,7 @@ export function createGate(deps: GateDeps) {
   }
 
   function emitDue(due: DailyCounts | null) {
-    if (due) capture("usage_counts", usageProps(due));
+    if (due) capture("usage_counts", { ...usageProps(due), ...deps.dailyFacts?.() });
   }
 
   function count(field: Counted) {

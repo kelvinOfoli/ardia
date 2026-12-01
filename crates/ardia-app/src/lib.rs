@@ -91,6 +91,8 @@ pub mod menu_swatch;
 pub mod menu_test;
 pub mod menu_tracking;
 pub mod mouse_shortcuts;
+#[cfg(unix)]
+pub mod native_messaging;
 pub mod native_ui;
 pub mod net;
 pub mod new_tab_links;
@@ -151,6 +153,7 @@ pub mod sync_status;
 pub mod system_contrast;
 pub mod system_permissions;
 pub mod system_probe;
+pub mod system_quit;
 pub mod system_setup;
 pub mod system_state;
 pub mod tab_lifecycle;

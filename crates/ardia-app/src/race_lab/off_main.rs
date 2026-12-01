@@ -27,12 +27,50 @@ mod trash {
     use ardia_state::downloads::{Download, DownloadState, TrashRequest};
 
     use super::{Lab, LabOptions};
+    use crate::native_ui::Trashed;
 
     static MOVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    fn pretend_to_move(path: &str) -> bool {
+    fn trash_folder(path: &str) -> std::path::PathBuf {
+        let folder = std::path::Path::new(path)
+            .parent()
+            .expect("parent")
+            .join("Trash");
+        std::fs::create_dir_all(&folder).expect("trash folder");
+        folder
+    }
+
+    fn into_trash(path: &str) -> String {
+        let name = std::path::Path::new(path).file_name().expect("name");
+        let landed = trash_folder(path).join(name);
+        std::fs::rename(path, &landed).expect("moved to the trash");
+        landed.to_string_lossy().into_owned()
+    }
+
+    fn pretend_to_move(path: &str) -> Trashed {
         MOVED.lock().expect("moved").push(path.to_owned());
-        true
+        Trashed::Moved {
+            landed: Some(into_trash(path)),
+        }
+    }
+
+    fn swap_then_trash(path: &str) -> Trashed {
+        std::fs::rename(path, format!("{path}.ours")).expect("swapped out");
+        std::fs::write(path, b"someone else's file").expect("swapped in");
+        Trashed::Moved {
+            landed: Some(into_trash(path)),
+        }
+    }
+
+    fn swap_trash_then_retake(path: &str) -> Trashed {
+        let trashed = swap_then_trash(path);
+        std::fs::write(path, b"a new download").expect("retaken");
+        trashed
+    }
+
+    fn trashed_without_a_place(path: &str) -> Trashed {
+        into_trash(path);
+        Trashed::Moved { landed: None }
     }
 
     fn moved(path: &str) -> bool {
@@ -105,6 +143,135 @@ mod trash {
         std::fs::remove_file(&path).expect("gone");
         assert!(!ask(&lab, request), "the file is gone");
         assert!(!moved(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn trash_finished(
+        lab: &Lab,
+        id: &str,
+        path: &str,
+        move_to_trash: crate::native_ui::MoveToTrash,
+    ) -> bool {
+        finish_in_engine(lab, id, path);
+        let chosen = lab
+            .app
+            .store()
+            .snapshot()
+            .downloads
+            .get(id)
+            .cloned()
+            .expect("row");
+        futures::executor::block_on(
+            lab.app
+                .trash_download_with(TrashRequest { download: chosen }, move_to_trash),
+        )
+        .unwrap_or(false)
+    }
+
+    fn in_the_trash(path: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(trash_folder(path))
+            .expect("trash")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_file_swapped_in_as_the_download_moves_to_the_trash_is_put_back() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-swap-lab");
+        let path = dir.join("a.zip").to_string_lossy().into_owned();
+        let moved = trash_finished(&lab, "trash-d1", &path, swap_then_trash);
+        assert!(!moved, "a swapped-in file moving isn't the download moving");
+        assert_eq!(
+            std::fs::read(&path).expect("put back"),
+            b"someone else's file",
+            "the swapped-in file is back where it was"
+        );
+        assert!(
+            in_the_trash(&path).is_empty(),
+            "nothing is left in the Trash"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_put_back_never_replaces_a_file_that_took_the_path_again() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-retaken-lab");
+        let path = dir.join("b.zip").to_string_lossy().into_owned();
+        let moved = trash_finished(&lab, "trash-d2", &path, swap_trash_then_retake);
+        assert!(!moved);
+        assert_eq!(
+            std::fs::read(&path).expect("kept"),
+            b"a new download",
+            "the file that took the path again is untouched"
+        );
+        assert_eq!(
+            in_the_trash(&path),
+            vec!["b.zip".to_owned()],
+            "the swapped-in file stays in the Trash under its own name"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_move_the_trash_took_without_saying_where_still_counts_as_moved() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-nowhere-lab");
+        let path = dir.join("c.zip").to_string_lossy().into_owned();
+        assert!(
+            trash_finished(&lab, "trash-d3", &path, trashed_without_a_place),
+            "the Trash took the file, so the download isn't reported as left in place"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_put_back_moves_only_the_item_it_saw_in_the_trash() {
+        let dir = scratch("trash-put-back-source");
+        let landed = dir.join("in-trash.zip").to_string_lossy().into_owned();
+        let other = dir.join("other.zip").to_string_lossy().into_owned();
+        let to = dir.join("to.zip").to_string_lossy().into_owned();
+        std::fs::write(&landed, b"an unrelated item that took the Trash name").expect("landed");
+        std::fs::write(&other, b"the item that was seen").expect("other");
+        let seen = ardia_state::downloads::FileIdentity::without_following(&other).expect("seen");
+        assert!(!crate::library_actions::put_back(&landed, seen, &to));
+        assert!(
+            !std::path::Path::new(&to).exists(),
+            "nothing moves to the download's path"
+        );
+        assert_eq!(
+            std::fs::read(&landed).expect("still there"),
+            b"an unrelated item that took the Trash name",
+            "the unrelated item keeps its name in the Trash"
+        );
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_put_back_works_for_the_longest_names_a_folder_allows() {
+        let dir = scratch("trash-put-back-long");
+        let name = format!("{}.zip", "n".repeat(251));
+        let landed = trash_folder(&dir.join("x").to_string_lossy())
+            .join(&name)
+            .to_string_lossy()
+            .into_owned();
+        let to = dir.join(&name).to_string_lossy().into_owned();
+        std::fs::write(&landed, b"the swapped-in file").expect("landed");
+        let seen = ardia_state::downloads::FileIdentity::without_following(&landed).expect("seen");
+        assert!(crate::library_actions::put_back(&landed, seen, &to));
+        assert_eq!(std::fs::read(&to).expect("back"), b"the swapped-in file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -185,6 +352,8 @@ mod trash {
         let request = chosen_from_the_menu(&lab, "trash-s");
         assert!(ask(&lab, request), "the downloaded file moves");
         assert!(moved(&path));
+        assert_eq!(in_the_trash(&path), vec!["s.zip".to_owned()]);
+        assert!(!std::path::Path::new(&path).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

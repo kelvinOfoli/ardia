@@ -278,6 +278,8 @@ struct Recorded {
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
     page_focus_refused: std::collections::HashSet<TabId>,
+    page_frames: HashMap<TabId, ardia_engine::PageFrame>,
+    page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
     extensions: Vec<ExtensionItem>,
@@ -623,6 +625,18 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    pub fn set_page_frame(&self, tab: TabId, frame: Option<ardia_engine::PageFrame>) {
+        let mut recorded = self.recorded.lock();
+        match frame {
+            Some(frame) => recorded.page_frames.insert(tab, frame),
+            None => recorded.page_frames.remove(&tab),
+        };
+    }
+
+    pub fn set_page_overlay(&self, tab: TabId, overlay: crate::window::page_overlays::PageOverlay) {
+        self.recorded.lock().page_overlays.insert(tab, overlay);
     }
 
     pub fn refuse_page_focus(&self, tab: TabId) {
@@ -1350,6 +1364,19 @@ impl UiHost for MockUiHost {
             .suggestion_asks
             .push(SuggestionAsk { url, answer });
         reply
+    }
+
+    fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
+        self.recorded
+            .lock()
+            .page_overlays
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        self.recorded.lock().page_frames.get(tab_id).copied()
     }
 
     fn page_draw_state(

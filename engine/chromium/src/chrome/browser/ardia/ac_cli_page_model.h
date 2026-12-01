@@ -93,6 +93,7 @@ struct DocRead {
   gfx::Vector2dF scroll;
   std::map<int, gfx::RectF> rects;
   std::map<int, gfx::RectF> client;
+  std::set<int> known;
   std::set<int> clickable;
   std::set<int> sensitive;
 };

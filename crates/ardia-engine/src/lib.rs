@@ -234,6 +234,10 @@ pub trait BrowserEngine {
     ) -> Reply<SecretValue>;
 
     fn page_view(&self, view: &NativeView, query: PageViewQuery) -> EngineResult<bool>;
+    fn page_frame(&self, view: &NativeView) -> EngineResult<PageFrame> {
+        let _ = view;
+        Ok(PageFrame::default())
+    }
     fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()>;
 
     fn services<'a>(&'a self, profile_dir: &'a str) -> Services<'a, Self>
@@ -340,7 +344,14 @@ pub trait BrowserEngine {
     }
 
     fn answer_terminate(&self, quit: bool) -> EngineResult<()> {
-        self.global(GlobalCommand::AnswerTerminate { quit })
+        self.answer_terminate_attempt(quit, None)
+    }
+
+    fn answer_terminate_attempt(&self, quit: bool, attempt: Option<&str>) -> EngineResult<()> {
+        self.global(GlobalCommand::AnswerTerminate {
+            quit,
+            attempt: attempt.map(str::to_owned),
+        })
     }
 
     fn resolve_close_with_downloads(&self, request: u64, close_anyway: bool) -> EngineResult<()> {
@@ -575,6 +586,17 @@ pub trait BrowserEngine {
                 username: username.map(str::to_owned),
             },
         )
+    }
+
+    fn resolve_shown_password_prompt(
+        &self,
+        tab: EngineTabId,
+        _shown: &PasswordPrompt,
+        action: PasswordPromptAction,
+        username: Option<&str>,
+        password: Option<&str>,
+    ) -> EngineResult<()> {
+        self.resolve_password_prompt(tab, action, username, password)
     }
 
     fn resolve_autofill_prompt(
