@@ -261,11 +261,10 @@ pub mod desktop {
                     SW_SHOWNORMAL,
                 )
             };
-            let opened = (shown as isize) > 32;
-            if !opened {
+            if (shown as isize) <= 32 {
                 log::warn!("[system] Windows' Default Apps settings didn't open");
             }
-            opened || self.is_default_browser()
+            self.is_default_browser()
         }
 
         fn in_dock(&self) -> Option<bool> {
@@ -314,9 +313,34 @@ pub mod background {
         }
     }
 
+    const FIRST_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+    const CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+    const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
     pub fn probed() -> OnboardingSystem {
         refresh();
-        PROBED.lock().unwrap_or_default()
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(answer) = *PROBED.lock() {
+                return answer;
+            }
+            if started.elapsed() >= FIRST_ANSWER_WAIT || !PROBING.load(Ordering::Acquire) {
+                return OnboardingSystem::default();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    fn confirmed_default(calls: &PlatformSystem) -> bool {
+        use super::SystemCalls;
+        let started = std::time::Instant::now();
+        while started.elapsed() < CONFIRM_WAIT {
+            if calls.is_default_browser() {
+                return true;
+            }
+            std::thread::sleep(CONFIRM_EVERY);
+        }
+        false
     }
 
     pub fn apply(
@@ -331,7 +355,11 @@ pub mod background {
                 let calls = PlatformSystem;
                 let before = super::probe(&calls);
                 let applied = super::apply(&calls, choice, before, allowed);
-                if applied.became_default
+                let asked_for_trial =
+                    allowed && choice.set_default && choice.trial && !before.is_default;
+                let became_default = applied.became_default
+                    || (cfg!(windows) && asked_for_trial && confirmed_default(&calls));
+                if became_default
                     && choice.trial
                     && let Some(dir) = data_dir
                 {
