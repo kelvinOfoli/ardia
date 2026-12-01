@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::{Mutex, RwLock};
@@ -18,6 +18,7 @@ thread_local! {
 pub struct Scope {
     id: u64,
     pub(crate) period: RwLock<Option<Consent>>,
+    pub(crate) period_since_ms: AtomicI64,
     pub(crate) client: RwLock<Option<Arc<Client>>>,
     pub(crate) journeys: Mutex<Option<crate::journeys::Book>>,
 }
@@ -27,6 +28,7 @@ impl Scope {
         Scope {
             id,
             period: RwLock::new(None),
+            period_since_ms: AtomicI64::new(0),
             client: RwLock::new(None),
             journeys: Mutex::new(None),
         }

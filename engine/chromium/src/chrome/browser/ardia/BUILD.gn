@@ -203,6 +203,7 @@ source_set("ardia") {
     "//components/strings",
     "//components/update_client",
     "//components/url_matcher",
+    "//components/webapps/isolated_web_apps:scheme",
     "//components/tab_groups",
     "//components/tabs:public",
     "//content/public/browser",

@@ -148,7 +148,7 @@ bool MemorySaverKeepsPage(const performance_manager::PageNode* page) {
   if (!PageVetoed(page)) {
     return false;
   }
-  CountForApp(EngineCount::kMemorySaverKeptPageRecheck);
+  CountForApp(EngineCount::kMemorySaverKeptPageRearm);
   return true;
 }
 

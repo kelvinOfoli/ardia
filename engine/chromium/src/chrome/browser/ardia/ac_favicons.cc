@@ -32,13 +32,14 @@
 #include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/keyed_service/core/service_access_type.h"
+#include "components/webapps/isolated_web_apps/scheme.h"
 #include "content/public/common/url_constants.h"
 #include "extensions/common/constants.h"
 #include "ui/gfx/image/image.h"
 #include "url/gurl.h"
 
 namespace favicon {
-void ArdiaRunWithoutRecovery(base::FunctionRef<void()> run);
+bool ArdiaRunWithoutRecovery(base::FunctionRef<void()> run);
 }
 
 namespace ardia {
@@ -106,14 +107,14 @@ class ReadWithoutRecovery : public history::HistoryDBTask {
 
   bool RunOnDBThread(history::HistoryBackend* backend,
                      history::HistoryDatabase* db) override {
-    favicon::ArdiaRunWithoutRecovery(
+    failed_ = favicon::ArdiaRunWithoutRecovery(
         [&] { found_ = std::move(read_).Run(backend); });
     return true;
   }
 
   void DoneRunOnMainThread() override {
     std::move(done_).Run(
-        found_.empty()
+        failed_ || found_.empty()
             ? favicon_base::FaviconRawBitmapResult()
             : favicon_base::ResizeFaviconBitmapResult(size_, found_));
   }
@@ -124,11 +125,13 @@ class ReadWithoutRecovery : public history::HistoryDBTask {
   favicon_base::FaviconRawBitmapCallback done_;
   scoped_refptr<base::SequencedTaskRunner> reply_runner_;
   std::vector<favicon_base::FaviconRawBitmapResult> found_;
+  bool failed_ = false;
 };
 
 bool DrawnWithoutTheDatabase(const GURL& page) {
   return page.SchemeIs(content::kChromeUIScheme) ||
-         page.SchemeIs(extensions::kExtensionScheme);
+         page.SchemeIs(extensions::kExtensionScheme) ||
+         page.SchemeIs(webapps::kIsolatedAppScheme);
 }
 
 GURL StoredPageFor(const GURL& page) {
@@ -163,11 +166,10 @@ class Source {
     }
     Read(base::BindOnce(
              [](GURL page, favicon_base::IconTypeSet types, int size,
-                bool fallback_to_host, history::HistoryBackend* backend) {
-               return backend->GetFaviconsForURL(page, types, {size},
-                                                 fallback_to_host);
+                history::HistoryBackend* backend) {
+               return backend->GetFaviconsForURL(page, types, {size}, false);
              },
-             StoredPageFor(page), types, size, fallback_to_host),
+             StoredPageFor(page), types, size),
          size, std::move(done));
   }
 

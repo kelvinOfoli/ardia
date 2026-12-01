@@ -304,59 +304,134 @@ fn a_new_tab_with_nothing_saved_isnt_counted_as_missing_its_history() {
     app.begin_shutdown();
 }
 
-#[test]
-fn the_engines_kept_frame_and_memory_saver_counts_are_added_under_the_consent_they_arrived_in() {
-    let sharing = sharing_on("engine-counts");
+fn engine_counts_app(launch: &str) -> (Arc<MockBrowserEngine>, Arc<AppCoordinator>) {
     let engine = Arc::new(MockBrowserEngine::started());
     let store = Arc::new(BrowserStore::in_memory(
         BrowserState::from_session(
             SessionData::fresh(LoadOptions::default()),
             1_795_000_000_000,
         ),
-        IdGen::with_launch("engine-counts"),
+        IdGen::with_launch(launch),
     ));
     let shared: Arc<dyn BrowserEngine> = engine.clone();
     let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
     app.set_waker(|| {});
     app.start();
     pump(&app);
+    (engine, app)
+}
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+fn engine_counts(at: serde_json::Value, counts: serde_json::Value) -> ardia_engine::EngineEvent {
+    ardia_engine::EngineEvent::Service(ardia_engine::ServiceEvent {
+        topic: "engine.counts".into(),
+        profile: None,
+        off_the_record: false,
+        payload: json!({ "at": at, "counts": counts }),
+    })
+}
+
+fn after_a_tick() -> u64 {
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let at = wall_ms();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    at
+}
+
+#[test]
+fn the_engines_kept_frame_and_memory_saver_counts_are_added_under_the_consent_they_arrived_in() {
+    let sharing = sharing_on("engine-counts");
+    let (engine, app) = engine_counts_app("engine-counts");
     let taken = || ardia_telemetry::counts::take(sharing.on.as_ref());
     let _ = taken();
-    let counts = |counts: serde_json::Value| {
-        ardia_engine::EngineEvent::Service(ardia_engine::ServiceEvent {
-            topic: "engine.counts".into(),
-            profile: None,
-            off_the_record: false,
-            payload: json!({ "counts": counts }),
-        })
-    };
-    engine.emit(counts(json!({
-        "keptFramesHeld": 3,
-        "keptFramesReleasedAtLimit": 1,
-        "keptFramesReleasedUnderPressure": 2,
-        "memorySaverKeptPageRechecks": 4,
-        "somethingElse": 9,
-    })));
-    engine.emit(counts(json!({ "keptFramesHeld": 2 })));
+    let at = after_a_tick();
+    engine.emit(engine_counts(
+        json!(at),
+        json!({
+            "keptFramesHeld": 3,
+            "keptFramesReleasedAtLimit": 1,
+            "keptFramesReleasedUnderPressure": 2,
+            "memorySaverKeptPageRearms": 4,
+            "somethingElse": 9,
+        }),
+    ));
+    engine.emit(engine_counts(
+        json!(at as f64 + 0.25),
+        json!({ "keptFramesHeld": 2 }),
+    ));
     pump(&app);
     let sent = taken();
     assert_eq!(field(&sent, "kept_frames_held"), 5);
     assert_eq!(field(&sent, "kept_frames_released_at_limit"), 1);
     assert_eq!(field(&sent, "kept_frames_released_under_pressure"), 2);
-    assert_eq!(field(&sent, "memory_saver_kept_tab_rechecks"), 4);
+    assert_eq!(field(&sent, "memory_saver_kept_tab_rearms"), 4);
     assert!(!sent.contains_key("somethingElse"));
-    engine.emit(counts(json!({
-        "keptFramesHeld": -1,
-        "keptFramesReleasedAtLimit": "7",
-        "keptFramesReleasedUnderPressure": 1e12,
-        "memorySaverKeptPageRechecks": u64::MAX,
-    })));
-    engine.emit(counts(json!(["keptFramesHeld"])));
+    engine.emit(engine_counts(
+        json!(at),
+        json!({
+            "keptFramesHeld": -1,
+            "keptFramesReleasedAtLimit": "7",
+            "keptFramesReleasedUnderPressure": 1e12,
+            "memorySaverKeptPageRearms": u64::MAX,
+        }),
+    ));
+    engine.emit(engine_counts(json!(at), json!(["keptFramesHeld"])));
+    engine.emit(engine_counts(json!("soon"), json!({ "keptFramesHeld": 1 })));
+    engine.emit(ardia_engine::EngineEvent::Service(
+        ardia_engine::ServiceEvent {
+            topic: "engine.counts".into(),
+            profile: None,
+            off_the_record: false,
+            payload: json!({ "counts": { "keptFramesHeld": 1 } }),
+        },
+    ));
     pump(&app);
     let sent = taken();
     assert_eq!(field(&sent, "kept_frames_held"), 0);
     assert_eq!(field(&sent, "kept_frames_released_at_limit"), 0);
     assert_eq!(field(&sent, "kept_frames_released_under_pressure"), 0);
-    assert_eq!(field(&sent, "memory_saver_kept_tab_rechecks"), 10_000);
+    assert_eq!(field(&sent, "memory_saver_kept_tab_rearms"), 10_000);
+    app.begin_shutdown();
+}
+
+#[test]
+fn an_engine_count_made_while_sharing_was_off_is_dropped_when_it_arrives_after_sharing_turns_on() {
+    let sharing = sharing_on("engine-counts-gap");
+    let (engine, app) = engine_counts_app("engine-counts-gap");
+    sharing
+        .client
+        .set_sharing(false, ardia_telemetry::SharingSource::Settings, None);
+    let while_off = after_a_tick();
+    sharing
+        .client
+        .set_sharing(true, ardia_telemetry::SharingSource::Settings, None);
+    let on = ardia_telemetry::consent_now();
+    assert!(on.is_some(), "sharing is back on");
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+    engine.emit(engine_counts(
+        json!(while_off),
+        json!({ "keptFramesHeld": 1, "memorySaverKeptPageRearms": 1 }),
+    ));
+    pump(&app);
+    let sent = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(
+        field(&sent, "kept_frames_held"),
+        0,
+        "a hold made while sharing was off never counts under the period that began after it"
+    );
+    assert_eq!(field(&sent, "memory_saver_kept_tab_rearms"), 0);
+    let since_on = after_a_tick();
+    engine.emit(engine_counts(
+        json!(since_on),
+        json!({ "keptFramesHeld": 1 }),
+    ));
+    pump(&app);
+    let sent = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&sent, "kept_frames_held"), 1);
     app.begin_shutdown();
 }

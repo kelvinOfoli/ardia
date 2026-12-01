@@ -141,7 +141,20 @@ pub(crate) fn publish_period_in(scope: &Scope, sharing: bool, epoch: Option<&str
     let mut current = scope.period.write();
     let changed = *current != next;
     *current = next;
+    if changed {
+        scope
+            .period_since_ms
+            .store(crate::ids::now_ms(), std::sync::atomic::Ordering::SeqCst);
+    }
     changed
+}
+
+pub fn period_began_ms() -> i64 {
+    scope::here(|scope| {
+        scope
+            .period_since_ms
+            .load(std::sync::atomic::Ordering::SeqCst)
+    })
 }
 
 pub(crate) fn notify_period_change() {

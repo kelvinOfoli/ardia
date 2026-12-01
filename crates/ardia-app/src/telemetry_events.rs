@@ -1407,10 +1407,7 @@ const ENGINE_COUNTS: [(&str, &str); 4] = [
         "keptFramesReleasedUnderPressure",
         "kept_frames_released_under_pressure",
     ),
-    (
-        "memorySaverKeptPageRechecks",
-        "memory_saver_kept_tab_rechecks",
-    ),
+    ("memorySaverKeptPageRearms", "memory_saver_kept_tab_rearms"),
 ];
 
 const MOST_PER_ENGINE_COUNT: u64 = 10_000;
@@ -1419,6 +1416,16 @@ pub(crate) fn note_engine_counts(payload: &Value) {
     let Some(counts) = payload.get("counts").and_then(Value::as_object) else {
         return;
     };
+    let Some(at) = payload
+        .get("at")
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite())
+    else {
+        return;
+    };
+    if at <= ardia_telemetry::consent::period_began_ms() as f64 {
+        return;
+    }
     for (key, field) in ENGINE_COUNTS {
         if let Some(by) = counts.get(key).and_then(Value::as_u64) {
             ardia_telemetry::counts::add(field, by.min(MOST_PER_ENGINE_COUNT));
