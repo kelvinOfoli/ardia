@@ -131,11 +131,48 @@ impl ProfileMap {
     }
 
     pub fn forget(&mut self, profile: &ProfileId) {
-        if let Some(engine_profile) = self.engine.remove(profile)
-            && !self.engine.values().any(|other| *other == engine_profile)
-        {
+        let Some(engine_profile) = self.engine.remove(profile) else {
+            return;
+        };
+        let mut remaining: Vec<ProfileId> = self
+            .engine
+            .iter()
+            .filter(|&(_, id)| *id == engine_profile)
+            .map(|(other, _)| other.clone())
+            .collect();
+        if remaining.is_empty() {
             self.owners.remove(&engine_profile);
+            return;
         }
+        let dropped = ProfileOwner::of(profile);
+        if self.owners.get(&engine_profile) == Some(&dropped) {
+            remaining.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            let next = remaining
+                .iter()
+                .find(|other| other.is_incognito() == profile.is_incognito())
+                .or_else(|| remaining.first())
+                .expect("remaining is non-empty");
+            self.owners.insert(engine_profile, ProfileOwner::of(next));
+        }
+    }
+
+    pub fn forget_engine(&mut self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
+        let mut forgotten: Vec<ProfileId> = self
+            .engine
+            .iter()
+            .filter(|&(_, id)| *id == engine_profile)
+            .map(|(profile, _)| profile.clone())
+            .collect();
+        forgotten.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        for profile in &forgotten {
+            self.engine.remove(profile);
+        }
+        self.owners.remove(&engine_profile);
+        forgotten
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&ProfileId, EngineProfileId)> {
+        self.engine.iter().map(|(profile, id)| (profile, *id))
     }
 
     pub fn engine_of(&self, profile: &ProfileId) -> Option<EngineProfileId> {
@@ -229,5 +266,28 @@ mod tests {
         assert_eq!(map.remove_right(&3), Some("a"));
         assert_eq!(map.remove_left(&"c"), Some(2));
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn forgetting_the_owner_of_a_shared_engine_profile_reassigns_ownership() {
+        let mut map = ProfileMap::default();
+        let work = ProfileId::new("work");
+        let side = ProfileId::new("side");
+        map.insert(work.clone(), engine_profile(5));
+        map.insert(side.clone(), engine_profile(5));
+        assert_eq!(
+            map.owner(engine_profile(5)),
+            Some(&ProfileOwner::Regular(side.clone()))
+        );
+        map.forget(&side);
+        assert_eq!(map.engine_of(&side), None);
+        assert_eq!(map.engine_of(&work), Some(engine_profile(5)));
+        assert_eq!(
+            map.owner(engine_profile(5)),
+            Some(&ProfileOwner::Regular(work.clone())),
+            "a surviving shared space inherits ownership instead of leaving a dead owner"
+        );
+        map.forget(&work);
+        assert_eq!(map.owner(engine_profile(5)), None);
     }
 }

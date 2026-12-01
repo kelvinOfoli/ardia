@@ -80,6 +80,18 @@ impl BlockerBook {
     pub fn session_filters(&self, profile: &ProfileId) -> &[String] {
         self.session.get(profile).map_or(&[], Vec::as_slice)
     }
+
+    pub(crate) fn forget_profile(&mut self, profile: EngineProfileId) {
+        self.loaded.remove(&profile);
+        self.pages.remove(&profile);
+        self.windows.remove(&profile);
+        self.locks.remove(&profile);
+        self.uses.remove(&profile);
+        self.waiting.retain(|id| *id != profile);
+        if self.default_profile == Some(profile) {
+            self.default_profile = None;
+        }
+    }
 }
 
 pub fn is_blocked_page(url: &str) -> bool {

@@ -219,6 +219,7 @@ bool gScrollObserverWanted = false;
 std::atomic<bool> gGuardInstalled{false};
 
 NSString *const kBadArgument = @"ArdiaBadArgument";
+NSString *const kUnknownProfile = @"ArdiaUnknownProfile";
 
 [[noreturn]] void Bad(NSString *what) {
   @throw [NSException exceptionWithName:kBadArgument reason:what userInfo:nil];
@@ -980,8 +981,14 @@ ArdiaCoreTab *NeedTab(NSDictionary *args, NSString *key) {
 }
 
 ArdiaCoreProfile *NeedProfile(NSDictionary *args, NSString *key) {
-  ArdiaCoreProfile *profile = ProfileFor(Ident(args, key));
-  if (!profile) Bad([NSString stringWithFormat:@"%@ is not a loaded profile", key]);
+  const uint64_t ident = Ident(args, key);
+  if (!ident) Bad([NSString stringWithFormat:@"%@ must be a profile id", key]);
+  ArdiaCoreProfile *profile = ProfileFor(ident);
+  if (!profile) {
+    @throw [NSException exceptionWithName:kUnknownProfile
+                                   reason:[NSString stringWithFormat:@"%@ is not a loaded profile", key]
+                                 userInfo:nil];
+  }
   return profile;
 }
 
@@ -1759,6 +1766,10 @@ ArdiaBridgeStatus Guarded(Body body) {
     @try {
       return body();
     } @catch (NSException *exception) {
+      if ([exception.name isEqualToString:kUnknownProfile]) {
+        NSLog(@"[ardia-engine] unknown profile: %@", exception.reason);
+        return ARDIA_BRIDGE_UNKNOWN_PROFILE;
+      }
       if ([exception.name isEqualToString:kBadArgument]) {
         NSLog(@"[ardia-engine] bad argument: %@", exception.reason);
         return ARDIA_BRIDGE_BAD_ARGUMENT;

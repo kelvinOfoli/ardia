@@ -3199,3 +3199,231 @@ fn a_quit_that_can_still_be_cancelled_leaves_the_update_retries_running() {
         "only the engine's committed shutdown stops the channel switch's retries"
     );
 }
+
+#[test]
+fn deleting_a_space_that_shares_data_keeps_the_surviving_space_working() {
+    use ardia_state::model::TabPin;
+    let h = Harness::new();
+    let window = h.window();
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("work profile");
+    let side = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Side".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("side profile");
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: side.clone(),
+            with: work.clone(),
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work.clone(),
+        })
+        .unwrap();
+    let work_tab = h.open(&window, "https://work.example/");
+    assert!(h.app.engine_tab(&work_tab).is_some());
+    let shared_engine = h.app.engine_profile(&work).expect("work loaded");
+
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: side.clone(),
+        })
+        .unwrap();
+    let pinned = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some("https://pinned.example/".into()),
+                profile: Some(side.clone()),
+                pin: Some(TabPin::Row),
+                ..NewTab::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    h.pump();
+    assert_eq!(h.app.engine_profile(&side), Some(shared_engine));
+
+    h.app
+        .dispatch_action(Action::DeleteProfile { profile: work })
+        .unwrap();
+    h.pump();
+
+    assert!(
+        h.engine.profile_info(shared_engine).is_ok(),
+        "deleting one space must not delete the Chromium profile still shared by another space"
+    );
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: side,
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ActivateTab {
+            tab: pinned.clone(),
+        })
+        .unwrap();
+    h.pump();
+    assert!(
+        h.app.engine_tab(&pinned).is_some(),
+        "pinned tab in the surviving shared space must still open"
+    );
+    let search = h.open(&window, "https://www.google.com/search?q=ardia");
+    assert!(
+        h.app.engine_tab(&search).is_some(),
+        "search in the surviving shared space must still open"
+    );
+}
+
+#[test]
+fn a_shared_space_recovers_when_its_cached_engine_profile_dies_and_when_its_data_sharing_changes() {
+    use ardia_state::model::TabPin;
+    let h = Harness::new();
+    let window = h.window();
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("work profile");
+    let side = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Side".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("side profile");
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: side.clone(),
+            with: work,
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: side.clone(),
+        })
+        .unwrap();
+    let pinned = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some("https://pinned.example/".into()),
+                profile: Some(side.clone()),
+                pin: Some(TabPin::Row),
+                ..NewTab::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    h.pump();
+    let stale = h.app.engine_profile(&side).expect("side loaded");
+
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: ProfileId::default_profile(),
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::SleepTabs {
+            tabs: vec![pinned.clone()],
+        })
+        .unwrap();
+    h.pump();
+    h.engine.release_profile(stale).unwrap();
+
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: side,
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ActivateTab {
+            tab: pinned.clone(),
+        })
+        .unwrap();
+    h.pump();
+    assert!(
+        h.app.engine_tab(&pinned).is_some(),
+        "activating a pinned tab must recover from a dead cached engine profile"
+    );
+    let search = h.open(&window, "https://www.google.com/search?q=ardia");
+    assert!(
+        h.app.engine_tab(&search).is_some(),
+        "search must recover from a dead cached engine profile"
+    );
+
+    let separate = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Separate".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("separate profile");
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: separate.clone(),
+        })
+        .unwrap();
+    let before_share = h.open(&window, "https://separate.example/");
+    let old_engine = h.app.engine_profile(&separate).expect("separate loaded");
+    let personal_engine = h
+        .app
+        .engine_profile(&ProfileId::default_profile())
+        .expect("personal loaded");
+    assert_ne!(old_engine, personal_engine);
+
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: separate.clone(),
+            with: ProfileId::default_profile(),
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.app.engine_profile(&separate),
+        Some(personal_engine),
+        "sharing data with another space must switch the bound engine profile"
+    );
+    assert!(
+        h.app.engine_tab(&before_share).is_some(),
+        "active tab must rematerialize on the newly shared engine profile"
+    );
+}

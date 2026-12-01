@@ -1046,10 +1046,19 @@ impl AppCoordinator {
             .map(|tab| tab.profile_id.clone())
             .into_iter()
             .chain(state.window(window.as_str()).map(|w| w.profile_id.clone()));
+        let owner_folder = state
+            .profiles
+            .contains_key(&owner)
+            .then(|| state.engine_profile(&owner));
         let bridge = self.bridge.lock();
         let shares = |profile: &ProfileId| {
             *profile == owner
                 || engine_profile.is_some_and(|id| bridge.profiles.engine_of(profile) == Some(id))
+                || owner_folder.as_deref().is_some_and(|folder| {
+                    !profile.is_incognito()
+                        && state.profiles.contains_key(profile)
+                        && state.engine_profile(profile) == folder
+                })
         };
         let chosen = candidates.into_iter().find(|profile| shares(profile));
         drop(bridge);
@@ -1078,6 +1087,10 @@ impl AppCoordinator {
                     .first()
                     .and_then(|window| state.window(window.as_str()))
                     .map(|window| window.profile_id.clone());
+                let owner_folder = state
+                    .profiles
+                    .contains_key(owner)
+                    .then(|| state.engine_profile(owner));
                 let bridge = self.bridge.lock();
                 let front = focused
                     .into_iter()
@@ -1086,6 +1099,11 @@ impl AppCoordinator {
                         profile == owner
                             || (engine_profile.is_some()
                                 && bridge.profiles.engine_of(profile) == engine_profile)
+                            || owner_folder.as_deref().is_some_and(|folder| {
+                                !profile.is_incognito()
+                                    && state.profiles.contains_key(profile)
+                                    && state.engine_profile(profile) == folder
+                            })
                     });
                 drop(bridge);
                 match front {

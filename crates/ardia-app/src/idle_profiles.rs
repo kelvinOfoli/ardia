@@ -346,6 +346,15 @@ impl AppCoordinator {
             .filter(|profile| state.engine_profile(profile) == folder)
             .cloned()
             .collect();
+        if self
+            .bridge
+            .lock()
+            .profile_waits
+            .iter()
+            .any(|waiting| profiles.contains(waiting))
+        {
+            return UnloadOutcome::Busy("loading".into());
+        }
         let shown: HashSet<TabId> = crate::tab_lifecycle::shown_everywhere(&state);
         let hosted: Vec<(TabId, EngineTabId)> = self
             .bridge
@@ -410,15 +419,18 @@ impl AppCoordinator {
         if status == "busy" {
             return UnloadOutcome::Busy("engine".into());
         }
-        {
-            let mut bridge = self.bridge.lock();
-            for (profile, _) in &ids {
-                bridge.profiles.forget(profile);
-                bridge.profile_paths.remove(profile);
-                bridge.history_loaded.remove(profile);
+        self.forget_engine_profile(engine_profile);
+        for (profile, other_id) in &ids {
+            if *other_id != engine_profile {
+                self.forget_profile_binding(profile);
             }
-            bridge.lifecycle.profiles.unloaded.insert(folder.to_owned());
         }
+        self.bridge
+            .lock()
+            .lifecycle
+            .profiles
+            .unloaded
+            .insert(folder.to_owned());
         ardia_telemetry::counts::count("profiles_unloaded");
         log::info!("an idle profile was unloaded to save memory");
         UnloadOutcome::Unloaded
@@ -479,6 +491,11 @@ impl AppCoordinator {
                     in_use.insert(state.engine_profile(&listed.profile_id));
                 }
             }
+            for waiting in &bridge.profile_waits {
+                if state.profiles.contains_key(waiting) {
+                    in_use.insert(state.engine_profile(waiting));
+                }
+            }
         }
         let releasing: Vec<String> = {
             let mut bridge = self.bridge.lock();
@@ -495,15 +512,24 @@ impl AppCoordinator {
             releasing
         };
         for folder in releasing {
-            for (profile, engine_profile) in self.engine_ids_of(state, &folder) {
-                if let Err(problem) = engine.release_profile(engine_profile) {
-                    log::debug!("{profile} stayed loaded: {problem}");
-                    continue;
+            let mut unique: Vec<EngineProfileId> = Vec::new();
+            for (_, engine_profile) in self.engine_ids_of(state, &folder) {
+                if !unique.contains(&engine_profile) {
+                    unique.push(engine_profile);
                 }
-                let mut bridge = self.bridge.lock();
-                bridge.profiles.forget(&profile);
-                bridge.profile_paths.remove(&profile);
-                bridge.history_loaded.remove(&profile);
+            }
+            for engine_profile in unique {
+                match engine.release_profile(engine_profile) {
+                    Ok(()) => {
+                        self.forget_engine_profile(engine_profile);
+                    }
+                    Err(problem) if problem.is_gone() => {
+                        self.forget_engine_profile(engine_profile);
+                    }
+                    Err(problem) => {
+                        log::debug!("{engine_profile} stayed loaded: {problem}");
+                    }
+                }
             }
         }
     }
@@ -708,5 +734,308 @@ mod tests {
         );
         assert!(idle.ready(&loaded, &set(&[]), 11 * 60_000, None).is_empty());
         assert!(!idle.due("work", 11 * 60_000, delay));
+    }
+
+    #[test]
+    fn releasing_unused_shared_data_profile_keeps_both_spaces_working_for_pins_and_search() {
+        use ardia_state::actions::{Action, NewTab};
+        use ardia_state::model::TabPin;
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let window = app.store().snapshot().window_order[0].clone();
+        let personal = ProfileId::default_profile();
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("work profile");
+        let side = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Side".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("side profile");
+        app.dispatch_action(Action::ShareProfileData {
+            profile: side.clone(),
+            with: work.clone(),
+        })
+        .unwrap();
+        world.pump();
+
+        app.dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work.clone(),
+        })
+        .unwrap();
+        let work_tab = app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some("https://work.example/".into()),
+                    profile: Some(work.clone()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        world.pump();
+        assert!(app.engine_tab(&work_tab).is_some());
+
+        app.dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: side.clone(),
+        })
+        .unwrap();
+        let pinned = app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some("https://pinned.example/".into()),
+                    profile: Some(side.clone()),
+                    pin: Some(TabPin::Row),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        world.pump();
+        assert!(app.engine_tab(&pinned).is_some());
+
+        app.dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: personal,
+        })
+        .unwrap();
+        let shared_tabs: Vec<TabId> = app
+            .store()
+            .snapshot()
+            .tabs
+            .values()
+            .filter(|t| t.profile_id == work || t.profile_id == side)
+            .map(|t| t.id.clone())
+            .collect();
+        app.dispatch_action(Action::CloseTabs {
+            tabs: shared_tabs,
+            last_closes_window: false,
+        })
+        .unwrap();
+        world.pump();
+        assert!(
+            app.store().snapshot().tab(pinned.as_str()).is_some(),
+            "closing a pinned tab unloads it while keeping the pin in the sidebar"
+        );
+        assert!(
+            app.engine_tab(&pinned).is_none(),
+            "pinned tab must be unloaded before releasing the unused shared profile"
+        );
+
+        app.tend_profiles(
+            &app.store().snapshot(),
+            ardia_state::store::now_ms() + RELEASE_EVERY_MS + 1,
+        );
+        world.pump();
+        assert!(
+            app.engine_profile(&work).is_none() && app.engine_profile(&side).is_none(),
+            "releasing an unused shared folder must forget every space mapped to it"
+        );
+
+        app.dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: side.clone(),
+        })
+        .unwrap();
+        world.pump();
+        app.dispatch_action(Action::ActivateTab {
+            tab: pinned.clone(),
+        })
+        .unwrap();
+        world.pump();
+        assert!(
+            app.engine_tab(&pinned).is_some(),
+            "pinned tab in shared space must open after unused profile release"
+        );
+        assert!(
+            app.service_profile_dir(&side).is_some(),
+            "shared space must have a service profile dir for search suggestions"
+        );
+        let search = app
+            .dispatch_action(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://www.google.com/search?q=ardia".into()),
+                    profile: Some(side),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        world.pump();
+        assert!(
+            app.engine_tab(&search).is_some(),
+            "search in shared space must open after unused profile release"
+        );
+    }
+
+    #[test]
+    fn unloading_a_shared_profile_reopens_cleanly_and_waits_for_a_loading_sibling() {
+        use ardia_state::actions::{Action, NewTab};
+        use ardia_state::model::TabPin;
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let window = app.store().snapshot().window_order[0].clone();
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("work profile");
+        let side = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Side".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("side profile");
+        app.dispatch_action(Action::ShareProfileData {
+            profile: side.clone(),
+            with: work.clone(),
+        })
+        .unwrap();
+        app.dispatch_action(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("memorySaver", true)
+                .set("unloadProfilesAfter", "5m"),
+            from_sync: false,
+        })
+        .unwrap();
+        world.pump();
+
+        let delay = 5 * 60_000;
+        let folder = app.store().snapshot().engine_profile(&work);
+        assert!(app.resolve_profile(&work).is_some());
+        world.pump();
+        app.bridge.lock().profile_waits.insert(side.clone());
+        app.check_idle_profiles(&app.store().snapshot(), 1_000_000);
+        assert_eq!(
+            app.unload_idle_profile(&folder, 1_000_000 + delay, false),
+            UnloadOutcome::Busy("loading".into()),
+            "a shared folder must not unload while a sibling space is loading it"
+        );
+        app.bridge.lock().profile_waits.remove(&side);
+
+        assert!(app.resolve_profile(&side).is_some());
+        world.pump();
+        app.check_idle_profiles(&app.store().snapshot(), 2_000_000);
+        app.check_idle_profiles(&app.store().snapshot(), 2_000_000 + delay);
+        assert!(app.engine_profile(&work).is_none());
+        assert!(app.engine_profile(&side).is_none());
+
+        app.dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: side.clone(),
+        })
+        .unwrap();
+        let pinned = app
+            .dispatch_action(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://pinned.example/".into()),
+                    profile: Some(side),
+                    pin: Some(TabPin::Row),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        world.pump();
+        assert!(app.engine_tab(&pinned).is_some());
+    }
+
+    #[test]
+    fn a_space_recovering_from_failed_profile_loads_opens_pinned_tabs_and_search() {
+        use ardia_state::actions::{Action, NewTab};
+        use ardia_state::model::TabPin;
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let window = app.store().snapshot().window_order[0].clone();
+        let side = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Side".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("side profile");
+        app.dispatch_action(Action::ShareProfileData {
+            profile: side.clone(),
+            with: ProfileId::default_profile(),
+        })
+        .unwrap();
+        world.pump();
+
+        for _ in 0..4 {
+            app.profile_ready(
+                &side,
+                Err(ardia_engine::EngineError::failed("transient failure")),
+            );
+        }
+
+        app.dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: side.clone(),
+        })
+        .unwrap();
+        let pinned = app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some("https://pinned.example/".into()),
+                    profile: Some(side.clone()),
+                    pin: Some(TabPin::Row),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        world.pump();
+        assert!(
+            app.engine_tab(&pinned).is_some(),
+            "pinned tab must open after earlier transient profile load failures"
+        );
+        let search = app
+            .dispatch_action(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://www.google.com/search?q=ardia".into()),
+                    profile: Some(side),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        world.pump();
+        assert!(
+            app.engine_tab(&search).is_some(),
+            "search must open after earlier transient profile load failures"
+        );
     }
 }

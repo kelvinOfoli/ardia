@@ -270,11 +270,18 @@ pub(crate) fn take_text(text: *mut c_char) -> Option<String> {
 }
 
 pub(crate) fn status_error(status: ffi::Status, gone: impl FnOnce() -> EngineError) -> EngineError {
+    status_error_with(status, |_| gone())
+}
+
+pub(crate) fn status_error_with(
+    status: ffi::Status,
+    gone: impl FnOnce(ffi::Status) -> EngineError,
+) -> EngineError {
     match status {
         ffi::NOT_LOADED => EngineError::NotLoaded("the ArdiaCore classes aren't loaded".into()),
         ffi::NOT_STARTED => EngineError::NotStarted,
         ffi::WRONG_THREAD => EngineError::WrongThread,
-        ffi::UNKNOWN_WINDOW | ffi::UNKNOWN_TAB | ffi::UNKNOWN_PROFILE => gone(),
+        ffi::UNKNOWN_WINDOW | ffi::UNKNOWN_TAB | ffi::UNKNOWN_PROFILE => gone(status),
         ffi::UNSUPPORTED => EngineError::Unsupported("do that with this engine build"),
         ffi::BAD_ARGUMENT => EngineError::bad_argument("the engine refused those arguments"),
         ffi::ALREADY_RUNNING => EngineError::AlreadyRunning,
@@ -299,6 +306,15 @@ pub(crate) fn call_json(
     secret: bool,
     gone: impl FnOnce() -> EngineError,
 ) -> EngineResult<Value> {
+    call_json_with(call, request, secret, |_| gone())
+}
+
+pub(crate) fn call_json_with(
+    call: impl FnOnce(*const c_char, *mut *mut c_char) -> ffi::Status,
+    request: &impl Serialize,
+    secret: bool,
+    gone: impl FnOnce(ffi::Status) -> EngineError,
+) -> EngineResult<Value> {
     let mut text =
         serde_json::to_string(request).map_err(|e| EngineError::bad_argument(e.to_string()))?;
     let encoded = c_string(&text, "the request");
@@ -313,7 +329,7 @@ pub(crate) fn call_json(
     }
     let answer = take_text(out);
     if status != ffi::OK {
-        return Err(status_error(status, gone));
+        return Err(status_error_with(status, gone));
     }
     unwrap_value(answer)
 }
@@ -734,6 +750,23 @@ impl MacEngine {
         )
     }
 
+    fn window_profile_call(
+        &self,
+        window: EngineWindowId,
+        profile: EngineProfileId,
+        request: &impl Serialize,
+    ) -> EngineResult<Value> {
+        call_json_with(
+            |json, out| unsafe { ffi::ardia_bridge_window_call(window.get(), json, out) },
+            request,
+            false,
+            |status| match status {
+                ffi::UNKNOWN_PROFILE => EngineError::UnknownProfile(profile),
+                _ => EngineError::UnknownWindow(window),
+            },
+        )
+    }
+
     fn tab_call(
         &self,
         tab: EngineTabId,
@@ -1107,12 +1140,21 @@ impl BrowserEngine for MacEngine {
     }
 
     fn window_command(&self, window: EngineWindowId, command: WindowCommand) -> EngineResult<()> {
-        self.window_call(window, &command).map(|_| ())
+        match &command {
+            WindowCommand::SetActiveProfile {
+                profile: Some(profile),
+            }
+            | WindowCommand::PrepareProfile { profile } => self
+                .window_profile_call(window, *profile, &command)
+                .map(|_| ()),
+            _ => self.window_call(window, &command).map(|_| ()),
+        }
     }
 
     fn open_tab(&self, window: EngineWindowId, request: OpenTab) -> EngineResult<EngineTabId> {
-        let value = self.window_call(
+        let value = self.window_profile_call(
             window,
+            request.profile,
             &json!({ "op": "openTab", "url": request.url, "profile": request.profile, "foreground": request.foreground }),
         )?;
         tab_id(value)?.ok_or_else(|| EngineError::failed("the engine opened no tab"))
@@ -1125,8 +1167,9 @@ impl BrowserEngine for MacEngine {
         profile: EngineProfileId,
         kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>> {
-        tab_id(self.window_call(
+        tab_id(self.window_profile_call(
             window,
+            profile,
             &json!({ "op": "openExtensionView", "url": url, "profile": profile, "kind": kind }),
         )?)
     }
@@ -1138,7 +1181,7 @@ impl BrowserEngine for MacEngine {
         profile: EngineProfileId,
         foreground: bool,
     ) -> EngineResult<Option<EngineTabId>> {
-        tab_id(self.window_call(window, &json!({ "op": "restoreTab", "state": state, "profile": profile, "foreground": foreground }))?)
+        tab_id(self.window_profile_call(window, profile, &json!({ "op": "restoreTab", "state": state, "profile": profile, "foreground": foreground }))?)
     }
 
     fn duplicate_tab(
@@ -1148,7 +1191,7 @@ impl BrowserEngine for MacEngine {
         profile: EngineProfileId,
         foreground: bool,
     ) -> EngineResult<Option<EngineTabId>> {
-        tab_id(self.window_call(window, &json!({ "op": "duplicateTab", "source": source, "profile": profile, "foreground": foreground }))?)
+        tab_id(self.window_profile_call(window, profile, &json!({ "op": "duplicateTab", "source": source, "profile": profile, "foreground": foreground }))?)
     }
 
     fn adopt_tab(&self, window: EngineWindowId, tab: EngineTabId) -> EngineResult<Adoption> {
@@ -1166,8 +1209,9 @@ impl BrowserEngine for MacEngine {
         window: EngineWindowId,
         profile: EngineProfileId,
     ) -> EngineResult<Vec<EngineTabId>> {
-        let value = self.window_call(
+        let value = self.window_profile_call(
             window,
+            profile,
             &json!({ "op": "tabsForProfile", "profile": profile }),
         )?;
         Ok(value
@@ -1186,8 +1230,9 @@ impl BrowserEngine for MacEngine {
         window: EngineWindowId,
         profile: EngineProfileId,
     ) -> EngineResult<i32> {
-        typed(self.window_call(
+        typed(self.window_profile_call(
             window,
+            profile,
             &json!({ "op": "chromeWindowId", "profile": profile }),
         )?)
     }
@@ -1198,8 +1243,9 @@ impl BrowserEngine for MacEngine {
         command: i32,
         profile: EngineProfileId,
     ) -> EngineResult<bool> {
-        typed(self.window_call(
+        typed(self.window_profile_call(
             window,
+            profile,
             &json!({ "op": "executeChromeCommand", "command": command, "profile": profile }),
         )?)
     }

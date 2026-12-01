@@ -293,7 +293,8 @@
     "How many times DevTools opened at its console and how many times it opened to inspect an element",
     "How many times a page's link was emailed, Release Notes opened from the menu, About Ardia opened and Keep Window on Top was switched, and how many times the app icon was redrawn because macOS switched its icon style (Tinted, Clear or back) while Ardia ran, and how many times the picked app icon was written onto the browser engine's notification helper so notifications show it, how many of those writes failed, and how many times macOS didn't take the helper's new icon afterwards",
     "How many times Ardia started saving your data as it quit or as your Mac logged out, and how many times that finished in time, each counted for quitting and for logging out (best effort: when quitting runs out of time, Ardia ends before it can save the second count), and how many times one of those saves finished but failed",
-    "How many links another launch of Ardia left for this one to open because this one was still starting, opened once it was ready, summed up once an hour. Never the links"
+    "How many links another launch of Ardia left for this one to open because this one was still starting, opened once it was ready, summed up once an hour. Never the links",
+    "How many times a space's browser-engine profile had to be reloaded after its cached profile handle went stale, summed up once an hour. Never which space"
    ]
   },
   {

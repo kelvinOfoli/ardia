@@ -859,9 +859,16 @@ impl AppCoordinator {
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
         let action = self.hand_sign_in_redirect_over(action)?;
         let name = action_name(&action);
+        let intent = match &action {
+            Action::DeleteProfile { .. } | Action::ShareProfileData { .. } => {
+                Intent::of(&action, self)
+            }
+            _ => Intent::None,
+        };
         match self.store.dispatch(action) {
             Ok(outcome) => {
                 self.cancel_ended_downloads(&outcome);
+                self.follow_through(intent, &outcome);
                 Some(outcome)
             }
             Err(problem) => {
@@ -967,8 +974,12 @@ impl AppCoordinator {
             return Ok(Outcome::default());
         }
         let intent = Intent::of(&action, self);
+        let retry_profile = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);
         let outcome = self.store.dispatch(action)?;
+        if let Some(profile) = retry_profile {
+            self.clear_profile_failures(&profile);
+        }
         self.cancel_ended_downloads(&outcome);
         for (field, by) in counted.into_iter().chain(outcome.counts.iter().copied()) {
             ardia_telemetry::counts::add(field, by);
@@ -997,29 +1008,85 @@ impl AppCoordinator {
                     self.duplicate_in_engine(&source, &copy);
                 }
             }
-            Intent::DeleteProfile(Some(profile)) => {
-                if let Some(engine) = self.engine() {
-                    let reply = engine.delete_profile(profile);
-                    let consent = crate::counted::token();
-                    self.spawn(async move {
-                        let result = reply.await;
-                        let removed = matches!(result, Ok(true));
-                        ardia_telemetry::counts::add_for(
-                            consent.as_ref(),
-                            if removed {
-                                "profile_data_removed"
-                            } else {
-                                "profile_data_left"
-                            },
-                            1,
-                        );
-                        if let Err(problem) = result {
-                            log::warn!("the engine kept a deleted profile's data: {problem}");
-                        }
-                    });
+            Intent::DeleteProfile {
+                profile,
+                engine_profile,
+            } => {
+                self.forget_profile_binding(&profile);
+                if let Some(engine_profile) = engine_profile {
+                    self.bridge.lock().blocker.forget_profile(engine_profile);
+                    if let Some(engine) = self.engine() {
+                        let reply = engine.delete_profile(engine_profile);
+                        let consent = crate::counted::token();
+                        self.spawn(async move {
+                            let result = reply.await;
+                            let removed = matches!(result, Ok(true));
+                            ardia_telemetry::counts::add_for(
+                                consent.as_ref(),
+                                if removed {
+                                    "profile_data_removed"
+                                } else {
+                                    "profile_data_left"
+                                },
+                                1,
+                            );
+                            if let Err(problem) = result {
+                                log::warn!("the engine kept a deleted profile's data: {problem}");
+                            }
+                        });
+                    }
                 }
             }
-            Intent::DeleteProfile(None) => {}
+            Intent::ShareProfileData {
+                profile,
+                previous_folder,
+            } => {
+                let state = self.store.snapshot();
+                if state.engine_profile(&profile) != previous_folder {
+                    self.forget_profile_binding(&profile);
+                    let moved_tabs: Vec<(TabId, EngineTabId)> = {
+                        let bridge = self.bridge.lock();
+                        bridge
+                            .tabs
+                            .iter()
+                            .filter(|(tab, _)| {
+                                state
+                                    .tab(tab.as_str())
+                                    .is_some_and(|listed| listed.profile_id == profile)
+                            })
+                            .map(|(tab, engine_tab)| (tab.clone(), *engine_tab))
+                            .collect()
+                    };
+                    if let Some(engine) = self.engine().filter(|engine| engine.is_started()) {
+                        for (tab, engine_tab) in moved_tabs {
+                            self.retire_engine_tab(&tab, engine_tab, &engine);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn profile_retried_by(&self, action: &Action) -> Option<ProfileId> {
+        match action {
+            Action::SwitchProfile { profile, .. }
+            | Action::ShareProfileData { profile, .. }
+            | Action::OpenWindow {
+                profile: Some(profile),
+                ..
+            } => Some(profile.clone()),
+            Action::ActivateTab { tab } | Action::Navigate { tab, .. } => self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .map(|listed| listed.profile_id.clone()),
+            Action::NewTab { window, tab } => tab.profile.clone().or_else(|| {
+                self.store
+                    .snapshot()
+                    .window(window.as_str())
+                    .map(|listed| listed.profile_id.clone())
+            }),
+            _ => None,
         }
     }
 
@@ -2420,7 +2487,14 @@ enum Intent {
     Navigate(TabId),
     NavigateIfMoved,
     Duplicate(TabId),
-    DeleteProfile(Option<EngineProfileId>),
+    DeleteProfile {
+        profile: ProfileId,
+        engine_profile: Option<EngineProfileId>,
+    },
+    ShareProfileData {
+        profile: ProfileId,
+        previous_folder: String,
+    },
 }
 
 impl Intent {
@@ -2430,8 +2504,23 @@ impl Intent {
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab } => Intent::Duplicate(tab.clone()),
             Action::DeleteProfile { profile } => {
-                Intent::DeleteProfile(coordinator.engine_profile(profile))
+                let state = coordinator.store.snapshot();
+                let folder = state.engine_profile(profile);
+                let shared = state
+                    .profiles
+                    .keys()
+                    .any(|other| other != profile && state.engine_profile(other) == folder);
+                Intent::DeleteProfile {
+                    profile: profile.clone(),
+                    engine_profile: (!shared)
+                        .then(|| coordinator.engine_profile(profile))
+                        .flatten(),
+                }
             }
+            Action::ShareProfileData { profile, .. } => Intent::ShareProfileData {
+                profile: profile.clone(),
+                previous_folder: coordinator.store.snapshot().engine_profile(profile),
+            },
             _ => Intent::None,
         }
     }
