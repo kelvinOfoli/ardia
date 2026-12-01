@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 export function signalState(target, signal = (to, sig) => process.kill(to, sig)) {
@@ -12,6 +13,21 @@ export function signalState(target, signal = (to, sig) => process.kill(to, sig))
 const validPid = (pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff;
 
 export const isAlive = (pid) => validPid(pid) && signalState(pid) !== "gone";
+
+const isZombie = (pid) => {
+  if (process.platform === "win32") return false;
+  if (process.platform === "linux") {
+    try {
+      return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop().startsWith("Z");
+    } catch {
+      return false;
+    }
+  }
+  const ps = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  return ps.status === 0 && ps.stdout.trim().startsWith("Z");
+};
+
+export const isRunning = (pid) => isAlive(pid) && !isZombie(pid);
 
 export const groupAlive = (pgid) => Number.isSafeInteger(pgid) && pgid > 1 && signalState(-pgid) !== "gone";
 

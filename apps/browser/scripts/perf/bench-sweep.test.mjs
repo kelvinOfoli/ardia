@@ -5,27 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { environmentOf, findMarked, insideAny, markedBy, markerProblem, parentOf, stopMarked } from "./bench-sweep.mjs";
-
-const exited = (pid) => {
-  if (process.platform === "linux") {
-    try {
-      return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop().startsWith("Z");
-    } catch {
-      return true;
-    }
-  }
-  return spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim().startsWith("Z");
-};
-
-const alive = (pid) => {
-  if (!(pid > 0)) return false;
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  return !exited(pid);
-};
+import { isRunning } from "../../../../scripts/lib/pid.mjs";
 
 const APP = `const { writeFileSync, appendFileSync } = require("node:fs");
 const { spawn } = require("node:child_process");
@@ -48,7 +28,7 @@ const withDir = (fn) => async () => {
   try {
     await fn(dir, started);
   } finally {
-    for (const pid of started) if (alive(pid)) try { process.kill(pid, "SIGKILL"); } catch {}
+    for (const pid of started) if (isRunning(pid)) try { process.kill(pid, "SIGKILL"); } catch {}
     rmSync(dir, { recursive: true, force: true });
   }
 };
@@ -88,14 +68,14 @@ test("stop signals only marked processes: the owner's Ardia (same executable, it
   started.push(kid);
   const r = await stopMarked([marked], { quitSecs: 1, killSecs: 3 });
   assert.deepEqual(r.left, []);
-  const survivors = [plain.pid, stubborn.pid, kid].filter(alive);
+  const survivors = [plain.pid, stubborn.pid, kid].filter(isRunning);
   if (survivors.length && process.platform === "linux")
     for (const pid of survivors) {
       const read = (f) => { try { return readFileSync(`/proc/${pid}/${f}`, "utf8").replaceAll("\0", " ").slice(0, 200); } catch (e) { return e.code; } };
       console.log(`survivor ${pid} stat=${read("stat")} cmdline=${read("cmdline")} environ.length=${read("environ").length}`);
     }
   assert.deepEqual(survivors, []);
-  assert.ok(alive(owner.pid));
+  assert.ok(isRunning(owner.pid));
   assert.deepEqual(owner.signals(), []);
 }));
 

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { allFinished, collectWithRetry, evaluate, JOURNEYS, laneLabel, portPlan, positiveInteger, replayArgs, retryPlan, shellQuote, SMALL_JOURNEYS, spawnAsync, splitRuns, withRetry } from "./ratchet.mjs";
+import { isRunning } from "../../../../scripts/lib/pid.mjs";
 
 const over = (key, tier = "exact") => ({ tier, key, ceiling: 1, value: 2, kind: "over" });
 
@@ -198,17 +199,9 @@ test("lower --retry sees the retry's runs, as run judged them", () => {
 
 const ratchetUrl = new URL("./ratchet.mjs", import.meta.url).href;
 const STUBBORN = `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`;
-const isAlive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 const gone = async (pid) => {
-  for (let i = 0; i < 60 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 50));
-  return !isAlive(pid);
+  for (let i = 0; i < 60 && isRunning(pid); i++) await new Promise((r) => setTimeout(r, 50));
+  return !isRunning(pid);
 };
 const waitForFile = async (file) => {
   for (let i = 0; i < 200 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 50));

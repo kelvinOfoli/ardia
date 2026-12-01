@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parentOf } from "./bench-sweep.mjs";
+import { isRunning } from "../../../../scripts/lib/pid.mjs";
 
 const gate = join(dirname(fileURLToPath(import.meta.url)), "gate.sh");
 const APP = `const { writeFileSync, appendFileSync } = require("node:fs");
@@ -199,27 +200,6 @@ test("a pass whose bundle can't be kept exits 70, not 0", () => {
   }
 });
 
-const exited = (pid) => {
-  if (process.platform === "linux") {
-    try {
-      return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop().startsWith("Z");
-    } catch {
-      return true;
-    }
-  }
-  return spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim().startsWith("Z");
-};
-
-const alive = (pid) => {
-  if (!(pid > 0)) return false;
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  return !exited(pid);
-};
-
 function withRealLock(s) {
   const real = join(dirname(gate), "../../../../scripts/agent/locked");
   mkdirSync(join(s.dir, "scripts", "agent"), { recursive: true });
@@ -240,7 +220,7 @@ for (const [how, signal, group, code] of [["TERM to its pid", "SIGTERM", false, 
       const pidFile = (k) => `${s.log}.${k}.pid`;
       for (const end = Date.now() + 20_000; Date.now() < end && !["smoke", "ratchet", "prep"].every((k) => existsSync(pidFile(k))); ) await new Promise((r) => setTimeout(r, 50));
       const pids = ["smoke", "ratchet", "prep"].map((k) => +readFileSync(pidFile(k), "utf8"));
-      assert.ok(pids.every(alive));
+      assert.ok(pids.every(isRunning));
       const held = () => existsSync(join(env.AC_LOCK_ROOT, "ac-perflab.lock"));
       assert.ok(held());
       if (group) process.kill(-child.pid, signal);
@@ -248,12 +228,12 @@ for (const [how, signal, group, code] of [["TERM to its pid", "SIGTERM", false, 
       let done = false, unheldWhileRunning = 0;
       exited.then(() => (done = true));
       while (!done) {
-        if (pids.some(alive) && !held()) unheldWhileRunning++;
+        if (pids.some(isRunning) && !held()) unheldWhileRunning++;
         await new Promise((r) => setTimeout(r, 25));
       }
       assert.equal(await exited, code);
       assert.equal(unheldWhileRunning, 0);
-      assert.deepEqual(pids.filter(alive), []);
+      assert.deepEqual(pids.filter(isRunning), []);
       assert.ok(!held());
       const again = spawnSync(join(s.dir, "scripts", "agent", "locked"), ["perflab", "--wait", "3", "--", "true"], { env, encoding: "utf8" });
       assert.equal(again.status, 0, again.stderr);
@@ -305,7 +285,7 @@ test("through the real lock, a TERM while the jobs are still starting still stop
       assert.equal(await exited, 143);
       await new Promise((r) => setTimeout(r, 500));
       const started = ["smoke", "ratchet", "prep"].filter((k) => existsSync(`${s.log}.${k}.pid`)).map((k) => +readFileSync(`${s.log}.${k}.pid`, "utf8")).filter((p) => p > 0);
-      assert.deepEqual(started.filter(alive), []);
+      assert.deepEqual(started.filter(isRunning), []);
       assert.ok(!existsSync(join(env.AC_LOCK_ROOT, "ac-perflab.lock")));
     } finally {
       s.done();
@@ -314,8 +294,8 @@ test("through the real lock, a TERM while the jobs are still starting still stop
 });
 
 const appGone = async (pid, ms = 5000) => {
-  for (const end = Date.now() + ms; Date.now() < end && alive(pid); ) await new Promise((r) => setTimeout(r, 50));
-  return !alive(pid);
+  for (const end = Date.now() + ms; Date.now() < end && isRunning(pid); ) await new Promise((r) => setTimeout(r, 50));
+  return !isRunning(pid);
 };
 
 function ownersArdia(s, name = "owner", dataDir = join(s.dir, "owner-data")) {
@@ -347,14 +327,14 @@ for (const [how, act, code] of [
       const exited = new Promise((r) => child.on("exit", (c, sig) => r(c ?? sig)));
       for (const end = Date.now() + 20_000; Date.now() < end && !existsSync(`${s.log}.prep.launched`); ) await new Promise((r) => setTimeout(r, 50));
       const app = +readFileSync(`${s.log}.prep.app`, "utf8");
-      assert.ok(alive(app));
+      assert.ok(isRunning(app));
       assert.ok(parentOf(app) > 0 && parentOf(app) !== child.pid && parentOf(app) !== process.pid);
       const held = () => existsSync(join(env.AC_LOCK_ROOT, "ac-perflab.lock"));
       if (act) act(child);
       let done = false, unheld = 0;
       exited.then(() => (done = true));
       while (!done) {
-        if (alive(app) && !held()) unheld++;
+        if (isRunning(app) && !held()) unheld++;
         await new Promise((r) => setTimeout(r, 25));
       }
       assert.equal(await exited, code);
@@ -362,7 +342,7 @@ for (const [how, act, code] of [
       assert.ok(await appGone(app, 500));
       assert.ok(!held());
       for (const decoy of [owner, sibling, insideOut]) {
-        assert.ok(alive(decoy.pid));
+        assert.ok(isRunning(decoy.pid));
         assert.deepEqual(decoy.signals(), []);
       }
       assert.deepEqual(readdirSync(s.out).filter((n) => n.startsWith(".run.")), []);
@@ -424,7 +404,7 @@ test("a second gate with the same out folder leaves the running gate's run folde
     const pids = ["smoke", "ratchet", "prep"].map((k) => +readFileSync(`${s.log}.${k}.pid`, "utf8"));
     first.kill("SIGTERM");
     assert.equal(await firstExit, 143);
-    assert.deepEqual(pids.filter(alive), []);
+    assert.deepEqual(pids.filter(isRunning), []);
     for (const end = Date.now() + 10_000; Date.now() < end && !existsSync(join(s.out, runs().find((r) => r !== firstRun), "worker.pid")); ) await new Promise((r) => setTimeout(r, 50));
     process.kill(-second.pid, "SIGINT");
     assert.equal(await secondExit, 130);

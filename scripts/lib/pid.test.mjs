@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { groupAlive, isAlive, signalable, signalableFrom, signalState, trySignal } from "./pid.mjs";
+import { groupAlive, isAlive, isRunning, signalable, signalableFrom, signalState, trySignal } from "./pid.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const failing = (code) => () => {
@@ -25,6 +25,17 @@ test("isAlive answers for real pids and refuses ones that would signal a group",
   for (const pid of [2 ** 31, 2 ** 32 + process.pid]) assert.equal(isAlive(pid), false, String(pid));
   for (const pid of [0, -1, -process.pid, NaN, 1.5, String(process.pid), null, undefined]) assert.equal(isAlive(pid), false, String(pid));
   for (const pgid of [0, 1, -5, NaN, null]) assert.equal(groupAlive(pgid), false, String(pgid));
+});
+
+test("isRunning counts an exited but unreaped child as gone, though signal 0 still reaches it", { skip: process.platform === "win32" && "no zombies on Windows" }, async (t) => {
+  const parent = spawn("perl", ["-e", "$| = 1; my $child = fork // die qq(fork: $!\\n); exit 0 unless $child; print qq($child\\n); <STDIN>; waitpid $child, 0;"], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => parent.stdin.end());
+  const zombie = Number(await new Promise((resolve) => parent.stdout.once("data", resolve)));
+  for (const end = Date.now() + 5000; Date.now() < end && isRunning(zombie); ) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(isAlive(zombie), true);
+  assert.equal(isRunning(zombie), false);
+  assert.equal(isRunning(process.pid), true);
+  assert.equal(isRunning(2 ** 30), false);
 });
 
 const otherUsersPid = process.platform !== "win32" && process.getuid?.() !== 0 ? 1 : null;
