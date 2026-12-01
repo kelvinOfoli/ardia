@@ -33,6 +33,21 @@ pub fn cut(text: &str, max: usize) -> String {
     text[..end].to_owned()
 }
 
+pub fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn shown_body(note: &RichNotification) -> String {
     let body = match note.subtitle.as_deref().filter(|s| !s.is_empty()) {
         Some(subtitle) if note.body.is_empty() => subtitle.to_owned(),
@@ -68,6 +83,11 @@ pub struct Added {
 }
 
 impl Tracked {
+    pub fn forget_all(&mut self) {
+        self.shown.clear();
+        self.early.clear();
+    }
+
     pub fn server_of(&self, id: &str) -> Option<u32> {
         self.shown.iter().find(|s| s.id == id).map(|s| s.server)
     }
@@ -136,10 +156,17 @@ pub fn install_responder(responder: Responder) {
     *RESPONDER.lock() = Some(responder);
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Service {
+    owner: Option<String>,
+    markup: bool,
+}
+
 struct Shared {
     tracked: Mutex<Tracked>,
     responder: Option<Responder>,
     listening: AtomicBool,
+    service: Mutex<Service>,
 }
 
 impl Shared {
@@ -268,15 +295,51 @@ fn listen(shared: &Arc<Shared>) {
     let _ = readied.recv_timeout(LISTENER_WAIT);
 }
 
+async fn markup_capable(connection: &zbus::Connection) -> bool {
+    let Ok(reply) = connection
+        .call_method(
+            Some(DESTINATION),
+            PATH,
+            Some(INTERFACE),
+            "GetCapabilities",
+            &(),
+        )
+        .await
+    else {
+        return false;
+    };
+    reply
+        .body()
+        .deserialize::<Vec<String>>()
+        .is_ok_and(|capabilities| capabilities.iter().any(|c| c == "body-markup"))
+}
+
+fn current_service(shared: &Arc<Shared>, connection: &zbus::Connection) -> Service {
+    let owner = run(async { Ok(service_owner(connection).await) }).unwrap_or(None);
+    let mut known = shared.service.lock();
+    if known.owner != owner || owner.is_none() {
+        shared.tracked.lock().forget_all();
+        let markup =
+            owner.is_some() && run(async { Ok(markup_capable(connection).await) }).unwrap_or(false);
+        *known = Service { owner, markup };
+    }
+    known.clone()
+}
+
 fn show(
     shared: &Arc<Shared>,
     connection: &zbus::Connection,
     note: &RichNotification,
 ) -> zbus::Result<()> {
     listen(shared);
+    let service = current_service(shared, connection);
     let replaces = shared.tracked.lock().server_of(&note.id).unwrap_or(0);
     let summary = cut(&note.title, MAX_TITLE_BYTES);
-    let body = shown_body(note);
+    let body = if service.markup {
+        escaped(&shown_body(note))
+    } else {
+        shown_body(note)
+    };
     let icon = note
         .icon
         .as_ref()
@@ -323,6 +386,7 @@ fn show(
 }
 
 fn remove(shared: &Arc<Shared>, connection: &zbus::Connection, ids: &[String]) {
+    current_service(shared, connection);
     let servers = shared.tracked.lock().take_ids(ids);
     for server in servers {
         if let Err(problem) = run(close(connection, server)) {
@@ -376,6 +440,7 @@ impl DesktopNotifications {
                 tracked: Mutex::new(Tracked::default()),
                 responder,
                 listening: AtomicBool::new(false),
+                service: Mutex::new(Service::default()),
             }),
             jobs: Mutex::new(None),
         }
@@ -499,6 +564,21 @@ mod tests {
         HashMap<String, OwnedValue>,
         i32,
     );
+
+    #[test]
+    fn markup_characters_are_shown_as_text() {
+        assert_eq!(
+            escaped("<b>hi</b> & 'x' \"y\""),
+            "&lt;b&gt;hi&lt;/b&gt; &amp; &apos;x&apos; &quot;y&quot;"
+        );
+        assert_eq!(escaped("plain"), "plain");
+        let mut tracked = Tracked::default();
+        tracked.add("a", 5, true, Vec::new());
+        assert_eq!(tracked.response(77, Signal::Invoked), None);
+        tracked.forget_all();
+        assert_eq!(tracked.server_of("a"), None);
+        assert!(tracked.add("b", 77, true, Vec::new()).answered.is_none());
+    }
 
     #[test]
     fn a_click_heard_before_its_notification_was_recorded_still_answers() {
