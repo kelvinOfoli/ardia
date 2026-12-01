@@ -306,7 +306,7 @@ mod linux {
 
     const MAX_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-    type FileKey = (u64, u64, u64, i64, i64);
+    type FileKey = (u64, u64, u64, i64, i64, i64, i64);
 
     static DIGESTS: parking_lot::Mutex<Vec<(FileKey, String)>> =
         parking_lot::Mutex::new(Vec::new());
@@ -357,6 +357,8 @@ mod linux {
             meta.len(),
             meta.mtime(),
             meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
         );
         if let Some((_, digest)) = DIGESTS.lock().iter().find(|(seen, _)| *seen == key) {
             return Some(digest.clone());
