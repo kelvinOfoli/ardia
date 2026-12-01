@@ -74,14 +74,18 @@ fn stream_paths(roots: &[Root]) -> Vec<String> {
     paths
 }
 
+impl Root {
+    fn touched_by(&self, changed: &str) -> bool {
+        touches(changed, &self.real)
+            && (!self.real.strip_prefix(changed).is_some_and(separated)
+                || std::fs::symlink_metadata(&self.real).is_ok())
+    }
+}
+
 fn hits(roots: &[Root], changed: &[String]) -> Vec<String> {
     roots
         .iter()
-        .filter(|root| {
-            changed
-                .iter()
-                .any(|path| touches(trimmed(path), &root.real))
-        })
+        .filter(|root| changed.iter().any(|path| root.touched_by(trimmed(path))))
         .map(|root| root.watched.clone())
         .collect()
 }
@@ -743,9 +747,16 @@ mod tests {
         assert_eq!(stream_paths(&[root.clone(), root.clone()]).len(), 1);
         let beside = format!("{}/session.json", root.stream);
         assert!(hits(std::slice::from_ref(&root), &[beside]).is_empty());
+        let ancestors = vec![root.stream.clone(), format!("{}/config", root.stream)];
+        assert!(hits(std::slice::from_ref(&root), &ancestors).is_empty());
         let inside = format!("{}/agent-inbox/plugin.json", root.real);
         assert_eq!(
-            hits(&[root], &[inside]),
+            hits(std::slice::from_ref(&root), &[inside]),
+            vec![missing.to_str().unwrap().to_owned()]
+        );
+        std::fs::create_dir_all(&missing).unwrap();
+        assert_eq!(
+            hits(&[root], &ancestors[..1]),
             vec![missing.to_str().unwrap().to_owned()]
         );
         let _ = std::fs::remove_dir_all(&dir);
