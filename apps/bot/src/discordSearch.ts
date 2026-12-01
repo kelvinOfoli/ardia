@@ -14,11 +14,12 @@ import { lookup } from "./lookup.js";
 const HISTORY = PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory;
 
 export function canSearchChannel(source: GuildBasedChannel, requester: GuildMember, bot: GuildMember): boolean {
-  if (!source.permissionsFor(requester)?.has(HISTORY) || !source.permissionsFor(bot)?.has(HISTORY)) return false;
+  const required = source.isVoiceBased() ? HISTORY | PermissionFlagsBits.Connect : HISTORY;
+  if (!source.permissionsFor(requester)?.has(required) || !source.permissionsFor(bot)?.has(required)) return false;
   const channel = source.isThread() ? source.parent : source;
   if (source.type === ChannelType.PrivateThread || !channel || !("nsfw" in channel) || channel.nsfw) return false;
-  return channel.permissionsFor(channel.guild.roles.everyone, false).has(HISTORY, false) &&
-    !channel.permissionOverwrites.cache.some((overwrite) => overwrite.deny.any(HISTORY, false));
+  return channel.permissionsFor(channel.guild.roles.everyone, false).has(required, false) &&
+    !channel.permissionOverwrites.cache.some((overwrite) => overwrite.deny.any(required, false));
 }
 
 export function createDiscordSearchTools(message: Message): { tools: ToolSet; canShare: () => Promise<boolean>; includeHistory: () => boolean; trackHistory: () => void } {
@@ -44,7 +45,14 @@ export function createDiscordSearchTools(message: Message): { tools: ToolSet; ca
           target ? guild.channels.fetch(target, { force: true }).catch(() => null) : channels.get(message.channelId),
           !channel ? guild.channels.fetchActiveThreads().catch(() => undefined) : undefined,
         ]);
-        const sources = [current, ...channels.values(), ...active?.threads.values() ?? []].filter(
+        const parents = [...channels.values()].flatMap((source) =>
+          source && "threads" in source && canSearchChannel(source, requester, bot) ? [source.threads] : [],
+        );
+        const archives = channel ? [] : await Promise.all(parents.slice(0, 8).map((parent) =>
+          parent.fetchArchived({ limit: 5 }).catch(() => undefined),
+        ));
+        const archived = archives.flatMap((page) => page ? [...page.threads.values()] : []);
+        const sources = [current, ...channels.values(), ...active?.threads.values() ?? [], ...archived].filter(
           (source): source is GuildBasedChannel => Boolean(source?.isTextBased()),
         );
         const allowed = new Set(sources.filter((source) =>
@@ -72,7 +80,8 @@ export function createDiscordSearchTools(message: Message): { tools: ToolSet; ca
             timestamp: hit.timestamp,
             url: `https://discord.com/channels/${guild.id}/${hit.channel_id}/${hit.id}`,
           })),
-          incomplete: allowed.size > ids.length || result.doing_deep_historical_index || result.total_results > 8,
+          incomplete: allowed.size > ids.length || (!channel && parents.length > archives.length) ||
+            archives.some((page) => !page || page.hasMore) || result.doing_deep_historical_index || result.total_results > 8,
         };
       }),
     }),

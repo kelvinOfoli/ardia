@@ -27,7 +27,7 @@ pnpm -C apps/bot ask "is there any way to use the spell checking?"
 
 The bot can cite Discord messages, GitHub issues and pull requests, and line links pinned to a commit on Ardia’s public `main` branch. The two Docker images include Git. For local use, have `git` on your PATH.
 
-Discord search uses Discord’s server index. It covers up to 100 readable channels and active public threads per query, plus the current public thread when eligible. The bot can also target a public channel or thread by ID. Search excludes DMs, private threads, age-restricted channels, and any source whose history is restricted for any server members. The bot and requester both need View Channel and Read Message History. Results may be incomplete while Discord indexes older messages.
+Discord search uses Discord’s server index. It covers up to 100 readable channels and public threads per query, plus the current public thread when eligible. General searches include active threads and up to five recent archived threads per eligible parent, checking up to eight parents. The bot can also target a public channel or thread by ID. Search excludes DMs, private threads, age-restricted channels, and any source whose history is restricted for any server members. The bot and requester both need View Channel and Read Message History. Voice and stage channels also require Connect for the bot, requester and server members. Results may be incomplete while Discord indexes older messages. Selected excerpts are processed by the configured model provider.
 
 The bot prewarms a shallow bare cache at startup. Source lookups refresh it from GitHub when the last refresh is five minutes old. GitHub issue and PR lookups use the public REST API and are subject to its unauthenticated rate limits.
 

@@ -19,7 +19,6 @@ async function main(): Promise<void> {
   const model = createBotModel(config, SYSTEM_PROMPT);
   const deepwiki = new DeepWikiClient(config);
   const repository = new RepositoryCache();
-  void repository.warm();
   const assistant = new SupportAssistant(config, model, deepwiki, repository);
   const client = createDiscordBot(config, assistant);
 
@@ -56,6 +55,7 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
   await client.login(config.discordBotToken);
+  if (!shuttingDown) void repository.warm();
 }
 
 main().catch(async (error) => {

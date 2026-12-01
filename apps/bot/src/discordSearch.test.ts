@@ -10,9 +10,10 @@ test("Discord search sends and returns only audience-safe channels, then recheck
   const privateId = "123456789012345679";
   const everyone = {};
   const member = {};
-  const source = (id: string, deny = 0n, nsfw = false) => ({
+  const source = (id: string, deny = 0n, nsfw = false, voice = false) => ({
     id,
     isTextBased: () => true,
+    isVoiceBased: () => voice,
     isThread: () => false,
     type: ChannelType.GuildText,
     nsfw,
@@ -24,6 +25,7 @@ test("Discord search sends and returns only audience-safe channels, then recheck
     [publicId, source(publicId)],
     [privateId, source(privateId, PermissionFlagsBits.ReadMessageHistory)],
     ["123456789012345680", source("123456789012345680", 0n, true)],
+    ["123456789012345686", source("123456789012345686", 0n, false, true)],
   ]);
   const message = {
     guild: {
