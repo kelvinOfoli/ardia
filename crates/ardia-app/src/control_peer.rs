@@ -256,7 +256,7 @@ impl PeerToken {
 #[cfg(target_os = "macos")]
 pub use mac::{alive, peer_token, resolve, resolve_self, signed_for_distribution};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn peer_token(_: std::os::fd::RawFd) -> Option<PeerToken> {
     None
 }

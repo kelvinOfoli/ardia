@@ -297,11 +297,11 @@ impl ReadProblem {
 }
 
 pub fn read_regular_capped(path: &Path, limit: u64) -> Result<String, ReadProblem> {
+    use crate::fs_modes::OpenFlags;
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open_flags(crate::fs_modes::NO_WAIT | crate::fs_modes::NO_FOLLOW)
         .open(path)
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => ReadProblem::Missing,
@@ -708,7 +708,7 @@ impl PluginFolders {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

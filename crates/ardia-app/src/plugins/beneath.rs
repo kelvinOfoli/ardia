@@ -5,6 +5,8 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use crate::posix::clear_errno;
+
 pub struct Folder {
     fd: OwnedFd,
 }
@@ -33,17 +35,6 @@ fn kind_of(fd: &OwnedFd) -> Result<libc::stat> {
 
 fn is_regular(info: &libc::stat) -> bool {
     info.st_mode & libc::S_IFMT == libc::S_IFREG
-}
-
-fn clear_errno() {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        *libc::__error() = 0;
-    }
-    #[cfg(not(target_os = "macos"))]
-    unsafe {
-        *libc::__errno_location() = 0;
-    }
 }
 
 struct Listing(std::ptr::NonNull<libc::DIR>);

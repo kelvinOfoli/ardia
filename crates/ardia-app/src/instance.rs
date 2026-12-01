@@ -527,6 +527,7 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg_attr(not(unix), allow(clippy::map_identity))]
     let mut file = options.open(&path).map_err(|problem| {
         #[cfg(unix)]
         if problem.raw_os_error() == Some(libc::ELOOP) {
@@ -566,10 +567,16 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
             file.seek(SeekFrom::Start(0))?;
             writeln!(file, "{}", std::process::id())?;
             file.flush()?;
+            #[cfg(windows)]
+            std::fs::write(pid_beside(&path), std::process::id().to_string())?;
             Ok(Claim::Ours(InstanceLock { _file: file, path }))
         }
         Err(TryLockError::WouldBlock) => {
             let mut text = String::new();
+            #[cfg(windows)]
+            let _ = std::fs::File::open(pid_beside(&path))
+                .and_then(|mut beside| beside.read_to_string(&mut text));
+            #[cfg(not(windows))]
             let _ = file.read_to_string(&mut text);
             Ok(Claim::Taken {
                 pid: text.trim().parse().ok(),
@@ -577,6 +584,11 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
         }
         Err(TryLockError::Error(problem)) => Err(problem),
     }
+}
+
+#[cfg(windows)]
+fn pid_beside(lock: &Path) -> PathBuf {
+    lock.with_extension("pid")
 }
 
 pub fn hand_off(config: &LaunchConfig, pid: Option<u32>) -> i32 {

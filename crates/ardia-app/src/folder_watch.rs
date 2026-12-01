@@ -488,6 +488,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_missing_folder_streams_from_its_nearest_parent_but_matches_only_itself() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-missing-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

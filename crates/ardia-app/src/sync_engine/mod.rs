@@ -2603,10 +2603,7 @@ mod stalled_migration_tests {
         }
         assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
         let state = data.path().join(migrate::LEGACY_STATE);
-        std::fs::File::create(&state)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
         let before = identity(&state);
         let stalled = engine(data.path());
         assert_eq!(stalled.published().status.state, SyncState::Stalled);
@@ -2659,10 +2656,7 @@ mod stalled_migration_tests {
         std::fs::write(&doc, serde_json::to_vec(&legacy).unwrap()).unwrap();
         assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
         let state = data.path().join(migrate::LEGACY_STATE);
-        std::fs::File::create(&state)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
         let stalled = engine(data.path());
         assert_eq!(stalled.published().status.state, SyncState::Stalled);
         assert_eq!(stalled.stop_checked(true), Ok(()));

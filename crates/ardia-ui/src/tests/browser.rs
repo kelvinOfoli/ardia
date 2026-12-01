@@ -402,6 +402,7 @@ fn the_folder_title_box_starts_where_the_old_measurer_did(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn closing_and_reopening_tabs_from_the_keyboard(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.new_tab(cx, "https://one.example");
@@ -451,6 +452,7 @@ fn closing_and_reopening_tabs_from_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn command_s_hides_the_sidebar_and_the_edge_peeks_it_back(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.keys(cx, "cmd-s");
@@ -569,6 +571,7 @@ fn the_tab_layouts_swap_between_sidebar_top_strip_and_arc(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn switching_profiles_repaints_the_backdrop_and_the_tabs(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.act(
@@ -1759,6 +1762,7 @@ fn find_follows_the_active_tab_and_clears_cleanly(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_rename_field_takes_option_backspace_and_line_deletes(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tab = browser.active();

@@ -900,10 +900,7 @@ mod tests {
     fn an_intents_file_that_cant_be_read_is_kept_and_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sync-extension-intents.json");
-        std::fs::File::create(&path)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&path).unwrap(), 1 << 40).unwrap();
         let mut store = IntentStore::default();
         store.load(Some(path.clone()));
         store.note("p1", "abc", "install");

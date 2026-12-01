@@ -7,9 +7,15 @@ use ardia_state::sync_engine::sync_core::{SyncKeys, is_tag, vault};
 use ardia_state::sync_engine::{Listing, Transport, TransportError};
 use serde_json::{Map, Value};
 
+#[cfg(unix)]
+use crate::posix::clear_errno;
+
 pub const ICLOUD_SUFFIX: &str = ".icloud";
 pub const LEGACY_FOLDER_NAME: &str = "Netnyahoo Sync";
 pub const FOLDER_NAME: &str = "Ardia Sync";
+#[cfg(not(unix))]
+const NEW_FOLDER_UNSUPPORTED: &str =
+    "Making a new sync folder needs Ardia on macOS or Linux for now.";
 pub const MAX_SEALED_FILE_BYTES: usize = (1 << 30) + 4096;
 
 pub fn icloud_drive(home: &Path) -> PathBuf {
@@ -49,12 +55,14 @@ pub enum NewFolderError {
     Failed(String),
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Identity {
     device: u64,
     inode: u64,
 }
 
+#[cfg(unix)]
 impl Identity {
     fn of(path: &Path) -> Option<Identity> {
         use std::os::unix::fs::MetadataExt;
@@ -66,8 +74,10 @@ impl Identity {
     }
 }
 
+#[cfg(unix)]
 struct OpenFolder(libc::c_int);
 
+#[cfg(unix)]
 impl OpenFolder {
     fn open(path: &std::ffi::CStr) -> Option<OpenFolder> {
         let fd = unsafe {
@@ -130,17 +140,7 @@ impl OpenFolder {
     }
 }
 
-fn clear_errno() {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        *libc::__error() = 0;
-    }
-    #[cfg(not(target_os = "macos"))]
-    unsafe {
-        *libc::__errno_location() = 0;
-    }
-}
-
+#[cfg(unix)]
 impl Drop for OpenFolder {
     fn drop(&mut self) {
         unsafe { libc::close(self.0) };
@@ -177,6 +177,7 @@ fn replacement_folder(parent: &Path) -> Option<PathBuf> {
     Some(staging)
 }
 
+#[cfg(unix)]
 fn rename_exclusive(from: &Path, to: &Path) -> Result<(), i32> {
     use std::os::unix::ffi::OsStrExt;
     let (Ok(from), Ok(to)) = (
@@ -187,10 +188,15 @@ fn rename_exclusive(from: &Path, to: &Path) -> Result<(), i32> {
     };
     #[cfg(target_os = "macos")]
     let moved = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    #[cfg(not(target_os = "macos"))]
-    let moved = {
-        let _ = (&from, &to);
-        return Err(libc::ENOTSUP);
+    #[cfg(target_os = "linux")]
+    let moved = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
     };
     if moved == 0 {
         Ok(())
@@ -199,6 +205,12 @@ fn rename_exclusive(from: &Path, to: &Path) -> Result<(), i32> {
             .raw_os_error()
             .unwrap_or(libc::EIO))
     }
+}
+
+#[cfg(not(unix))]
+fn rename_exclusive(from: &Path, to: &Path) -> Result<(), i32> {
+    let _ = (from, to);
+    Err(libc::ENOTSUP)
 }
 
 #[cfg(test)]
@@ -326,6 +338,12 @@ impl Vault {
         self.create_chain_in_place()
     }
 
+    #[cfg(not(unix))]
+    fn create_chain_in_place(&self) -> Result<(), NewFolderError> {
+        Err(NewFolderError::Failed(NEW_FOLDER_UNSUPPORTED.to_owned()))
+    }
+
+    #[cfg(unix)]
     fn create_chain_in_place(&self) -> Result<(), NewFolderError> {
         use std::os::unix::ffi::OsStrExt;
         match std::fs::create_dir(&self.folder) {

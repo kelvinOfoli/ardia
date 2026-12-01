@@ -3068,16 +3068,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fixture("with-device", dir.path());
         let state = dir.path().join(LEGACY_STATE);
-        std::fs::File::create(&state)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
         let doc = std::fs::read(dir.path().join(LEGACY_DOC)).unwrap();
-        let identity = |path: &Path| {
-            use std::os::unix::fs::MetadataExt;
-            let meta = std::fs::metadata(path).unwrap();
-            (meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
-        };
         let before = identity(&state);
         let clock = std::time::Instant::now();
         let mut store = SyncStore::open(dir.path(), Arc::new(RealFs)).unwrap();
@@ -3195,17 +3187,35 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn identity(path: &Path) -> (u64, u64, i64, i64) {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(path).unwrap();
         (meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
     }
 
-    fn terabyte_state(dir: &Path) {
-        std::fs::File::create(dir.join(LEGACY_STATE))
+    #[cfg(not(unix))]
+    fn identity(path: &Path) -> (u64, u64, i64, i64) {
+        let meta = std::fs::metadata(path).unwrap();
+        let modified = meta
+            .modified()
             .unwrap()
-            .set_len(1 << 40)
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
+        (
+            0,
+            meta.len(),
+            modified.as_secs() as i64,
+            i64::from(modified.subsec_nanos()),
+        )
+    }
+
+    fn terabyte_state(dir: &Path) {
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.join(LEGACY_STATE)).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
     }
 
     fn taken() -> Map<String, Value> {

@@ -553,6 +553,7 @@ fn open_regular(root: &Path, relative: &str) -> std::io::Result<(std::fs::File, 
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg_attr(not(unix), allow(clippy::map_identity))]
     let file = options.open(&path).map_err(|problem| {
         #[cfg(unix)]
         if problem.raw_os_error() == Some(libc::ELOOP) {
@@ -1938,6 +1939,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn an_interrupted_backup_that_still_matches_the_documents_is_kept_not_copied_again() {
         let dir = react_native_folder();
         let first = Adoption::at(5).take(&RealFs, dir.path()).unwrap();
@@ -2567,10 +2569,11 @@ mod tests {
     #[test]
     fn an_oversized_document_is_refused_before_it_is_read() {
         let dir = react_native_folder();
-        std::fs::File::create(dir.path().join("sync-state.nns"))
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.path().join("sync-state.nns")).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
         let started = std::time::Instant::now();
         let Prepared::Needed(adoption) = decide(dir.path(), true) else {
             panic!("no adoption needed");
@@ -3011,10 +3014,11 @@ mod tests {
 
     fn oversized_folder() -> tempfile::TempDir {
         let dir = react_native_folder();
-        std::fs::File::create(dir.path().join("sync-state.nns"))
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.path().join("sync-state.nns")).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
         sharing_on(dir.path(), "e1");
         dir
     }
@@ -3279,10 +3283,11 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join("session.json"), "half").unwrap();
         }
-        std::fs::File::create(dir.path().join("sync-state.nns"))
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.path().join("sync-state.nns")).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -3332,6 +3337,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_backups_folder_that_cant_be_looked_up_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let not_a_folder = dir.path().join("profile");

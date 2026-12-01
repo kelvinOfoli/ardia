@@ -201,6 +201,74 @@ fn full_fsync(file: &std::fs::File) -> io::Result<()> {
     file.sync_all()
 }
 
+#[cfg(windows)]
+fn flush_dir(dir: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    const ACCESS_DENIED: i32 = 5;
+    const INVALID_FUNCTION: i32 = 1;
+    const INVALID_PARAMETER: i32 = 87;
+    let flushed = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .and_then(|folder| folder.sync_all());
+    match flushed {
+        Err(problem)
+            if matches!(
+                problem.raw_os_error(),
+                Some(ACCESS_DENIED | INVALID_FUNCTION | INVALID_PARAMETER)
+            ) =>
+        {
+            Err(not_supported())
+        }
+        other => other,
+    }
+}
+
+#[cfg(windows)]
+fn rename_through(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let wide = |path: &Path| -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let (from, to) = (wide(from), wide(to));
+    let moved = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn rename_through(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn open_to_flush(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).open(path)
+}
+
+#[cfg(not(windows))]
+fn open_to_flush(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+#[cfg(not(windows))]
 fn flush_dir(dir: &Path) -> io::Result<()> {
     match std::fs::File::open(dir).and_then(|d| full_fsync(&d)) {
         Err(problem) if problem.raw_os_error().is_some_and(full_flush_may_fall_back) => {
@@ -253,11 +321,11 @@ impl Durable for RealFs {
     }
 
     fn fsync(&self, path: &Path) -> io::Result<()> {
-        full_fsync(&std::fs::File::open(path)?)
+        full_fsync(&open_to_flush(path)?)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        std::fs::rename(from, to)
+        rename_through(from, to)
     }
 
     fn fsync_dir(&self, dir: &Path) -> io::Result<()> {
@@ -297,6 +365,13 @@ impl Durable for RealFs {
                     "another Ardia holds this sync store",
                 ));
             }
+        }
+        #[cfg(not(unix))]
+        if file.try_lock().is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another Ardia holds this sync store",
+            ));
         }
         Ok(Box::new(FileLock { _file: file }))
     }
@@ -363,10 +438,7 @@ mod tests {
     fn a_read_refuses_a_file_over_its_cap_before_reading_it() {
         let at = tempfile::tempdir().unwrap();
         let huge = at.path().join("sync-state.nns");
-        std::fs::File::create(&huge)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&huge).unwrap(), 1 << 40).unwrap();
         let started = std::time::Instant::now();
         let read = RealFs.read(&huge);
         assert!(read.as_ref().is_err_and(too_large), "{read:?}");

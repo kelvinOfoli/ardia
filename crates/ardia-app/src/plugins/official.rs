@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -15,6 +16,7 @@ use sha2::{Digest, Sha256};
 use super::beneath::Folder;
 use super::folders::{OFFICIAL_PREFIX, PinEntry};
 use super::manifest::{MANIFEST_FILE, is_name};
+use crate::fs_modes::{NO_FOLLOW, OpenFlags, UnixMode, mode_of, set_file_mode, set_mode};
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEADLINE: Duration = Duration::from_secs(900);
@@ -133,6 +135,27 @@ impl FetchCause {
         }
     }
 
+    #[cfg(windows)]
+    pub fn of_errno(code: i32) -> Self {
+        const ACCESS_DENIED: i32 = 5;
+        const NOT_SAME_DEVICE: i32 = 17;
+        const HANDLE_DISK_FULL: i32 = 39;
+        const FILE_EXISTS: i32 = 80;
+        const DISK_FULL: i32 = 112;
+        const DIR_NOT_EMPTY: i32 = 145;
+        const ALREADY_EXISTS: i32 = 183;
+        const DIRECTORY: i32 = 267;
+        match code {
+            ACCESS_DENIED => FetchCause::Permission,
+            HANDLE_DISK_FULL | DISK_FULL => FetchCause::Disk,
+            NOT_SAME_DEVICE | FILE_EXISTS | DIR_NOT_EMPTY | ALREADY_EXISTS | DIRECTORY => {
+                FetchCause::Folder
+            }
+            _ => FetchCause::Io,
+        }
+    }
+
+    #[cfg(unix)]
     pub fn of_errno(code: i32) -> Self {
         match code {
             libc::EACCES | libc::EPERM => FetchCause::Permission,
@@ -260,7 +283,7 @@ fn hex(bytes: &[u8]) -> String {
 pub fn sha256_file(path: &Path) -> Option<String> {
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .open_flags(NO_FOLLOW)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
@@ -288,8 +311,8 @@ fn anonymous_file(folder: &Path) -> Option<File> {
         .read(true)
         .write(true)
         .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .unix_mode(0o600)
+        .open_flags(NO_FOLLOW)
         .open(&path)
         .ok()?;
     std::fs::remove_file(&path).ok()?;
@@ -304,7 +327,7 @@ pub struct Snapshot {
 pub fn snapshot(path: &Path, scratch: &Path, limits: &Limits) -> Option<Snapshot> {
     let mut input = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .open_flags(NO_FOLLOW)
         .open(path)
         .ok()?;
     let meta = input.metadata().ok()?;
@@ -743,7 +766,7 @@ struct Extract<'a> {
 impl Sink for Extract<'_> {
     fn folder(&mut self, path: &str) -> Result<(), String> {
         std::fs::DirBuilder::new()
-            .mode(0o755)
+            .unix_mode(0o755)
             .create(self.stage.join(path))
             .map_err(|e| format!("{path} couldn't be made ({e})"))
     }
@@ -752,8 +775,8 @@ impl Sink for Extract<'_> {
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
+            .unix_mode(0o600)
+            .open_flags(NO_FOLLOW)
             .open(self.stage.join(path))
             .map_err(|e| format!("{path} couldn't be written ({e})"))?;
         self.out = Some(file);
@@ -773,12 +796,8 @@ impl Sink for Extract<'_> {
             .out
             .take()
             .ok_or_else(|| format!("{path} couldn't be written"))?;
-        file.set_permissions(std::fs::Permissions::from_mode(if executable {
-            0o755
-        } else {
-            0o644
-        }))
-        .map_err(|_| format!("{path} couldn't be written"))
+        set_file_mode(&file, if executable { 0o755 } else { 0o644 })
+            .map_err(|_| format!("{path} couldn't be written"))
     }
 }
 
@@ -954,7 +973,7 @@ pub fn tree_payload_digest(root: &Path) -> Option<String> {
                 pending.push(child);
             } else if meta.is_file() {
                 let digest = sha256_file(&root.join(&child))?;
-                let mode = if meta.mode() & 0o111 != 0 {
+                let mode = if mode_of(&meta) & 0o111 != 0 {
                     "755"
                 } else {
                     "644"
@@ -993,33 +1012,43 @@ pub fn seal(root: &Path) -> bool {
         if meta.file_type().is_symlink() {
             return false;
         }
-        let mode = meta.mode() & 0o777;
+        let mode = mode_of(meta) & 0o777;
         let sealed = if meta.is_dir() || mode & 0o111 != 0 {
             0o555
         } else {
             0o444
         };
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(sealed)).is_ok()
+        set_mode(path, sealed).is_ok()
     })
 }
 
 pub fn is_sealed(root: &Path) -> bool {
     walk_tree(root, &mut |_, meta| {
-        !meta.file_type().is_symlink() && meta.mode() & 0o222 == 0
+        !meta.file_type().is_symlink() && mode_of(meta) & 0o222 == 0
     })
 }
 
 fn unseal(root: &Path) {
-    if let Ok(meta) = std::fs::symlink_metadata(root)
-        && meta.is_dir()
-    {
-        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700));
+    let Ok(meta) = std::fs::symlink_metadata(root) else {
+        return;
+    };
+    if meta.is_dir() {
+        let _ = set_mode(root, 0o700);
         if let Ok(entries) = std::fs::read_dir(root) {
             for entry in entries.flatten() {
                 unseal(&entry.path());
             }
         }
+    } else if cfg!(windows) && meta.is_file() {
+        let _ = set_mode(root, 0o600);
     }
+}
+
+fn remove_sealed_file(path: &Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        let _ = set_mode(path, 0o600);
+    }
+    std::fs::remove_file(path)
 }
 
 pub fn discard(path: &Path) {
@@ -1027,7 +1056,7 @@ pub fn discard(path: &Path) {
         return;
     };
     if !meta.is_dir() {
-        let _ = std::fs::remove_file(path);
+        let _ = remove_sealed_file(path);
         return;
     }
     unseal(path);
@@ -1048,7 +1077,7 @@ fn real_folder(path: &Path) -> Option<PathBuf> {
     if !is_real_folder(path) {
         std::fs::DirBuilder::new()
             .recursive(true)
-            .mode(0o700)
+            .unix_mode(0o700)
             .create(path)
             .ok()?;
     }
@@ -1144,6 +1173,7 @@ enum Check {
     Full,
 }
 
+#[cfg(unix)]
 pub fn descriptor_path(fd: std::os::fd::BorrowedFd<'_>) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
     #[cfg(target_os = "macos")]
@@ -1163,6 +1193,7 @@ pub fn descriptor_path(fd: std::os::fd::BorrowedFd<'_>) -> Option<PathBuf> {
     }
 }
 
+#[cfg(unix)]
 impl VerifiedCopy {
     pub fn checked_root(&self) -> Result<PathBuf, CopyProblem> {
         use std::os::fd::AsFd;
@@ -1211,6 +1242,8 @@ static VERIFIED_STAMPS: parking_lot::Mutex<BTreeMap<PathBuf, Known>> =
 
 const ARCHIVE_STAMP: &str = "\0archive";
 
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
 fn stat_stamp(info: &libc::stat) -> [u64; 8] {
     [
         info.st_dev as u64,
@@ -1224,6 +1257,7 @@ fn stat_stamp(info: &libc::stat) -> [u64; 8] {
     ]
 }
 
+#[cfg(unix)]
 fn meta_stamp(meta: &std::fs::Metadata) -> [u64; 8] {
     [
         meta.dev(),
@@ -1243,6 +1277,7 @@ struct WalkedCopy {
     lines: Vec<(String, String)>,
 }
 
+#[cfg(unix)]
 fn folder_beneath(root: &Folder, relative: &str) -> Result<Folder, CopyProblem> {
     let mut parts = relative.split('/');
     let first = parts.next().ok_or(CopyProblem::Changed)?;
@@ -1253,6 +1288,8 @@ fn folder_beneath(root: &Folder, relative: &str) -> Result<Folder, CopyProblem> 
     Ok(folder)
 }
 
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
 fn hash_at(folder: &Folder, name: &str, seen: &libc::stat) -> Result<String, CopyProblem> {
     let mut file = folder
         .open_regular(name)
@@ -1275,6 +1312,44 @@ fn hash_at(folder: &Folder, name: &str, seen: &libc::stat) -> Result<String, Cop
     Ok(hex(&hasher.finalize()))
 }
 
+#[cfg(not(unix))]
+impl VerifiedCopy {
+    pub fn checked_root(&self) -> Result<PathBuf, CopyProblem> {
+        match self.folder {}
+    }
+
+    pub fn checked_file(&self, relative: &str) -> Result<PathBuf, CopyProblem> {
+        let _ = relative;
+        match self.folder {}
+    }
+}
+
+#[cfg(not(unix))]
+fn meta_stamp(meta: &std::fs::Metadata) -> [u64; 8] {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    [
+        0,
+        0,
+        meta.len(),
+        modified.as_secs(),
+        u64::from(modified.subsec_nanos()),
+        0,
+        0,
+        u64::from(mode_of(meta)),
+    ]
+}
+
+#[cfg(not(unix))]
+fn walk_copy(root: &Folder, limits: &Limits, hash: bool) -> Result<WalkedCopy, CopyProblem> {
+    let _ = (limits, hash);
+    match *root {}
+}
+
+#[cfg(unix)]
 fn walk_copy(root: &Folder, limits: &Limits, hash: bool) -> Result<WalkedCopy, CopyProblem> {
     let top = root.info().map_err(|_| CopyProblem::Unreadable)?;
     if top.st_mode & 0o222 != 0 {
@@ -1340,6 +1415,14 @@ fn walk_copy(root: &Folder, limits: &Limits, hash: bool) -> Result<WalkedCopy, C
 
 pub struct Held(File);
 
+#[cfg(not(unix))]
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(unix)]
 impl Drop for Held {
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;
@@ -1371,7 +1454,6 @@ impl Store {
     }
 
     fn lock(&self, name: &str) -> Option<Held> {
-        use std::os::fd::AsRawFd;
         if !is_name(name) {
             return None;
         }
@@ -1381,11 +1463,17 @@ impl Store {
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
+            .unix_mode(0o600)
+            .open_flags(NO_FOLLOW)
             .open(self.root.join(format!(".{name}.lock")))
             .ok()?;
-        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0;
+        #[cfg(unix)]
+        let locked = {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) == 0 }
+        };
+        #[cfg(not(unix))]
+        let locked = file.lock().is_ok();
         locked.then_some(Held(file))
     }
 
@@ -1395,7 +1483,10 @@ impl Store {
         }
         let folder = real_folder(&self.plugin_folder(name))?;
         let path = folder.join(format!("{prefix}{}", random_suffix()));
-        std::fs::DirBuilder::new().mode(0o700).create(&path).ok()?;
+        std::fs::DirBuilder::new()
+            .unix_mode(0o700)
+            .create(&path)
+            .ok()?;
         Some(path)
     }
 
@@ -1543,6 +1634,13 @@ impl Store {
         sha: &str,
     ) -> Result<PathBuf, FetchFailure> {
         let refused = |cause: FetchCause, reason: String| failed(FetchCode::Failed, cause, reason);
+        if cfg!(windows) {
+            discard(staged);
+            return Err(refused(
+                FetchCause::Other,
+                "official plugins need Ardia on macOS or Linux for now".into(),
+            ));
+        }
         let Some(_held) = self.lock(name) else {
             discard(staged);
             return Err(refused(
@@ -1559,7 +1657,7 @@ impl Store {
         if is_real_folder(&copy) {
             discard(&copy);
         }
-        let _ = std::fs::remove_file(&archive_path);
+        let _ = remove_sealed_file(&archive_path);
         let Some(folder) = real_folder(&self.plugin_folder(name)) else {
             discard(staged);
             return Err(refused(
@@ -1572,12 +1670,12 @@ impl Store {
             let mut out = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
+                .unix_mode(0o600)
+                .open_flags(NO_FOLLOW)
                 .open(&kept)?;
             archive.seek(SeekFrom::Start(0))?;
             std::io::copy(archive, &mut out)?;
-            out.set_permissions(std::fs::Permissions::from_mode(0o444))
+            set_file_mode(&out, 0o444)
         })();
         if let Err(e) = written.and_then(|_| std::fs::rename(&kept, &archive_path)) {
             let _ = std::fs::remove_file(&kept);
@@ -1644,7 +1742,11 @@ impl Store {
             return false;
         }
         let temporary = folder.join(format!(".{ACTIVE}.{}", random_suffix()));
-        if std::os::unix::fs::symlink(sha, &temporary).is_err() {
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(sha, &temporary);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(sha, &temporary);
+        if linked.is_err() {
             return false;
         }
         if std::fs::rename(&temporary, &path).is_err() {
@@ -1961,8 +2063,8 @@ impl Download for HttpDownload {
             let mut out = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
+                .unix_mode(0o600)
+                .open_flags(NO_FOLLOW)
                 .open(to)
                 .map_err(|e| {
                     failed(
@@ -2036,5 +2138,5 @@ impl Download for HttpDownload {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub mod tests;

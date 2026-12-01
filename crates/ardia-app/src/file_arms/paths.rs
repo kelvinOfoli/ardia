@@ -1,9 +1,13 @@
+#[cfg(unix)]
 use std::ffi::CString;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 pub const MAX_PATH_BYTES: usize = 1024;
 pub const MAX_NAME_BYTES: usize = 255;
+#[cfg(unix)]
 const LONGEST_PATH_BYTES: usize = libc::PATH_MAX as usize - 1;
+#[cfg(unix)]
 const SHORTEST_STAGED_NAME: usize = 16;
 
 pub fn path_problem(value: &str) -> Option<String> {
@@ -78,14 +82,17 @@ pub fn join(folder: &str, name: &str) -> String {
     }
 }
 
+#[cfg(unix)]
 fn c_path(path: &str) -> Option<CString> {
     CString::new(path).ok()
 }
 
+#[cfg(unix)]
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
+#[cfg(unix)]
 fn lstat(path: &str) -> Result<libc::stat, i32> {
     let c = c_path(path).ok_or(libc::EINVAL)?;
     let mut info: libc::stat = unsafe { std::mem::zeroed() };
@@ -96,6 +103,7 @@ fn lstat(path: &str) -> Result<libc::stat, i32> {
     }
 }
 
+#[cfg(unix)]
 fn stat(path: &str) -> Result<libc::stat, i32> {
     let c = c_path(path).ok_or(libc::EINVAL)?;
     let mut info: libc::stat = unsafe { std::mem::zeroed() };
@@ -106,26 +114,32 @@ fn stat(path: &str) -> Result<libc::stat, i32> {
     }
 }
 
+#[cfg(unix)]
 fn kind(info: &libc::stat) -> libc::mode_t {
     info.st_mode & libc::S_IFMT
 }
 
+#[cfg(unix)]
 fn is_link(info: &libc::stat) -> bool {
     kind(info) == libc::S_IFLNK
 }
 
+#[cfg(unix)]
 fn is_dir(info: &libc::stat) -> bool {
     kind(info) == libc::S_IFDIR
 }
 
+#[cfg(unix)]
 fn is_file(info: &libc::stat) -> bool {
     kind(info) == libc::S_IFREG
 }
 
+#[cfg(unix)]
 fn accessible(path: &str, mode: libc::c_int) -> bool {
     c_path(path).is_some_and(|c| unsafe { libc::access(c.as_ptr(), mode) } == 0)
 }
 
+#[cfg(unix)]
 pub fn resolved(path: &str) -> Option<String> {
     let c = c_path(path)?;
     let mut buffer = vec![0 as libc::c_char; libc::PATH_MAX as usize + 1];
@@ -137,6 +151,7 @@ pub fn resolved(path: &str) -> Option<String> {
     Some(text.to_string_lossy().into_owned())
 }
 
+#[cfg(unix)]
 fn missing(path: &str) -> bool {
     matches!(lstat(path), Err(e) if e == libc::ENOENT)
 }
@@ -200,6 +215,7 @@ pub fn numbered(name: &str, n: u32) -> String {
     format!("{stem}{tail}")
 }
 
+#[cfg(unix)]
 pub fn chosen_path(value: &str) -> Result<String, &'static str> {
     let path = well_formed(value)?;
     if lstat(&path).is_ok_and(|leaf| is_link(&leaf)) {
@@ -239,6 +255,7 @@ pub fn chosen_path(value: &str) -> Result<String, &'static str> {
     Ok(canonical)
 }
 
+#[cfg(unix)]
 pub fn download_target(value: &str) -> Result<(String, bool), &'static str> {
     let path = well_formed(value)?;
     let name = last_of(&path);
@@ -285,6 +302,7 @@ pub fn download_target(value: &str) -> Result<(String, bool), &'static str> {
     Ok((target, false))
 }
 
+#[cfg(unix)]
 pub fn free_path_in(folder: &str, name: &str) -> Result<String, &'static str> {
     let safe = safe_name(name);
     let mut candidate = join(folder, &safe);
@@ -300,6 +318,7 @@ pub fn free_path_in(folder: &str, name: &str) -> Result<String, &'static str> {
     }
 }
 
+#[cfg(unix)]
 fn still_free(target: &str) -> Result<(), &'static str> {
     let parent = parent_of(target);
     if resolved(&parent).as_deref() != Some(parent.as_str()) {
@@ -311,29 +330,34 @@ fn still_free(target: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn open(path: &str, flags: libc::c_int) -> Option<OwnedFd> {
     let c = c_path(path)?;
     let fd = unsafe { libc::open(c.as_ptr(), flags | libc::O_CLOEXEC) };
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 fn open_at(dir: &OwnedFd, name: &str, flags: libc::c_int, mode: libc::c_uint) -> Option<OwnedFd> {
     let c = c_path(name)?;
     let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), flags | libc::O_CLOEXEC, mode) };
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 fn fstat(fd: &OwnedFd) -> Option<libc::stat> {
     let mut info: libc::stat = unsafe { std::mem::zeroed() };
     (unsafe { libc::fstat(fd.as_raw_fd(), &mut info) } == 0).then_some(info)
 }
 
+#[cfg(unix)]
 fn unlink_at(dir: &OwnedFd, name: &str) {
     if let Some(c) = c_path(name) {
         unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), 0) };
     }
 }
 
+#[cfg(unix)]
 pub fn make_dir(path: &str, mode: libc::mode_t) -> Result<(), i32> {
     let c = c_path(path).ok_or(libc::EINVAL)?;
     if unsafe { libc::mkdir(c.as_ptr(), mode) } == 0 {
@@ -343,12 +367,14 @@ pub fn make_dir(path: &str, mode: libc::mode_t) -> Result<(), i32> {
     }
 }
 
+#[cfg(unix)]
 pub fn remove_empty_dir(path: &str) {
     if let Some(c) = c_path(path) {
         unsafe { libc::rmdir(c.as_ptr()) };
     }
 }
 
+#[cfg(unix)]
 pub fn private_folder(folder: &str) -> bool {
     let _ = std::fs::create_dir_all(parent_of(folder));
     if let Err(e) = make_dir(folder, 0o700)
@@ -419,7 +445,7 @@ mod sys {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod sys {
     use std::ffi::CStr;
     use std::os::fd::OwnedFd;
@@ -445,6 +471,7 @@ mod sys {
     }
 }
 
+#[cfg(unix)]
 fn clone_or_copy(from: &OwnedFd, dir: &OwnedFd, name: &str) -> bool {
     let Some(c) = c_path(name) else {
         return false;
@@ -452,6 +479,7 @@ fn clone_or_copy(from: &OwnedFd, dir: &OwnedFd, name: &str) -> bool {
     sys::clone_at(from, dir, &c) || copy_into(from, dir, name, sys::COPY_DATA)
 }
 
+#[cfg(unix)]
 fn copy_into(from: &OwnedFd, dir: &OwnedFd, name: &str, flags: sys::Flags) -> bool {
     let Some(to) = open_at(
         dir,
@@ -469,6 +497,7 @@ fn copy_into(from: &OwnedFd, dir: &OwnedFd, name: &str, flags: sys::Flags) -> bo
     true
 }
 
+#[cfg(unix)]
 pub fn stage_upload(canonical: &str, dir: &str) -> Result<String, &'static str> {
     if let Err(e) = make_dir(dir, 0o700)
         && e != libc::EEXIST
@@ -505,6 +534,7 @@ pub fn stage_upload(canonical: &str, dir: &str) -> Result<String, &'static str> 
     Ok(join(dir, &name))
 }
 
+#[cfg(unix)]
 fn fit_name(name: &str, budget: usize) -> String {
     if name.len() <= budget {
         return name.to_owned();
@@ -516,6 +546,7 @@ fn fit_name(name: &str, budget: usize) -> String {
     fit_bytes(name, budget)
 }
 
+#[cfg(unix)]
 fn make_temporary_folder(pattern: &str) -> Option<String> {
     let mut buffer = CString::new(pattern).ok()?.into_bytes_with_nul();
     let made = unsafe { libc::mkdtemp(buffer.as_mut_ptr().cast()) };
@@ -526,6 +557,7 @@ fn make_temporary_folder(pattern: &str) -> Option<String> {
     String::from_utf8(buffer).ok()
 }
 
+#[cfg(unix)]
 pub fn plan_staging(
     folder: &str,
     tag: &str,
@@ -564,11 +596,13 @@ pub fn plan_staging(
     Ok((made, fitted))
 }
 
+#[cfg(unix)]
 fn random_suffix() -> String {
-    let (a, b) = unsafe { (libc::arc4random(), libc::arc4random()) };
+    let (a, b) = (crate::posix::random_u32(), crate::posix::random_u32());
     format!("{a:08x}{b:08x}")
 }
 
+#[cfg(unix)]
 fn rename_excl(
     from_dir: libc::c_int,
     from: &str,
@@ -585,6 +619,7 @@ fn rename_excl(
     }
 }
 
+#[cfg(unix)]
 fn remove_if_same(path: &str, device: libc::dev_t, inode: libc::ino_t) -> (bool, Option<String>) {
     let removing = join(
         &parent_of(path),
@@ -616,6 +651,70 @@ pub struct Placed {
     pub source_left: bool,
 }
 
+#[cfg(not(unix))]
+mod unsupported {
+    use super::Placed;
+
+    const REASON: &str = "unsupported";
+
+    pub fn resolved(path: &str) -> Option<String> {
+        let _ = path;
+        None
+    }
+
+    pub fn chosen_path(value: &str) -> Result<String, &'static str> {
+        let _ = value;
+        Err(REASON)
+    }
+
+    pub fn download_target(value: &str) -> Result<(String, bool), &'static str> {
+        let _ = value;
+        Err(REASON)
+    }
+
+    pub fn free_path_in(folder: &str, name: &str) -> Result<String, &'static str> {
+        let _ = (folder, name);
+        Err(REASON)
+    }
+
+    pub fn make_dir(path: &str, mode: u32) -> Result<(), i32> {
+        let _ = (path, mode);
+        Err(libc::ENOSYS)
+    }
+
+    pub fn remove_empty_dir(path: &str) {
+        let _ = std::fs::remove_dir(path);
+    }
+
+    pub fn private_folder(folder: &str) -> bool {
+        let _ = folder;
+        false
+    }
+
+    pub fn stage_upload(canonical: &str, dir: &str) -> Result<String, &'static str> {
+        let _ = (canonical, dir);
+        Err(REASON)
+    }
+
+    pub fn plan_staging(
+        folder: &str,
+        tag: &str,
+        name: &str,
+        fallback_root: Option<&str>,
+    ) -> Result<(String, String), &'static str> {
+        let _ = (folder, tag, name, fallback_root);
+        Err(REASON)
+    }
+
+    pub fn place_file(source: &str, target: &str) -> Placed {
+        let _ = (source, target);
+        Placed::failure(REASON)
+    }
+}
+
+#[cfg(not(unix))]
+pub use unsupported::*;
+
 impl Placed {
     fn failure(reason: &str) -> Self {
         Self {
@@ -624,6 +723,7 @@ impl Placed {
         }
     }
 
+    #[cfg(unix)]
     fn recovering(reason: &str, recovery: String) -> Self {
         Self {
             reason: Some(reason.into()),
@@ -632,6 +732,7 @@ impl Placed {
         }
     }
 
+    #[cfg(unix)]
     fn landed(target: &str, bytes: u64) -> Self {
         Self {
             ok: true,
@@ -642,6 +743,7 @@ impl Placed {
     }
 }
 
+#[cfg(unix)]
 pub fn place_file(source: &str, target: &str) -> Placed {
     if let Err(reason) = well_formed(source).and_then(|_| well_formed(target)) {
         return Placed::failure(reason);
@@ -740,6 +842,7 @@ pub fn place_file(source: &str, target: &str) -> Placed {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn text(path: &std::path::Path) -> String {
         path.to_string_lossy().into_owned()
     }
@@ -774,6 +877,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_chosen_upload_is_a_real_readable_regular_file() {
         let dir = tempfile::tempdir().expect("dir");
         let root = resolved(&text(dir.path())).expect("root");
@@ -790,6 +894,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_download_target_is_a_new_file_in_a_real_folder_or_a_folder() {
         let dir = tempfile::tempdir().expect("dir");
         let root = resolved(&text(dir.path())).expect("root");
@@ -809,6 +914,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn staging_copies_uploads_and_placing_moves_downloads_without_replacing() {
         let dir = tempfile::tempdir().expect("dir");
         let root = resolved(&text(dir.path())).expect("root");

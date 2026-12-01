@@ -544,6 +544,7 @@ pub enum Admission {
 }
 
 pub trait PeerSource: Send + Sync {
+    #[cfg(unix)]
     fn identify(&self, fd: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)>;
     fn alive(&self, token: &PeerToken) -> bool;
 }
@@ -551,6 +552,7 @@ pub trait PeerSource: Send + Sync {
 struct SystemPeers;
 
 impl PeerSource for SystemPeers {
+    #[cfg(unix)]
     fn identify(&self, fd: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)> {
         let token = crate::control_peer::peer_token(fd)?;
         Some((crate::control_peer::resolve(&token), token))
@@ -1745,6 +1747,7 @@ mod tests {
     struct AlivePeers;
 
     impl PeerSource for AlivePeers {
+        #[cfg(unix)]
         fn identify(&self, _: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)> {
             None
         }
@@ -1971,6 +1974,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_program_approved_as_control_turns_off_is_never_admitted() {
         let app = coordinator_with_control(true);
         let gate = app.control_gate();
@@ -1994,6 +1998,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn an_answer_that_lands_after_control_turned_off_refuses_the_waiters() {
         let app = coordinator_with_control(true);
         let gate = app.control_gate();

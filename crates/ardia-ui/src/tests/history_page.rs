@@ -350,6 +350,7 @@ fn native_download_menu_trashes_and_opens_when_done(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(unix)]
 fn a_finished_download_drags_out_as_its_file_and_drops_into_the_tab_list(cx: &mut TestAppContext) {
     use gpui::{AppContext as _, InputEvent as _, MouseMoveEvent, MouseUpEvent};
     let dir = std::env::temp_dir().join(format!("ardia-download-drag-{}", std::process::id()));

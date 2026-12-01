@@ -54,6 +54,13 @@ pub fn temporary_folder() -> PathBuf {
     temporary_root().join(std::process::id().to_string())
 }
 
+#[cfg(not(unix))]
+fn still_running(pid: u32) -> bool {
+    let _ = pid;
+    true
+}
+
+#[cfg(unix)]
 fn still_running(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
@@ -772,6 +779,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn startup_cleanup_keeps_kits_another_running_copy_made_and_removes_a_closed_ones() {
         let mut running = std::process::Command::new("/bin/sleep")
             .arg("30")

@@ -829,14 +829,12 @@ const PLACES_BEFORE_SHOWING: bool = cfg!(target_os = "macos");
 
 fn utility_placement(kind: UtilityWindowKind) -> ardia_ui::UtilityPlacement {
     #[cfg(target_os = "macos")]
-    let saved = crate::window_frames::saved_utility_placement(kind);
-    #[cfg(not(target_os = "macos"))]
-    let saved: Option<ardia_ui::UtilityPlacement> = None;
-    saved.unwrap_or_else(|| {
-        let design = crate::window_frames::aux_sizes(kind).map_or([800.0, 600.0], |(size, _)| size);
-        let scale = ardia_ui::scale::current();
-        ardia_ui::UtilityPlacement::centered([design[0] * scale, design[1] * scale])
-    })
+    if let Some(saved) = crate::window_frames::saved_utility_placement(kind) {
+        return saved;
+    }
+    let design = crate::window_frames::aux_sizes(kind).map_or([800.0, 600.0], |(size, _)| size);
+    let scale = ardia_ui::scale::current();
+    ardia_ui::UtilityPlacement::centered([design[0] * scale, design[1] * scale])
 }
 
 pub fn install(

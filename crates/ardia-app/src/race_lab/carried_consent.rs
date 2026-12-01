@@ -205,6 +205,7 @@ fn carried_consent_an_engine_event_counts_under_the_consent_it_was_published_und
 }
 
 #[test]
+#[cfg(unix)]
 fn carried_consent_a_cli_call_counts_under_the_consent_it_arrived_under() {
     let lab = sharing_off_lab();
     let weak = lab.app.weak();

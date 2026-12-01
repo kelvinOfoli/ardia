@@ -75,11 +75,11 @@ pub enum Read {
 }
 
 pub fn read_regular(path: &Path) -> Read {
+    use crate::fs_modes::OpenFlags;
     use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt;
     let file = match std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .open_flags(crate::fs_modes::NO_WAIT)
         .open(path)
     {
         Ok(file) => file,

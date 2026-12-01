@@ -267,10 +267,11 @@ mod tests {
     fn a_key_file_over_its_cap_is_never_read() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileKeyStore::new(dir.path());
-        std::fs::File::create(dir.path().join("sync-key-device"))
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.path().join("sync-key-device")).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
         assert!(store.load("device").is_none());
         std::fs::write(dir.path().join("sync-key-device"), [7u8; 32]).unwrap();
         assert_eq!(store.load("device").unwrap().as_slice(), &[7u8; 32]);

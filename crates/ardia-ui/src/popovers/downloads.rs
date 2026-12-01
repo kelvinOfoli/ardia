@@ -1175,7 +1175,14 @@ mod tests {
         assert_eq!(titles(&held)[..2], ["Keep", "Discard"]);
         assert_eq!(
             titles(&download(DownloadState::Finished))[..2],
-            ["Open", "Show in Finder"]
+            [
+                "Open",
+                if cfg!(target_os = "macos") {
+                    "Show in Finder"
+                } else {
+                    "Show in File Explorer"
+                }
+            ]
         );
     }
 

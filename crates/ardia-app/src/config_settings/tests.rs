@@ -146,6 +146,7 @@ fn until(app: &AppCoordinator, what: &str, done: impl Fn(&AppCoordinator) -> boo
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn config_settings_apply_at_start_win_when_the_file_changes_and_report_problems() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let dir = tempfile::tempdir().unwrap();

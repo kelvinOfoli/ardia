@@ -863,7 +863,7 @@ pub fn count() -> usize {
     0
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

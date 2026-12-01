@@ -62,6 +62,13 @@ pub fn clean_link_title(title: Option<&str>, url: &str) -> Option<String> {
     })
 }
 
+#[cfg(not(unix))]
+pub fn staged_image(path: Option<&str>) -> Option<PathBuf> {
+    let _ = path;
+    None
+}
+
+#[cfg(unix)]
 pub fn staged_image(path: Option<&str>) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let path = PathBuf::from(path?);
@@ -167,6 +174,13 @@ fn percent_decoded(text: &str) -> String {
         .unwrap_or_else(|| text.to_owned())
 }
 
+#[cfg(not(unix))]
+fn private_dir(path: &Path) -> bool {
+    let _ = path;
+    false
+}
+
+#[cfg(unix)]
 fn private_dir(path: &Path) -> bool {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if std::fs::DirBuilder::new()
@@ -247,7 +261,7 @@ pub fn save_image(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -
 }
 
 fn move_into(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -> Option<PathBuf> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::fs_modes::UnixMode;
     if !private_dir(own) {
         return None;
     }
@@ -262,7 +276,7 @@ fn move_into(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -> Opt
             let mut out = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
+                .unix_mode(0o600)
                 .open(&file)?;
             std::io::copy(&mut from, &mut out)
         });
@@ -489,7 +503,7 @@ impl AppCoordinator {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use serde_json::json;

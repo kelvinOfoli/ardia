@@ -415,6 +415,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn mac_bundle_only_trusts_its_own_frameworks() {
         let mut bundle = env("/Applications/Ardia.app/Contents/MacOS/Ardia");
         bundle.override_path = Some(PathBuf::from("/tmp/evil.framework"));
@@ -436,6 +437,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn mac_development_runs_check_override_bundle_then_build_tree() {
         let mut dev = env("/Users/dev/ardia-gpui/target/debug/ardia");
         dev.override_path = Some(PathBuf::from("/opt/fw/Chromium Framework"));
@@ -470,6 +472,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn desktop_candidates_sit_next_to_the_executable() {
         let linux = candidates(Platform::Linux, &env("/opt/ardia/ardia"));
         assert_eq!(linux[0].path, PathBuf::from("/opt/ardia/libardiacore.so"));

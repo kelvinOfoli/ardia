@@ -187,6 +187,7 @@ impl Drop for Fixture {
 }
 
 #[test]
+#[cfg(unix)]
 fn turning_program_control_off_retires_subscriptions_responders_and_holds() {
     let _scope = ControlScope::isolated();
     let f = Fixture::new("s2");
