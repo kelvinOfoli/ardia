@@ -6,8 +6,12 @@ import { fileURLToPath } from "node:url";
 import v8 from "node:v8";
 import vm from "node:vm";
 
-const source = join(dirname(fileURLToPath(import.meta.url)), "../../../packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaScript.swift");
-const body = readFileSync(source, "utf8").split('static let body = #"""\n')[1].split('\n  """#')[0].replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000");
+const repository = join(dirname(fileURLToPath(import.meta.url)), "../../..");
+const swift = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaScript.swift"), "utf8");
+const swiftConstant = (name) => swift.match(new RegExp(`static let ${name} = "([^"]+)"`))[1];
+const iphoneTransport = swift.split('static let transport = #"""\n')[1].split('\n  """#')[0].replaceAll("\\#(commandName)", swiftConstant("commandName")).replaceAll("\\#(handlerName)", swiftConstant("handlerName"));
+const core = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia/ardia-page-media.js"), "utf8");
+const body = core.replace("__ARDIA_MEDIA_TRANSPORT__", iphoneTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000");
 const scriptFor = (keepsPlaying) => body.replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", String(keepsPlaying));
 
 v8.setFlagsFromString("--expose-gc");
