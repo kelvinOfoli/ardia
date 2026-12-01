@@ -1,9 +1,38 @@
 use indexmap::IndexMap;
 
-use crate::shortcuts::{Key, Shortcut, ShortcutMap};
+use crate::shortcuts::{Key, Modifiers, Shortcut, ShortcutMap};
 
 pub const SWITCHER_FORWARD: &str = "tabSwitcher:forward";
 pub const SWITCHER_BACKWARD: &str = "tabSwitcher:backward";
+
+/// The modifiers a person keeps down while the Tab Switcher they opened with the
+/// forward (or backward) binding is open: that binding's ⌃, ⌥ and ⌘, or ⇧ when it
+/// uses none of them. Letting go of all of them picks the tab. The old Swift app's
+/// `heldModifiers` did the same.
+pub fn switcher_hold(map: &ShortcutMap, backward: bool) -> Modifiers {
+    let id = if backward {
+        SWITCHER_BACKWARD
+    } else {
+        SWITCHER_FORWARD
+    };
+    let mut hold = Modifiers::NONE;
+    for shortcut in map.bindings(id) {
+        let m = shortcut.modifiers;
+        hold.control |= m.control;
+        hold.option |= m.option;
+        hold.command |= m.command;
+    }
+    hold.shift = !(hold.control || hold.option || hold.command);
+    hold
+}
+
+/// Whether any key of `hold` is still among the modifiers `down`.
+pub fn hold_is_down(hold: Modifiers, down: Modifiers) -> bool {
+    (hold.control && down.control)
+        || (hold.option && down.option)
+        || (hold.command && down.command)
+        || (hold.shift && down.shift)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CtrlTabKeys {
@@ -161,5 +190,77 @@ mod tests {
         );
         let restored = ctrl_tab_overrides(&moved, ctrl_tab_combos(&map).unwrap(), &map);
         assert_eq!(ctrl_tab_keys(&map_with(&restored)), CtrlTabKeys::Switcher);
+    }
+
+    fn only(pick: impl FnOnce(&mut Modifiers)) -> Modifiers {
+        let mut m = Modifiers::NONE;
+        pick(&mut m);
+        m
+    }
+
+    fn bound(id: &str, key: Key, modifiers: Modifiers) -> IndexMap<String, Vec<String>> {
+        let mut overrides = IndexMap::new();
+        set_override(&mut overrides, id, Some(&Shortcut::new(key, modifiers)));
+        overrides
+    }
+
+    #[test]
+    fn the_switcher_is_held_by_the_modifiers_of_the_binding_that_opened_it() {
+        let defaults = map_with(&IndexMap::new());
+        let control = only(|m| m.control = true);
+        assert_eq!(switcher_hold(&defaults, false), control);
+        assert_eq!(
+            switcher_hold(&defaults, true),
+            control,
+            "⇧ only turns it round"
+        );
+
+        let option = only(|m| m.option = true);
+        let mut overrides = bound(SWITCHER_FORWARD, Key::Char('›'), option);
+        overrides.extend(bound(
+            SWITCHER_BACKWARD,
+            Key::Char('‹'),
+            Modifiers {
+                shift: true,
+                ..option
+            },
+        ));
+        let map = map_with(&overrides);
+        assert_eq!(switcher_hold(&map, false), option);
+        assert_eq!(switcher_hold(&map, true), option);
+
+        let moved = map_with(&bound(SWITCHER_FORWARD, Key::Char('›'), option));
+        assert_eq!(switcher_hold(&moved, false), option);
+        assert_eq!(
+            switcher_hold(&moved, true),
+            control,
+            "backward keeps its own ⌃⇧⇥"
+        );
+    }
+
+    #[test]
+    fn a_switcher_without_a_held_modifier_is_held_by_shift() {
+        let shift = only(|m| m.shift = true);
+        let map = map_with(&bound(SWITCHER_FORWARD, Key::Char('j'), Modifiers::NONE));
+        assert_eq!(switcher_hold(&map, false), shift);
+    }
+
+    #[test]
+    fn the_hold_is_down_while_any_of_its_modifiers_is() {
+        let option = only(|m| m.option = true);
+        let shift = only(|m| m.shift = true);
+        assert!(hold_is_down(option, option));
+        assert!(hold_is_down(
+            option,
+            Modifiers {
+                shift: true,
+                ..option
+            }
+        ));
+        assert!(!hold_is_down(option, Modifiers::COMMAND));
+        assert!(!hold_is_down(option, shift));
+        assert!(!hold_is_down(option, Modifiers::NONE));
+        assert!(hold_is_down(shift, shift));
+        assert!(!hold_is_down(shift, option));
     }
 }

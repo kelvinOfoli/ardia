@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use ardia_state::shortcuts::Modifiers;
 use ardia_ui::host_data::HostTopics;
 
 use crate::coordinator::AppCoordinator;
@@ -13,22 +14,26 @@ pub fn install(coordinator: &Arc<AppCoordinator>) {
     });
 }
 
-pub fn keys_held(control: bool, command: bool) -> bool {
-    control || command
-}
-
+/// Whether any modifier the Tab Switcher is held by (`hold`) is down now.
 #[cfg(target_os = "macos")]
-pub fn switcher_keys_held() -> bool {
+pub fn switcher_keys_held(hold: Modifiers) -> bool {
+    use ardia_state::ctrl_tab_keys::hold_is_down;
     use objc2_app_kit::{NSEvent, NSEventModifierFlags};
     let flags = NSEvent::modifierFlags_class();
-    keys_held(
-        flags.contains(NSEventModifierFlags::Control),
-        flags.contains(NSEventModifierFlags::Command),
+    hold_is_down(
+        hold,
+        Modifiers {
+            control: flags.contains(NSEventModifierFlags::Control),
+            option: flags.contains(NSEventModifierFlags::Option),
+            shift: flags.contains(NSEventModifierFlags::Shift),
+            command: flags.contains(NSEventModifierFlags::Command),
+            function: false,
+        },
     )
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn switcher_keys_held() -> bool {
+pub fn switcher_keys_held(_hold: Modifiers) -> bool {
     true
 }
 

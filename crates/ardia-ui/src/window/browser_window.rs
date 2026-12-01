@@ -483,9 +483,9 @@ impl BrowserWindowView {
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
         let switcher_open = crate::sidebar::tab_switcher::is_open(self.window_id.as_str());
         if topics.contains(HostTopics::MENU_CLOSED)
-            && switcher_open
             && !self.removed
-            && !self.host.switcher_keys_held()
+            && crate::sidebar::tab_switcher::hold(self.window_id.as_str())
+                .is_some_and(|hold| !self.host.switcher_keys_held(hold))
         {
             ardia_telemetry::counts::count("tab_switcher_menu_releases");
             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
@@ -3844,8 +3844,16 @@ impl BrowserWindowView {
             .text_color(p.text)
             .on_modifiers_changed(cx.listener(
                 |view, event: &gpui::ModifiersChangedEvent, window, cx| {
-                    let held = event.modifiers.control || event.modifiers.platform;
-                    if !held && crate::sidebar::tab_switcher::is_open(view.window_id.as_str()) {
+                    let down = ardia_state::shortcuts::Modifiers {
+                        control: event.modifiers.control,
+                        option: event.modifiers.alt,
+                        shift: event.modifiers.shift,
+                        command: event.modifiers.platform,
+                        function: false,
+                    };
+                    let released = crate::sidebar::tab_switcher::hold(view.window_id.as_str())
+                        .is_some_and(|hold| !ardia_state::ctrl_tab_keys::hold_is_down(hold, down));
+                    if released {
                         view.handle(
                             Msg::command(crate::sidebar::tab_switcher::COMMIT_ID),
                             window,

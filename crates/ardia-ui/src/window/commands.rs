@@ -1027,8 +1027,8 @@ impl BrowserWindowView {
                     crate::sidebar::tab_switcher::Step::Activate(tab) => {
                         self.dispatch(Action::ActivateTab { tab }, window, cx)
                     }
-                    crate::sidebar::tab_switcher::Step::Opened => {
-                        if !self.host.switcher_keys_held() {
+                    crate::sidebar::tab_switcher::Step::Opened(hold) => {
+                        if !self.host.switcher_keys_held(hold) {
                             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
                             return;
                         }

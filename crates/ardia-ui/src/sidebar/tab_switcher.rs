@@ -3,8 +3,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::scale::px;
+use ardia_state::ctrl_tab_keys::switcher_hold;
 use ardia_state::model::PageKind;
 use ardia_state::settings::{TabSwitcherOrder, TabSwitcherView};
+use ardia_state::shortcuts::{Modifiers, Platform};
 use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, Millis, TabId};
 use gpui::{
@@ -374,6 +376,8 @@ pub struct Switcher {
     pub wheeled: bool,
     pub pictured: Option<HashSet<TabId>>,
     pub late: HashSet<TabId>,
+    /// The modifiers its opening binding is held by. The switcher picks when all are up.
+    pub hold: Modifiers,
 }
 
 pub fn shown_field(view: TabSwitcherView) -> Option<&'static str> {
@@ -562,6 +566,11 @@ pub fn is_open(window: &str) -> bool {
     SWITCHERS.with(|s| s.borrow().contains_key(window))
 }
 
+/// The modifiers the open switcher waits on, if one is open in `window`.
+pub fn hold(window: &str) -> Option<Modifiers> {
+    SWITCHERS.with(|s| s.borrow().get(window).map(|open| open.hold))
+}
+
 pub fn panel_showing(window: &str) -> bool {
     SWITCHERS.with(|s| {
         s.borrow()
@@ -572,7 +581,8 @@ pub fn panel_showing(window: &str) -> bool {
 
 pub enum Step {
     Activate(TabId),
-    Opened,
+    /// Opened, to be held by these modifiers.
+    Opened(Modifiers),
     Moved,
     Nothing,
 }
@@ -635,6 +645,7 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
     } else {
         step_from(&ids, active.as_ref(), delta)
     };
+    let hold = switcher_hold(&state.shortcut_map(Platform::current()), backward);
     SWITCHERS.with(|s| {
         s.borrow_mut().insert(
             window.to_owned(),
@@ -651,10 +662,11 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
                 wheeled: false,
                 pictured: None,
                 late: HashSet::new(),
+                hold,
             },
         )
     });
-    Step::Opened
+    Step::Opened(hold)
 }
 
 fn note_opened(state: &BrowserState, window: &str, ids: &[TabId]) {

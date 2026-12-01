@@ -103,6 +103,101 @@ fn releasing_control_takes_the_pick_wherever_the_keyboard_is(cx: &mut TestAppCon
     assert_ne!(browser.active(), before, "the picked tab is shown");
 }
 
+fn bind_switcher(browser: &Browser, cx: &mut TestAppContext, forward: &str, backward: &str) {
+    for (id, glyphs) in [
+        ("tabSwitcher:forward", forward),
+        ("tabSwitcher:backward", backward),
+    ] {
+        browser.act(
+            cx,
+            ardia_state::Action::SetShortcut {
+                id: id.into(),
+                shortcut: ardia_state::shortcuts::Shortcut::parse_glyphs(glyphs),
+            },
+        );
+    }
+    browser.redraw(cx);
+}
+
+fn option_held(visual: &mut VisualTestContext, held: bool) {
+    visual.simulate_modifiers_change(gpui::Modifiers {
+        alt: held,
+        ..gpui::Modifiers::none()
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_switcher_bound_to_option_stays_up_while_option_is_held_and_commits_on_release(
+    cx: &mut TestAppContext,
+) {
+    let browser = browser_with_tabs(cx);
+    bind_switcher(&browser, cx, "⌥›", "⌥⇧›");
+    let before = browser.active();
+    let window = browser.window.as_str();
+
+    browser.keys(cx, "alt-›");
+    assert!(
+        crate::sidebar::tab_switcher::is_open(window),
+        "⌥› opens the switcher"
+    );
+    let first = crate::sidebar::tab_switcher::peek(window)
+        .expect("open")
+        .index;
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    option_held(&mut visual, true);
+    assert!(
+        crate::sidebar::tab_switcher::is_open(window),
+        "the switcher stays while ⌥ is held"
+    );
+
+    browser.keys(cx, "alt-›");
+    let second = crate::sidebar::tab_switcher::peek(window)
+        .expect("still open")
+        .index;
+    assert_ne!(first, second, "a second ⌥› steps to the next tab");
+    assert_eq!(
+        browser.active(),
+        before,
+        "nothing is picked while ⌥ is held"
+    );
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    option_held(&mut visual, false);
+    browser.redraw(cx);
+    assert!(
+        !crate::sidebar::tab_switcher::is_open(window),
+        "releasing ⌥ closes the switcher"
+    );
+    assert_ne!(browser.active(), before, "and takes the pick");
+}
+
+#[gpui::test]
+fn a_switcher_bound_to_command_still_commits_when_command_goes_up_with_option_down(
+    cx: &mut TestAppContext,
+) {
+    let browser = browser_with_tabs(cx);
+    bind_switcher(&browser, cx, "⌘›", "⌘⇧›");
+    let before = browser.active();
+    let window = browser.window.as_str();
+
+    browser.keys(cx, "cmd-›");
+    assert!(
+        crate::sidebar::tab_switcher::is_open(window),
+        "⌘› opens the switcher"
+    );
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    option_held(&mut visual, true);
+    browser.redraw(cx);
+    assert!(
+        !crate::sidebar::tab_switcher::is_open(window),
+        "⌥ doesn't hold a switcher that ⌘ opened: ⌘ is up, so it commits"
+    );
+    assert_ne!(browser.active(), before, "and takes the pick");
+}
+
 #[gpui::test]
 fn with_control_held_escape_cancels_and_return_or_the_arrows_act(cx: &mut TestAppContext) {
     let browser = browser_with_tabs(cx);
