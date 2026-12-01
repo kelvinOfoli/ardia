@@ -611,7 +611,7 @@ pub fn hand_off_with(
         |pid| format!("Another Ardia (pid {pid})"),
     );
     let folder = config.data_dir.display();
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if config.ipc {
         match forward(&config.socket_path(), &config.open_urls, wait) {
             Ok(opened) if opened == config.open_urls.len() => {
@@ -633,6 +633,7 @@ pub fn hand_off_with(
             }
             Err(problem) => {
                 log::warn!("the running Ardia didn't answer: {problem}");
+                #[cfg(unix)]
                 if let Some(code) = leave_for_later(config, queue, &who) {
                     return code;
                 }
@@ -696,26 +697,25 @@ fn connect_patiently(socket: &Path, wait: Duration) -> io::Result<std::os::unix:
     }
 }
 
-#[cfg(unix)]
-pub fn forward(socket: &Path, urls: &[String], wait: Duration) -> io::Result<usize> {
+pub fn forward_lines(
+    reader: &mut impl io::BufRead,
+    writer: &mut impl Write,
+    urls: &[String],
+) -> usize {
     use std::io::BufRead;
 
     use serde_json::{Value, json};
 
-    let stream = connect_patiently(socket, wait)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-    let mut reader = io::BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
     let mut ask = |id: usize, method: &str, params: Value| -> io::Result<()> {
         writeln!(
             writer,
             "{}",
             json!({ "id": id, "method": method, "params": params })
         )?;
+        writer.flush()?;
         let mut line = String::new();
-        let limit = crate::ipc::socket::MAX_LINE as u64;
-        if (&mut reader).take(limit).read_line(&mut line)? == 0 {
+        let limit = crate::ipc::wire::MAX_LINE as u64;
+        if (&mut *reader).take(limit).read_line(&mut line)? == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "the running Ardia hung up",
@@ -745,12 +745,117 @@ pub fn forward(socket: &Path, urls: &[String], wait: Duration) -> io::Result<usi
             Err(problem) => log::warn!("a link didn't open in the running Ardia: {problem}"),
         }
     }
-    Ok(opened)
+    opened
+}
+
+#[cfg(unix)]
+pub fn forward(socket: &Path, urls: &[String], wait: Duration) -> io::Result<usize> {
+    let stream = connect_patiently(socket, wait)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut reader = io::BufReader::new(stream.try_clone()?);
+    let mut writer = stream;
+    Ok(forward_lines(&mut reader, &mut writer, urls))
+}
+
+#[cfg(windows)]
+fn connect_pipe_patiently(name: &str, wait: Duration) -> io::Result<File> {
+    use std::time::Instant;
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let deadline = Instant::now() + wait;
+    loop {
+        match OpenOptions::new().read(true).write(true).open(name) {
+            Ok(pipe) => return Ok(pipe),
+            Err(problem)
+                if Instant::now() < deadline
+                    && (problem.kind() == io::ErrorKind::NotFound
+                        || problem.raw_os_error() == Some(ERROR_PIPE_BUSY)) =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(problem) => return Err(problem),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn forward(socket: &Path, urls: &[String], wait: Duration) -> io::Result<usize> {
+    use crate::ipc::socket::identity;
+
+    let name = crate::ipc::socket::own_pipe_name(socket)
+        .ok_or_else(|| io::Error::other("this Windows user's identity can't be read"))?;
+    let user = identity::current_user()
+        .ok_or_else(|| io::Error::other("this Windows user's identity can't be read"))?;
+    let pipe = connect_pipe_patiently(&name, wait)?;
+    if !identity::server_is(&pipe, &user) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the control pipe belongs to another user",
+        ));
+    }
+    let urls = urls.to_vec();
+    let budget = Duration::from_secs(10).saturating_mul(urls.len().max(1) as u32);
+    let (sender, answered) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("ardia-hand-off".into())
+        .spawn(move || {
+            let mut reader = io::BufReader::new(match pipe.try_clone() {
+                Ok(copy) => copy,
+                Err(problem) => {
+                    let _ = sender.send(Err(problem));
+                    return;
+                }
+            });
+            let mut writer = pipe;
+            let _ = sender.send(Ok(forward_lines(&mut reader, &mut writer, &urls)));
+        })?;
+    match answered.recv_timeout(budget) {
+        Ok(result) => result,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the running Ardia didn't answer in time",
+        )),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hand_off_asks_for_each_link_and_counts_what_opened() {
+        let replies = [
+            serde_json::json!({ "id": 0, "result": {} }).to_string(),
+            serde_json::json!({ "id": 1, "error": { "code": "refused", "message": "nope" } })
+                .to_string(),
+            serde_json::json!({
+                "id": 2,
+                "error": { "code": "busy", "message": crate::control_protocol::NO_ANSWER_IN_TIME }
+            })
+            .to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        let mut reader = io::Cursor::new(replies.into_bytes());
+        let mut written = Vec::new();
+        let urls = [
+            "https://a.example/".to_owned(),
+            "https://b.example/".to_owned(),
+            "https://c.example/".to_owned(),
+        ];
+        assert_eq!(forward_lines(&mut reader, &mut written, &urls), 2);
+        let asked: Vec<serde_json::Value> = String::from_utf8(written)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(asked.len(), 3);
+        assert!(asked.iter().all(|a| a["method"] == "open_url"));
+        assert_eq!(asked[2]["params"]["url"], "https://c.example/");
+        let mut hung_up = io::Cursor::new(Vec::new());
+        assert_eq!(forward_lines(&mut hung_up, &mut Vec::new(), &urls[..1]), 0);
+    }
 
     #[test]
     fn one_instance_holds_a_data_folder() {

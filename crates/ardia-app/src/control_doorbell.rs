@@ -574,6 +574,8 @@ struct GateState {
     waiting_streams: HashMap<u64, Stream>,
     #[cfg(unix)]
     live: HashMap<u64, LiveConnection>,
+    #[cfg(windows)]
+    live_same_user: std::collections::HashSet<u64>,
     prompts: PromptQueue,
 }
 
@@ -1036,6 +1038,27 @@ impl AppCoordinator {
         self.control_gate().state.lock().live.remove(&connection);
     }
 
+    #[cfg(windows)]
+    pub(crate) fn admit_same_user_peer(&self, connection: u64) -> bool {
+        let gate = self.control_gate();
+        gate.served_programs.store(true, Ordering::Release);
+        gate.state.lock().live_same_user.insert(connection)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn control_closed(&self, connection: u64) {
+        self.control_gate()
+            .state
+            .lock()
+            .live_same_user
+            .remove(&connection);
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub(crate) fn control_closed(&self, connection: u64) {
+        let _ = connection;
+    }
+
     pub(crate) fn control_connection_live(&self, connection: u64) -> bool {
         #[cfg(unix)]
         {
@@ -1058,7 +1081,17 @@ impl AppCoordinator {
             }
             !expired
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            connection == 0
+                || self
+                    .control_gate()
+                    .state
+                    .lock()
+                    .live_same_user
+                    .contains(&connection)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             connection == 0
         }
@@ -1074,7 +1107,15 @@ impl AppCoordinator {
                 .get(&connection)
                 .is_some_and(|live| live.instance && !live.retired)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            self.control_gate()
+                .state
+                .lock()
+                .live_same_user
+                .contains(&connection)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = connection;
             false

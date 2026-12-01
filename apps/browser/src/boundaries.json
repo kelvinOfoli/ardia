@@ -3847,6 +3847,21 @@
     "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn entropy"
    ],
    "detected": false
+  },
+  {
+   "id": "control-pipe:windows",
+   "source": "socket",
+   "guard": "GPUI on Windows serves the control protocol on \\\\.\\pipe\\ardia-control-<user SID>-<data folder key>, created with FILE_FLAG_FIRST_PIPE_INSTANCE (a name another process already holds is refused, never shared), PIPE_REJECT_REMOTE_CLIENTS and a protected DACL granting only the current user; each client's token user must equal Ardia's (GetNamedPipeClientProcessId), so as on Linux same-user processes are the owner (D3), and at most 8 connections are served. Lines go through the same wire code as the Unix socket (ipc_wire.rs: 1 MiB per request, the method table's schemas). A second launch hands its links over only after checking the pipe's server runs as the same user (GetNamedPipeServerProcessId), and stops waiting after 10 s a link",
+   "checks": [
+    "crates/ardia-app/src/ipc_pipe.rs#pub fn client_is",
+    "crates/ardia-app/src/ipc_pipe.rs#pub fn owner_only_sddl",
+    "crates/ardia-app/src/ipc_pipe.rs#pub fn server_is",
+    "crates/ardia-app/src/ipc_wire.rs#pub(crate) fn read_line"
+   ],
+   "findings": [
+    "D3"
+   ],
+   "detected": false
   }
  ]
 }
