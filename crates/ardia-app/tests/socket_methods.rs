@@ -1548,6 +1548,26 @@ fn a_tab_leaving_another_window_stays_in_its_hidden_window() {
 }
 
 #[test]
+fn a_hidden_window_whose_last_tab_closes_on_its_own_closes_while_devtools_stays_connected() {
+    let r = running();
+    r.open(&r.main_window(), "https://shown.example");
+    owns_from_shown_slots(&r);
+    let (_hidden, page) = moved_off_screen(&r, "https://hidden.example");
+    let offscreen = offscreen_window_of(&r).expect("an off-screen window");
+    assert_eq!(hidden(&r, offscreen), Some(HiddenState::Idle));
+    r.engine
+        .tab_command(page, ardia_engine::TabCommand::CloseNow)
+        .expect("the page closes");
+    pump(&r.app);
+    assert!(!page_open(&r, page), "the tab closed");
+    assert_eq!(
+        hidden(&r, offscreen),
+        None,
+        "an idle window left empty closes, so it never holds its profile"
+    );
+}
+
+#[test]
 fn a_cleanup_that_skips_a_reserved_window_closes_it_when_the_request_ends() {
     let r = running();
     let window = r.main_window();

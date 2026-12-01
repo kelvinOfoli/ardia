@@ -185,7 +185,15 @@ impl HiddenWindows {
             hidden.next_ask = Some(now + hidden.wait);
             asks.push(Ask::CloseWindow(window));
         }
+        asks.extend(self.close_if_idle_and_empty(window, now));
         (Some(out), asks)
+    }
+
+    fn close_if_idle_and_empty(&mut self, window: EngineWindowId, now: Instant) -> Vec<Ask> {
+        if self.idle_and_empty(window) {
+            return self.close(window, now);
+        }
+        Vec::new()
     }
 
     pub fn close(&mut self, window: EngineWindowId, now: Instant) -> Vec<Ask> {
@@ -302,6 +310,7 @@ impl HiddenWindows {
                 }
             })
             .collect();
+        asks.extend(self.close_if_idle_and_empty(window, now));
         (outs, asks)
     }
 
@@ -795,6 +804,29 @@ mod tests {
             Some(State::Closing),
             "only WindowClosed ends it"
         );
+    }
+
+    #[test]
+    fn an_idle_window_left_empty_by_a_removal_or_a_listing_closes() {
+        let mut book = HiddenWindows::default();
+        let now = Instant::now();
+        book.add(window(1), profile(1), Purpose::Offscreen);
+        book.tab_in(window(1), tab(7));
+        book.add(window(2), profile(1), Purpose::Offscreen);
+        book.tab_in(window(2), tab(8));
+        assert_eq!(book.state(window(1)), Some(State::Idle));
+        let (_, asks) = book.tab_out(window(1), tab(7), now);
+        assert_eq!(asks, vec![Ask::CloseWindow(window(1))]);
+        assert_eq!(book.state(window(1)), Some(State::Closing));
+        let (_, asks) = book.listed(window(2), &[], now);
+        assert_eq!(asks, vec![Ask::CloseWindow(window(2))]);
+        assert_eq!(book.state(window(2)), Some(State::Closing));
+        book.add(window(3), profile(1), Purpose::Offscreen);
+        assert!(book.reserve(window(3)));
+        book.tab_in(window(3), tab(9));
+        let (_, asks) = book.tab_out(window(3), tab(9), now);
+        assert!(asks.is_empty(), "a reserved window waits for its request");
+        assert_eq!(book.state(window(3)), Some(State::Reserved(1)));
     }
 
     #[test]
