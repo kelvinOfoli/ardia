@@ -12,6 +12,7 @@ use super::{Credential, webkit_to_unix_ms};
 const PREFIX: &[u8] = b"v10";
 const KEYRING_PREFIX: &[u8] = b"v11";
 const APP_BOUND_PREFIX: &[u8] = b"v20";
+const PORTAL_PREFIX: &[u8] = b"v12";
 const SALT: &[u8] = b"saltysalt";
 const ROUNDS: u32 = 1003;
 const IV: [u8; 16] = [0x20; 16];
@@ -92,7 +93,8 @@ pub fn local_state_key(raw: &[u8]) -> Option<Key> {
 
 pub fn is_encrypted(value: &[u8]) -> bool {
     value.len() > PREFIX.len()
-        && [PREFIX, KEYRING_PREFIX, APP_BOUND_PREFIX].contains(&&value[..PREFIX.len()])
+        && [PREFIX, KEYRING_PREFIX, PORTAL_PREFIX, APP_BOUND_PREFIX]
+            .contains(&&value[..PREFIX.len()])
 }
 
 fn is_dpapi_blob(value: &[u8]) -> bool {
@@ -140,23 +142,34 @@ fn dpapi_open(_value: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     None
 }
 
-pub fn decrypt_bytes(value: &[u8], key: &Key) -> Option<Zeroizing<Vec<u8>>> {
+fn opened_by_each_key(value: &[u8], key: &Key) -> Vec<Zeroizing<Vec<u8>>> {
     if !sealed_for(value, key) {
-        return None;
+        return Vec::new();
     }
     if matches!(key, Key::LocalState(_)) && is_dpapi_blob(value) {
-        return dpapi_open(value);
+        return dpapi_open(value).into_iter().collect();
     }
     let (prefix, body) = value.split_at(PREFIX.len());
-    match key {
-        Key::Keychain(key) if prefix == PREFIX => cbc_open(body, key),
-        Key::Keyring(keyring) if prefix == PREFIX => cbc_open(body, &LINUX_BASIC_KEY)
-            .or_else(|| cbc_open(body, &LINUX_EMPTY_KEY))
-            .or_else(|| cbc_open(body, keyring.as_ref()?)),
-        Key::Keyring(Some(keyring)) if prefix == KEYRING_PREFIX => cbc_open(body, keyring),
-        Key::LocalState(key) if prefix == PREFIX => gcm_open(body, key),
-        _ => None,
-    }
+    let candidates: Vec<&[u8; 16]> = match key {
+        Key::Keychain(key) if prefix == PREFIX => vec![key],
+        Key::Keyring(keyring) if prefix == PREFIX => [&LINUX_BASIC_KEY, &LINUX_EMPTY_KEY]
+            .into_iter()
+            .chain(keyring.as_deref())
+            .collect(),
+        Key::Keyring(Some(keyring)) if prefix == KEYRING_PREFIX => vec![keyring],
+        Key::LocalState(key) if prefix == PREFIX => {
+            return gcm_open(body, key).into_iter().collect();
+        }
+        _ => Vec::new(),
+    };
+    candidates
+        .into_iter()
+        .filter_map(|candidate| cbc_open(body, candidate))
+        .collect()
+}
+
+pub fn decrypt_bytes(value: &[u8], key: &Key) -> Option<Zeroizing<Vec<u8>>> {
+    opened_by_each_key(value, key).into_iter().next()
 }
 
 pub fn decrypt(value: &[u8], key: &Key) -> Option<Zeroizing<String>> {
@@ -166,12 +179,7 @@ pub fn decrypt(value: &[u8], key: &Key) -> Option<Zeroizing<String>> {
     decrypt_secret(value, key, None)
 }
 
-pub fn decrypt_secret(
-    value: &[u8],
-    key: &Key,
-    host_key: Option<&str>,
-) -> Option<Zeroizing<String>> {
-    let plain = decrypt_bytes(value, key)?;
+fn checked_text(plain: &[u8], host_key: Option<&str>) -> Option<Zeroizing<String>> {
     let start = match host_key {
         Some(host) => {
             let hash = Sha256::digest(host.as_bytes());
@@ -185,6 +193,16 @@ pub fn decrypt_secret(
     std::str::from_utf8(&plain[start..])
         .ok()
         .map(|s| Zeroizing::new(s.to_owned()))
+}
+
+pub fn decrypt_secret(
+    value: &[u8],
+    key: &Key,
+    host_key: Option<&str>,
+) -> Option<Zeroizing<String>> {
+    opened_by_each_key(value, key)
+        .iter()
+        .find_map(|plain| checked_text(plain, host_key))
 }
 
 #[cfg(target_os = "macos")]
@@ -262,9 +280,7 @@ pub fn unlock(browser: &str, _user_data: Option<&Path>) -> Result<Key, String> {
     match chromium::keyring_secret(storage) {
         Ok(found) => Ok(keyring_key(found.as_deref().map(Vec::as_slice))),
         Err(Failure::Locked) => Err("The system keyring is locked".into()),
-        Err(Failure::NoService(_)) => {
-            Err("No system keyring (Secret Service or KWallet) is available".into())
-        }
+        Err(Failure::NoService(_)) => Ok(keyring_key(None)),
         Err(other) => Err(format!(
             "The system keyring didn't allow access to {}'s Safe Storage key: {}",
             storage.product,
@@ -786,10 +802,32 @@ mod tests {
         assert_eq!(decrypt(&basic, &without).unwrap().as_str(), "basic");
         assert!(decrypt(&v11, &without).is_none());
         assert!(decrypt(&v11, &fixture_key()).is_none());
-        assert!(
-            decrypt(b"v12portal-data!!", &keyring)
-                .is_some_and(|s| s.as_str() == "v12portal-data!!")
-        );
+        assert!(decrypt(b"v12portal-data!!", &keyring).is_none());
+        assert!(decrypt(b"v12portal-data!!", &fixture_key()).is_none());
+    }
+
+    #[test]
+    fn a_wrong_key_that_pads_cleanly_falls_through_to_the_key_that_checks_out() {
+        let keyring_bytes = *pbkdf2_key(b"keyring-password", 1);
+        let keyring = keyring_key(Some(b"keyring-password"));
+        let host = Sha256::digest(b".example.com");
+        let plain = [&host[..], b"cookie-value"].concat();
+        let (sealed, real) = (0u32..)
+            .map(|n| {
+                let real = [plain.as_slice(), n.to_string().as_bytes()].concat();
+                let sealed = cbc_sealed(PREFIX, &keyring_bytes, &real);
+                (sealed, real)
+            })
+            .find(|(sealed, _)| {
+                cbc_open(&sealed[3..], &LINUX_BASIC_KEY)
+                    .or_else(|| cbc_open(&sealed[3..], &LINUX_EMPTY_KEY))
+                    .is_some()
+            })
+            .unwrap();
+        assert!(decrypt_bytes(&sealed, &keyring).is_some_and(|first| first.as_slice() != real));
+        let opened = decrypt_secret(&sealed, &keyring, Some(".example.com"))
+            .expect("the keyring key opens it once the built-in keys fail the host check");
+        assert!(opened.starts_with("cookie-value"));
     }
 
     #[test]
