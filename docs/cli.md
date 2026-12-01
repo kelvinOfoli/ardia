@@ -148,6 +148,11 @@ reaches Ardia two ways (`docs/automation.md`, `docs/control-socket.md`):
   connection, so another connection using the same session name can't replace or release it
   (`docs/control-socket.md`).
 
+  That hold doesn't change a page's own full screen: a video player's full-screen button in an attached tab still puts
+  the window in full screen and hides the sidebar. The engine counts its own holds (`ardia::KeepTabVisible`) and
+  treats a tab as shared (fullscreen-within-tab) only for a capturer that isn't one of them, as a real tab share is
+  (`chromium-fullscreen-ignores-own-capture.patch`).
+
 - **The control socket drives tabs too** (macOS and Linux, #4055). `devtools.attach`, `send`, `batch` and `detach`
   give a control connection a full DevTools session on a tab with its events pushed back, and `tabs.snapshot`,
   `tabs.waitSettled`, `tabs.hitTest`, `tabs.click` and `tabs.screenshot` are answered by the engine in the browser

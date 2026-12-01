@@ -20,6 +20,7 @@
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_user_data.h"
 #include "ui/gfx/geometry/size.h"
 
 namespace ardia {
@@ -31,6 +32,43 @@ constexpr char kPortClientsKeepTabsVisible[] = "cdpTabsVisible";
 constexpr bool kStayHidden = false;
 constexpr bool kStayAwake = false;
 constexpr bool kIsActivity = false;
+
+class OwnVisibleHolds : public content::WebContentsUserData<OwnVisibleHolds> {
+ public:
+  OwnVisibleHolds(const OwnVisibleHolds&) = delete;
+  OwnVisibleHolds& operator=(const OwnVisibleHolds&) = delete;
+  ~OwnVisibleHolds() override = default;
+
+  int count() const { return count_; }
+  void Add() { ++count_; }
+  void Drop() { --count_; }
+
+ private:
+  friend class content::WebContentsUserData<OwnVisibleHolds>;
+  explicit OwnVisibleHolds(content::WebContents* contents)
+      : content::WebContentsUserData<OwnVisibleHolds>(*contents) {}
+
+  int count_ = 0;
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(OwnVisibleHolds);
+
+void DropOwnHold(base::WeakPtr<content::WebContents> contents,
+                 base::ScopedClosureRunner capture) {
+  capture.RunAndReset();
+  OwnVisibleHolds* holds =
+      contents ? OwnVisibleHolds::FromWebContents(contents.get()) : nullptr;
+  if (holds) {
+    holds->Drop();
+  }
+}
+
+int OwnVisibleCaptureCount(content::WebContents* contents) {
+  OwnVisibleHolds* holds =
+      contents ? OwnVisibleHolds::FromWebContents(contents) : nullptr;
+  return holds ? holds->count() : 0;
+}
 
 struct VisibleHold {
   uint64_t id = 0;
@@ -74,8 +112,7 @@ void StartHold(const void* session, uint64_t id) {
     Holds().erase(it);
     return;
   }
-  base::ScopedClosureRunner capture = contents->IncrementCapturerCount(
-      gfx::Size(), kStayHidden, kStayAwake, kIsActivity);
+  base::ScopedClosureRunner capture = KeepTabVisible(contents);
   it = Holds().find(session);
   if (it != Holds().end() && it->second.id == id) {
     it->second.capture = std::move(capture);
@@ -112,9 +149,19 @@ void SessionDetached(const void* session) {
 
 }
 
+base::ScopedClosureRunner KeepTabVisible(content::WebContents* contents) {
+  base::ScopedClosureRunner capture = contents->IncrementCapturerCount(
+      gfx::Size(), kStayHidden, kStayAwake, kIsActivity);
+  OwnVisibleHolds::CreateForWebContents(contents);
+  OwnVisibleHolds::FromWebContents(contents)->Add();
+  return base::ScopedClosureRunner(base::BindOnce(
+      &DropOwnHold, contents->GetWeakPtr(), std::move(capture)));
+}
+
 void InstallCliVisibleTabs() {
   g_ardia_devtools_session_attached = &SessionAttached;
   g_ardia_devtools_session_detached = &SessionDetached;
+  content::g_ardia_own_visible_capture_count = &OwnVisibleCaptureCount;
 }
 
 }

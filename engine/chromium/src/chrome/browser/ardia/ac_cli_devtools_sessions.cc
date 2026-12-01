@@ -17,6 +17,7 @@
 #include "chrome/browser/ardia/ac_cli_cdp.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_screenshot.h"
+#include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -127,8 +128,9 @@ class CliSession : public content::WebContentsObserver {
               FROM_HERE, base::BindOnce(&EndSession, id, reason));
         },
         id_));
-    drawing_ = contents->IncrementCapturerCount(
-        gfx::Size(), !full_, false, false);
+    drawing_ = full_ ? KeepTabVisible(contents)
+                     : contents->IncrementCapturerCount(
+                           gfx::Size(), true, false, false);
     policy_ = std::make_unique<CliPolicyWatch>(
         contents, base::BindRepeating(&CliSession::PolicyChanged,
                                       weak_factory_.GetWeakPtr()));

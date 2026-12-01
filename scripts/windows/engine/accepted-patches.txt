@@ -20,6 +20,7 @@ chromium-drag-start-event-id.patch
 chromium-devtools-control-token.patch
 chromium-drag-always-ends.patch
 chromium-capture-wake-lock-awake-only.patch
+chromium-fullscreen-ignores-own-capture.patch
 chromium-device-emulation-size-reset.patch
 chromium-devtools-find-detach-keeps-selection.patch
 chromium-extension-install-prompt-hook.patch

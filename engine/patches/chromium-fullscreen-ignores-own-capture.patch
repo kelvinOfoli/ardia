@@ -1,0 +1,51 @@
+diff --git a/chrome/browser/ui/exclusive_access/fullscreen_controller.cc b/chrome/browser/ui/exclusive_access/fullscreen_controller.cc
+--- a/chrome/browser/ui/exclusive_access/fullscreen_controller.cc
++++ b/chrome/browser/ui/exclusive_access/fullscreen_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+ 
++#include "ardia/core/ac_content_hooks.h"  // nogncheck
+ #include "base/auto_reset.h"
+ #include "base/check.h"
+ #include "base/command_line.h"
+@@ -712,7 +713,7 @@
+   }
+ 
+   if (enter_fullscreen) {
+-    if (web_contents->IsBeingVisiblyCaptured()) {
++    if (content::ArdiaIsVisiblyCapturedByOthers(web_contents)) {
+       FullscreenWithinTabHelper::CreateForWebContents(web_contents);
+       FullscreenWithinTabHelper::FromWebContents(web_contents)
+           ->SetIsFullscreenWithinTab(true);
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -2886,6 +2886,16 @@
+   return visible_capturer_count_ > 0;
+ }
+ 
++int (*g_ardia_own_visible_capture_count)(WebContents* contents) = nullptr;
++
++bool ArdiaIsVisiblyCapturedByOthers(WebContents* contents) {
++  const int own = g_ardia_own_visible_capture_count
++                      ? g_ardia_own_visible_capture_count(contents)
++                      : 0;
++  return static_cast<WebContentsImpl*>(contents)->visible_capturer_count_ >
++         own;
++}
++
+ void WebContentsImpl::OnCapturerCountChanged() {
+   view_->OnCapturerCountChanged();
+   if (surface_embed_connector_) {
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -1732,6 +1732,7 @@
+   friend class BeforeUnloadBlockingDelegate;
+   friend class TestWCDelegateForDialogsAndFullscreen;
+   friend class SurfaceEmbedConnectorImpl;
++  friend bool ArdiaIsVisiblyCapturedByOthers(WebContents* contents);
+ 
+   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest, CaptureHoldsWakeLock);
+   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest,

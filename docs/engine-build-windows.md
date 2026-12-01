@@ -321,6 +321,7 @@ a Windows build needs.
 | `chromium-drag-start-event-id.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-devtools-control-token.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-capture-wake-lock-awake-only.patch` | applies | OS-neutral | Shared; nothing more |
+| `chromium-fullscreen-ignores-own-capture.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-devtools-find-detach-keeps-selection.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-extension-install-prompt-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-webstore-direct.patch` | applies | OS-neutral | Shared; nothing more |
