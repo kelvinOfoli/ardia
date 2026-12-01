@@ -37,7 +37,7 @@ function referenceApply(list, changes, note) {
           lastVisit: times[times.length - 1],
           visitTimes: times,
         };
-        if (!state.entry.title) note?.("visit-untitled");
+        if (!state.entry.title) note?.("visit-untitled", 1, change.url);
         state.moved = true;
         state.seq = ++seq;
         dirty = true;

@@ -5,7 +5,7 @@ import { MAX_HISTORY, MAX_VISIT_TIMES } from "./historyLimits";
 
 export type ListChange = Exclude<HistoryChange, { kind: "deleted"; all: true }>;
 export type HistoryGap = `${HistoryChange["kind"]}-${"unloaded" | "moving"}` | "modified-unknown" | "visit-untitled";
-export type NoteGap = (gap: HistoryGap, count?: number) => void;
+export type NoteGap = (gap: HistoryGap, count?: number, url?: string) => void;
 
 type Entry = Readonly<HistoryEntry>;
 type UrlIndex = Map<string, Entry>;
@@ -84,7 +84,7 @@ function applyToTouched(changes: readonly ListChange[], touched: Map<string, Tou
           lastVisit: times[times.length - 1]!,
           visitTimes: times,
         };
-        if (!state.entry.title) note?.("visit-untitled");
+        if (!state.entry.title) note?.("visit-untitled", 1, change.url);
         state.moved = true;
         state.seq = ++seq;
         dirty = true;

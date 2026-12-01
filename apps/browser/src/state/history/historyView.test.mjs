@@ -9,7 +9,7 @@ globalThis.setTimeout = (callback, ms, ...args) => {
 
 globalThis.__DEV__ = false;
 const { useBrowser } = await import("../browser/store.ts");
-const { GAP_REPORT_MS, reloadHistory, startHistory } = await import("./engineSync.ts");
+const { GAP_REPORT_MS, MAX_UNTITLED_VISITS, reloadHistory, startHistory } = await import("./engineSync.ts");
 const { historyOf } = await import("./history.ts");
 const { bookmarkRoots, isBookmarked } = await import("../bookmarks/bookmarks.ts");
 const model = await import("../browser/model.ts");
@@ -288,7 +288,7 @@ test("changes the list can't take are counted and reported once, with kinds and 
     mock.timers.tick(1);
     assert.deepEqual(warned.lines(), [
       "[history] changes the list missed for another profile: visit-unloaded=1 modified-unloaded=1 deleted-unloaded=1",
-      "[history] changes the list missed for the default profile: modified-unknown=1 visit-untitled=1",
+      "[history] changes the list missed for the default profile: visit-untitled=1 modified-unknown=1",
     ]);
     assert.ok(warned.calls.every((args) => args.length === 1), "no URL, title or error rides along");
     mock.timers.tick(GAP_REPORT_MS * 3);
@@ -305,17 +305,18 @@ test("changes replayed over a read are counted like the ones applied to a loaded
   S().hydrate({});
   stub.docs.clear();
   stub.historyDbs.clear();
+  stub.chromeHistory().set("https://untitled.example/", { title: "", visits: [Date.now() - 5000] });
   const stop = startHistory();
   const warned = captureWarnings();
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     const reading = reloadHistory();
     stub.chromeHistoryEvent({ kind: "modified", profile: "", rows: [{ url: "https://unknown.example/", title: "Unknown", visits: 1 }] });
-    stub.chromeHistoryEvent({ kind: "visit", profile: "", url: "https://untitled.example/", title: "", visits: 1, at: Date.now() });
+    stub.chromeHistoryEvent({ kind: "visit", profile: "", url: "https://untitled.example/", title: "", visits: 2, at: Date.now() });
     await reading;
     await settle();
     mock.timers.tick(GAP_REPORT_MS);
-    assert.deepEqual(warned.lines(), ["[history] changes the list missed for the default profile: modified-unknown=1 visit-untitled=1"]);
+    assert.deepEqual(warned.lines(), ["[history] changes the list missed for the default profile: visit-untitled=1 modified-unknown=1"]);
   } finally {
     mock.timers.reset();
     warned.restore();
@@ -340,6 +341,59 @@ test("visits stored with no title are counted but never start a report of their 
     await settle();
     mock.timers.tick(GAP_REPORT_MS);
     assert.deepEqual(warned.lines(), ["[history] changes the list missed for the default profile: visit-untitled=1 modified-unknown=1"]);
+  } finally {
+    mock.timers.reset();
+    warned.restore();
+    stop();
+  }
+});
+
+test("a visit whose title arrives in a later change is not counted when a report goes out, one that never gets a title is", async () => {
+  S().hydrate({});
+  stub.docs.clear();
+  stub.historyDbs.clear();
+  const stop = startHistory();
+  await reloadHistory();
+  const warned = captureWarnings();
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    stub.chromeVisit("", "https://later.example/", "", Date.now());
+    stub.chromeVisit("", "https://never.example/", "", Date.now() + 1);
+    await settle();
+    stub.chromeHistoryEvent({ kind: "modified", profile: "", rows: [{ url: "https://later.example/", title: "Later", visits: 1 }] });
+    await settle();
+    mock.timers.tick(GAP_REPORT_MS * 2);
+    assert.deepEqual(warned.lines(), [], "untitled visits start no report of their own");
+    stub.chromeHistoryEvent({ kind: "modified", profile: "", rows: [{ url: "https://unknown.example/", title: "Unknown", visits: 1 }] });
+    await settle();
+    mock.timers.tick(GAP_REPORT_MS);
+    assert.deepEqual(warned.lines(), ["[history] changes the list missed for the default profile: visit-untitled=1 modified-unknown=1"], "only the visit still untitled rides along");
+    assert.ok(warned.calls.every((args) => args.length === 1), "no URL, title or error rides along");
+    assert.deepEqual(view(), ["https://never.example/  1", "https://later.example/ Later 1"]);
+  } finally {
+    mock.timers.reset();
+    warned.restore();
+    stop();
+  }
+});
+
+test("only the newest untitled visits are remembered for a report", async () => {
+  S().hydrate({});
+  stub.docs.clear();
+  stub.historyDbs.clear();
+  const stop = startHistory();
+  await reloadHistory();
+  const warned = captureWarnings();
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const at = Date.now();
+    for (let i = 0; i < MAX_UNTITLED_VISITS + 20; i++) {
+      stub.chromeHistoryEvent({ kind: "visit", profile: "", url: `https://page${i}.example/`, title: "", visits: 1, at: at + i });
+    }
+    stub.chromeHistoryEvent({ kind: "modified", profile: "", rows: [{ url: "https://unknown.example/", title: "Unknown", visits: 1 }] });
+    await settle();
+    mock.timers.tick(GAP_REPORT_MS);
+    assert.deepEqual(warned.lines(), [`[history] changes the list missed for the default profile: visit-untitled=${MAX_UNTITLED_VISITS} modified-unknown=1`]);
   } finally {
     mock.timers.reset();
     warned.restore();
@@ -372,7 +426,7 @@ test("a redirect chain titled in one change is not a missed change", async () =>
     stub.chromeHistoryEvent({ kind: "modified", profile: "", rows: [{ url: "http://alone.example/", title: "Alone", visits: 1 }] });
     await settle();
     mock.timers.tick(GAP_REPORT_MS);
-    assert.deepEqual(warned.lines(), ["[history] changes the list missed for the default profile: visit-untitled=1 modified-unknown=1"], "a change with no row the list holds is still counted");
+    assert.deepEqual(warned.lines(), ["[history] changes the list missed for the default profile: modified-unknown=1"], "a change with no row the list holds is still counted, and the visit the chain titled is not");
   } finally {
     mock.timers.reset();
     warned.restore();

@@ -211,6 +211,14 @@ test("a visit stored with no title is counted, unless the page already has one",
   assert.deepEqual(seen, ["visit-untitled"], "a kept title, a given title, a hidden page and a repeat are not counted");
 });
 
+test("a visit stored with no title names its page, so a title that arrives later can be matched to it", () => {
+  const list = view(4);
+  const seen = [];
+  const note = (...args) => seen.push(args);
+  applyHistoryChange(list, { kind: "visit", profile: "", url: "https://untitled.test/", title: "", visits: 1, at: 2_000_000 }, note);
+  assert.deepEqual(seen, [["visit-untitled", 1, "https://untitled.test/"]]);
+});
+
 test("a batch counts what each change in it misses, seeing the changes before it", () => {
   const list = view(4);
   const seen = [];

@@ -23,43 +23,67 @@ const CHUNK = 500;
 const LEGACY_KEPT_MS = 15_000;
 export const GAP_REPORT_MS = 30_000;
 const MAX_GAP_REPORTS = 10;
+export const MAX_UNTITLED_VISITS = 500;
 
 const store = () => useBrowser.getState();
 const profileLabel = (engine: string) => (engine ? "another profile" : "the default profile");
 
 
 const gaps = new Map<string, Map<HistoryGap, number>>();
+const untitled = new Map<string, Set<string>>();
 let gapTimer: ReturnType<typeof setTimeout> | null = null;
 let gapReports = 0;
 
-function noteGap(engine: string, gap: HistoryGap, count = 1) {
+function noteUntitled(engine: string, url: string) {
+  let urls = untitled.get(engine);
+  if (!urls) untitled.set(engine, (urls = new Set()));
+  urls.delete(url);
+  urls.add(url);
+  if (urls.size > MAX_UNTITLED_VISITS) urls.delete(urls.values().next().value!);
+}
+
+function noteGap(engine: string, gap: HistoryGap, count = 1, url?: string) {
+  if (gap === "visit-untitled") {
+    if (url !== undefined) noteUntitled(engine, url);
+    return;
+  }
   let counts = gaps.get(engine);
   if (!counts) gaps.set(engine, (counts = new Map()));
   counts.set(gap, (counts.get(gap) ?? 0) + count);
-  if (gap !== "visit-untitled" && !gapTimer && gapReports < MAX_GAP_REPORTS) gapTimer = setTimeout(reportGaps, GAP_REPORT_MS);
+  if (!gapTimer && gapReports < MAX_GAP_REPORTS) gapTimer = setTimeout(reportGaps, GAP_REPORT_MS);
 }
 
 const gapNoter =
   (engine: string): NoteGap =>
-  (gap, count) =>
-    noteGap(engine, gap, count);
+  (gap, count, url) =>
+    noteGap(engine, gap, count, url);
+
+function stillUntitled(engine: string): number {
+  const urls = untitled.get(engine);
+  if (!urls?.size) return 0;
+  let count = 0;
+  for (const h of viewOf(engine)) if (!h.title && urls.has(h.url)) count++;
+  return count;
+}
 
 function reportGaps() {
   gapTimer = null;
   for (const [engine, counts] of gaps) {
-    if ([...counts.keys()].every((gap) => gap === "visit-untitled")) continue;
     if (gapReports >= MAX_GAP_REPORTS) break;
     gapReports++;
-    const summary = [...counts].map(([gap, count]) => `${gap}=${count}`).join(" ");
+    const found = stillUntitled(engine);
+    const summary = [...(found ? [["visit-untitled", found] as const] : []), ...counts].map(([gap, count]) => `${gap}=${count}`).join(" ");
     console.warn(`[history] changes the list missed for ${profileLabel(engine)}: ${summary}`);
   }
   gaps.clear();
+  untitled.clear();
 }
 
 function forgetGaps() {
   if (gapTimer) clearTimeout(gapTimer);
   gapTimer = null;
   gaps.clear();
+  untitled.clear();
   gapReports = 0;
 }
 
