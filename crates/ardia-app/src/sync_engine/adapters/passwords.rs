@@ -225,7 +225,8 @@ impl PasswordsAdapter {
             "username": have.username,
             "expected": expected.as_str(),
         });
-        data_engine::call_secret(&self.cx, &self.profile, "ac_passwords_remove_synced", args).is_some()
+        data_engine::call_secret(&self.cx, &self.profile, "ac_passwords_remove_synced", args)
+            .is_some()
     }
 }
 
