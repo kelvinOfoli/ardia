@@ -11,8 +11,8 @@ import {
   type FrostVariant,
   type GlassShape,
 } from "@ardia/phone-native";
-import { createContext, useContext, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
-import Animated from "react-native-reanimated";
+import { createContext, useContext, useEffect, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { Platform, Pressable, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewInstance, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -378,16 +378,23 @@ export function ChromeSurface({
   const asked = plateIsDark({ requested: dark, incognitoLook: nativeGlass && incognito, themeDark: theme.dark, os: Platform.OS }) || (dark === undefined && incognito);
   if (nativeGlass) {
     const shade = asked;
+    const carried = carriesContent && shown !== undefined && Platform.OS !== "ios" ? (
+      <CarriedContent shown={shown} shownMs={shownMs} onShownEnd={onShownEnd}>
+        {children}
+      </CarriedContent>
+    ) : (
+      children
+    );
     const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown, shownMs, fadesWithReduceMotion, carriesContent, tellsTone, shownTravel, onShownEnd, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, clarity, ...lookColors(look, incognito, shade), dark: shade };
     const split = splitsGlassFromFace(Platform.OS, true, branch);
     const glass = split ? (
       <View testID={testID ? `${testID}Face` : undefined} collapsable={false} style={[style, { borderRadius: cornerRadius }]} onLayout={underlay ? laidOut : undefined}>
         {branch ? <Glass testID={testID} {...glassProps} style={[StyleSheet.absoluteFill, { borderRadius: cornerRadius }]} /> : null}
-        <SurfaceInkProvider dark={shade}>{children}</SurfaceInkProvider>
+        <SurfaceInkProvider dark={shade}>{carried}</SurfaceInkProvider>
       </View>
     ) : (
       <Glass testID={testID} {...glassProps} style={[style, { borderRadius: cornerRadius }]} onLayout={underlay ? laidOut : undefined}>
-        <SurfaceInkProvider dark={shade}>{children}</SurfaceInkProvider>
+        <SurfaceInkProvider dark={shade}>{carried}</SurfaceInkProvider>
       </Glass>
     );
     if (!underlay) return glass;
@@ -489,3 +496,22 @@ const overlayStyles = StyleSheet.create({
   cancel: { position: "absolute", width: voiceLayout.cancel, height: voiceLayout.cancel },
   cancelFace: { flex: 1, alignItems: "center", justifyContent: "center", ...smoothCorners },
 });
+
+function CarriedContent({ shown, shownMs, onShownEnd, children }: { shown: boolean; shownMs?: number; onShownEnd?: (event: { nativeEvent: { shown: boolean } }) => void; children?: ReactNode }) {
+  const opacity = useSharedValue(shown ? 1 : 0);
+  useEffect(() => {
+    const ended = (finished?: boolean) => {
+      "worklet";
+      if (finished && onShownEnd) runOnJS(onShownEnd)({ nativeEvent: { shown } });
+    };
+    opacity.value = withTiming(shown ? 1 : 0, { duration: shownMs ?? 180, easing: shown ? Easing.out(Easing.quad) : Easing.in(Easing.quad) }, ended);
+  }, [shown]);
+  const faded = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  return (
+    <Animated.View collapsable={false} pointerEvents={shown ? "box-none" : "none"} accessibilityElementsHidden={!shown} importantForAccessibility={shown ? "auto" : "no-hide-descendants"} style={[carriedStyle, faded]}>
+      {children}
+    </Animated.View>
+  );
+}
+
+const carriedStyle = { flex: 1, alignSelf: "stretch", flexDirection: "row", alignItems: "center" } as const;
