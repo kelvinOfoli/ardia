@@ -2280,9 +2280,13 @@ impl AppCoordinator {
             let (Some(engine), Some(dir)) = (me.engine(), me.service_profile_dir(&profile)) else {
                 return;
             };
-            let reply = ardia_engine::Services::new(engine.as_ref(), &dir)
-                .sites()
-                .clear_data(&origin);
+            let carry_profile = me.store.snapshot().engine_profile(&profile);
+            let reply = crate::webkit::site_data::clear_one_site(
+                engine,
+                dir,
+                carry_profile,
+                origin.clone(),
+            );
             if let Err(problem) = reply.await {
                 log::debug!("site data for {origin} wasn't cleared: {problem}");
                 return;

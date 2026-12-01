@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <functional>
 #include <vector>
 #include "base/functional/callback.h"
 #include "net/cookies/canonical_cookie.h"
@@ -10,6 +11,7 @@ namespace network::mojom {
 class CookieManager {
  public:
   void GetAllCookies(base::OnceCallback<void(const std::vector<net::CanonicalCookie>&)> callback) {
+    if (before_answer) before_answer();
     std::move(callback).Run(cookies);
   }
   void SetCanonicalCookie(const net::CanonicalCookie& cookie,
@@ -30,5 +32,6 @@ class CookieManager {
   std::vector<net::CanonicalCookie> cookies;
   int sets = 0;
   bool reject_all = false;
+  std::function<void()> before_answer;
 };
 }

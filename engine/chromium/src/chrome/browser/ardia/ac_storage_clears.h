@@ -6,12 +6,22 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 
 #include "chrome/browser/ardia/ac_engine.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace ardia {
+
+inline GURL SiteOf(std::string_view spec) {
+  GURL url(spec);
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.host().empty()) {
+    return GURL();
+  }
+  return url::Origin::Create(url).GetURL();
+}
 
 inline std::string RegistrableDomainOf(const GURL& site) {
   std::string domain = net::registry_controlled_domains::GetDomainAndRegistry(
@@ -34,13 +44,46 @@ class StorageClears : public ProfileState {
     return {every_site_, site == sites_.end() ? 0 : site->second};
   }
 
-  void ClearedEverySite() { ++every_site_; }
+  bool Clearing(const std::string& domain) const {
+    auto site = clearing_sites_.find(domain);
+    return clearing_every_site_ > 0 ||
+           (site != clearing_sites_.end() && site->second > 0);
+  }
 
-  void ClearedSite(const std::string& domain) { ++sites_[domain]; }
+  bool StillAsMarked(const std::string& domain, const Mark& mark) const {
+    return MarkFor(domain) == mark && !Clearing(domain);
+  }
+
+  void BeganEverySite() {
+    ++every_site_;
+    ++clearing_every_site_;
+  }
+
+  void EndedEverySite() {
+    ++every_site_;
+    if (clearing_every_site_ > 0) {
+      --clearing_every_site_;
+    }
+  }
+
+  void BeganSite(const std::string& domain) {
+    ++sites_[domain];
+    ++clearing_sites_[domain];
+  }
+
+  void EndedSite(const std::string& domain) {
+    ++sites_[domain];
+    auto site = clearing_sites_.find(domain);
+    if (site != clearing_sites_.end() && --site->second <= 0) {
+      clearing_sites_.erase(site);
+    }
+  }
 
  private:
   uint64_t every_site_ = 0;
+  int clearing_every_site_ = 0;
   std::map<std::string, uint64_t> sites_;
+  std::map<std::string, int> clearing_sites_;
 };
 
 }

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_storage_clears.h"
 
 void ac_cookies_import(ardia::Call& call);
 
@@ -225,6 +226,68 @@ void NewestOfABatchWinsWithNothingStored(bool replace_older) {
   Expect(Count(carry, "existing") == 2, scenario, "the older copies count as existing");
 }
 
+void EqualTimesKeepTheFirstCopy(bool dated) {
+  const std::string scenario =
+      std::string("two ") + (dated ? "dated" : "undated") + " copies of one cookie with the same time";
+  Carry carry = CarryBack({},
+                          Entries(WebKit("sid", "first", "example.com", "lax", true, dated ? kWebKitCreated : 0),
+                                  WebKit("sid", "second", "example.com", "lax", true, dated ? kWebKitCreated : 0)),
+                          false);
+  ExpectCookie(carry, scenario, "sid", "first", "example.com", CookieSameSite::LAX_MODE);
+}
+
+void AClearWhileChromiumsCookiesAreReadStopsThatSite(bool every_site) {
+  const std::string scenario = std::string("a ") + (every_site ? "Clear Browsing Data" : "Clear Site Data") +
+                               " while the carry reads Chromium's cookies";
+  Profile profile;
+  network::mojom::CookieManager& manager = profile.partition.cookie_manager;
+  manager.before_answer = [&] {
+    ardia::StorageClears& clears = ardia::StateFor<ardia::StorageClears>(&profile);
+    if (every_site) {
+      clears.BeganEverySite();
+      clears.EndedEverySite();
+    } else {
+      clears.BeganSite("example.com");
+      clears.EndedSite("example.com");
+    }
+  };
+  ardia::Outcome outcome;
+  {
+    ardia::Call call(&profile,
+                     base::DictValue()
+                         .Set("cookies", Entries(WebKit("sid", "w", "login.example.com", "lax"),
+                                                 WebKit("other", "w", "other.net", "lax")))
+                         .Set("replaceOlder", true),
+                     &outcome);
+    ac_cookies_import(call);
+  }
+  Expect(outcome.result.FindInt("stoppedByClear") == (every_site ? 2 : 1), scenario,
+         "the cleared site's cookies are stopped, " +
+             std::to_string(outcome.result.FindInt("stoppedByClear").value_or(-1)));
+  const bool other_written = std::ranges::any_of(manager.cookies, [](const CanonicalCookie& c) {
+    return c.Name() == "other";
+  });
+  Expect(other_written == !every_site, scenario, "another site's cookie is written only when its site wasn't cleared");
+  Expect(std::ranges::none_of(manager.cookies, [](const CanonicalCookie& c) { return c.Name() == "sid"; }), scenario,
+         "the cleared site's cookie isn't written");
+}
+
+void ACookieImportedWhileASiteIsClearingWaits() {
+  const std::string scenario = "a carry that starts while Clear Site Data is still running";
+  Profile profile;
+  ardia::StateFor<ardia::StorageClears>(&profile).BeganSite("example.com");
+  Carry carry;
+  network::mojom::CookieManager& manager = profile.partition.cookie_manager;
+  {
+    ardia::Call call(&profile,
+                     base::DictValue().Set("cookies", Entries(WebKit("sid", "w", "example.com", "lax"))),
+                     &carry.outcome);
+    ac_cookies_import(call);
+  }
+  Expect(manager.cookies.empty(), scenario, "nothing is written while the site is clearing");
+  Expect(Count(carry, "stoppedByClear") == 1, scenario, "it counts as stopped");
+}
+
 void ADatedCopyBeatsAnUndatedOne() {
   const std::string scenario = "an undated copy and a dated copy of one cookie";
   Carry carry = CarryBack({Chromium("sid", "c1", "example.com", CookieSameSite::LAX_MODE)},
@@ -249,6 +312,11 @@ int main() {
   NewestOfABatchWinsWithNothingStored(true);
   NewestOfABatchWinsWithNothingStored(false);
   ADatedCopyBeatsAnUndatedOne();
+  EqualTimesKeepTheFirstCopy(true);
+  EqualTimesKeepTheFirstCopy(false);
+  AClearWhileChromiumsCookiesAreReadStopsThatSite(false);
+  AClearWhileChromiumsCookiesAreReadStopsThatSite(true);
+  ACookieImportedWhileASiteIsClearingWaits();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

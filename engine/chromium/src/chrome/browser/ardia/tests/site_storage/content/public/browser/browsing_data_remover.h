@@ -1,8 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <set>
+#include <string>
 #include "base/time/time.h"
+#include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/storage_partition.h"
+#include "site_storage_tasks.h"
 namespace content {
 class BrowsingDataRemover {
  public:
@@ -13,6 +17,7 @@ class BrowsingDataRemover {
   static constexpr uint64_t DATA_TYPE_CACHE = 1 << 8;
   static constexpr uint64_t DATA_TYPE_DOWNLOADS = 1 << 9;
   static constexpr uint64_t ORIGIN_TYPE_UNPROTECTED_WEB = 1;
+  static constexpr uint64_t ORIGIN_TYPE_PROTECTED_WEB = 2;
   class Observer {
    public:
     virtual ~Observer() = default;
@@ -23,10 +28,20 @@ class BrowsingDataRemover {
   void RemoveObserver(Observer* observer) { observers_.erase(observer); }
   void RemoveAndReply(base::Time, base::Time, uint64_t mask, uint64_t, Observer* observer) {
     ++removals;
-    if (mask & DATA_TYPE_LOCAL_STORAGE) {
-      partition_->local_storage.WipeEverything();
-    }
-    observer->OnBrowsingDataRemoverDone(0);
+    test::Post([this, mask, observer] {
+      if (mask & DATA_TYPE_LOCAL_STORAGE) partition_->local_storage.WipeEverything();
+      if (mask & DATA_TYPE_COOKIES) partition_->cookie_manager.cookies.clear();
+      observer->OnBrowsingDataRemoverDone(0);
+    });
+  }
+  void RemoveWithFilterAndReply(base::Time, base::Time, uint64_t mask, uint64_t,
+                                std::unique_ptr<BrowsingDataFilterBuilder> filter, Observer* observer) {
+    ++removals;
+    std::string domain = filter->domain;
+    test::Post([this, mask, domain, observer] {
+      if (mask & DATA_TYPE_LOCAL_STORAGE) partition_->local_storage.WipeDomain(domain);
+      observer->OnBrowsingDataRemoverDone(0);
+    });
   }
   int removals = 0;
 

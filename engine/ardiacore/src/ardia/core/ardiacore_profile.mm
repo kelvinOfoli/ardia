@@ -293,9 +293,22 @@ bool IsProfileDeleting(const Profile* profile) {
     }
     return;
   }
-  if (mask & content::BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE) {
-    ardia::StateFor<ardia::StorageClears>(_profile.get()).ClearedEverySite();
+  const bool fences =
+      (mask & (content::BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE |
+              content::BrowsingDataRemover::DATA_TYPE_COOKIES)) != 0;
+  if (fences) {
+    ardia::StateFor<ardia::StorageClears>(_profile.get()).BeganEverySite();
   }
+  base::WeakPtr<Profile> fenced = fences ? _profile : base::WeakPtr<Profile>();
+  void (^finished)(void) = completion;
+  completion = ^{
+    if (fenced) {
+      ardia::StateFor<ardia::StorageClears>(fenced.get()).EndedEverySite();
+    }
+    if (finished) {
+      finished();
+    }
+  };
   content::BrowsingDataRemover* remover = _profile->GetBrowsingDataRemover();
   const base::Time begin =
       since ? base::Time::FromSecondsSinceUnixEpoch(since.timeIntervalSince1970)

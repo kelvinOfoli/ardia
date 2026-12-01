@@ -174,6 +174,9 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
         reply_(std::move(reply)) {}
 
   static void Start(scoped_refptr<StorageWrite> write) {
+    if (write->Cleared()) {
+      return Stop(std::move(write));
+    }
     blink::mojom::StorageArea* area = write->area_.get();
     area->GetAll(mojo::NullRemote(), base::BindOnce(&StorageWrite::Read, std::move(write)));
   }
@@ -184,7 +187,7 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
 
   bool Cleared() const {
     return !profile_ ||
-           StateFor<StorageClears>(profile_.get()).MarkFor(domain_) != mark_;
+           !StateFor<StorageClears>(profile_.get()).StillAsMarked(domain_, mark_);
   }
 
   static void Read(scoped_refptr<StorageWrite> write,
@@ -196,6 +199,9 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
   }
 
   static void Stop(scoped_refptr<StorageWrite> write) {
+    if (!write->profile_) {
+      return write->reply_.Error("profile closed");
+    }
     write->reply_.Send(base::DictValue()
                            .Set("written", write->written_)
                            .Set("stoppedByClear", true));

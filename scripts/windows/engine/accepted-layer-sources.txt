@@ -55,6 +55,7 @@ ac_search_engines.cc
 ac_search_suggest.cc
 ac_sensitive_args.cc
 ac_sensitive_args.h
+ac_site_data_clear.cc
 ac_site_settings.cc
 ac_storage_clears.h
 ac_tab_restore.cc

@@ -7,7 +7,7 @@ enum PrivateRegistryFilter { EXCLUDE_PRIVATE_REGISTRIES, INCLUDE_PRIVATE_REGISTR
 inline std::string GetDomainAndRegistry(const GURL& url, PrivateRegistryFilter) {
   const std::string& host = url.host();
   if (host.empty() || host.find_first_not_of("0123456789.") == std::string::npos) return std::string();
-  for (std::string_view suffix : {"co.uk", "github.io", "com", "net", "org", "uk", "io"}) {
+  for (std::string_view suffix : {"co.uk", "github.io", "com", "net", "org", "uk", "io", "de"}) {
     const std::string dotted = "." + std::string(suffix);
     if (host == suffix) return std::string();
     if (host.ends_with(dotted)) {

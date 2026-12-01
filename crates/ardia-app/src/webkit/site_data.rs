@@ -983,6 +983,25 @@ pub fn begin_site_data_clear(profile: &str) -> LocalBoxFuture<'static, bool> {
     .boxed_local()
 }
 
+pub fn clear_one_site(
+    engine: Arc<dyn ardia_engine::BrowserEngine>,
+    dir: String,
+    carry_profile: String,
+    origin: String,
+) -> LocalBoxFuture<'static, ardia_engine::EngineResult<Value>> {
+    let settled = begin_site_data_clear(&carry_profile);
+    async move {
+        let _ = settled.await;
+        let cleared = Services::new(engine.as_ref(), &dir)
+            .sites()
+            .clear_data(&origin)
+            .await;
+        end_site_data_clear(None, &carry_profile, false, false);
+        cleared
+    }
+    .boxed_local()
+}
+
 pub fn end_site_data_clear(data_dir: Option<&Path>, profile: &str, site_data: bool, history: bool) {
     with_book(|book| {
         *book.clears.entry(profile.to_owned()).or_insert(0) += 1;
@@ -1722,20 +1741,21 @@ impl AppCoordinator {
                         .write_storage(&origin, set, &change.remove)
                         .await;
                     let reply = reply.ok();
-                    if reply
+                    let stopped = reply
                         .as_ref()
                         .and_then(|v| v.get("stoppedByClear").and_then(Value::as_bool))
-                        == Some(true)
-                    {
-                        ardia_telemetry::counts::count("site_data_writes_stopped_by_engine_clear");
-                    }
+                        == Some(true);
                     let written = reply
                         .and_then(|v| v.get("written").and_then(Value::as_u64))
                         .unwrap_or(0);
+                    stored += written;
+                    if stopped {
+                        ardia_telemetry::counts::count("site_data_writes_stopped_by_engine_clear");
+                        break;
+                    }
                     if written >= wanted {
                         landed.insert(origin);
                     }
-                    stored += written;
                 }
             }
             Some((cookies, removed, stored, landed, same_site_kept, replaced))
@@ -3125,6 +3145,89 @@ mod tests {
             (carry.cookies, carry.storage),
             (1, 0),
             "the cookies already in Chromium stay on the receipt; the storage stops"
+        );
+    }
+
+    fn two_origins_of_one_site() -> BTreeMap<String, StorageChange> {
+        let mut storage = BTreeMap::new();
+        for origin in ["https://app.example.com", "https://login.example.com"] {
+            storage.insert(
+                origin.to_owned(),
+                StorageChange {
+                    set: vec![("k".into(), "v".into())],
+                    remove: Vec::new(),
+                },
+            );
+        }
+        storage
+    }
+
+    fn storage_writes(mock: &ardia_engine::MockBrowserEngine) -> usize {
+        mock.calls()
+            .iter()
+            .filter(|call| {
+                matches!(call, ardia_engine::mock::MockCall::Service { name, .. } if name == "ac_local_storage_write")
+            })
+            .count()
+    }
+
+    #[test]
+    fn clearing_a_site_turns_away_a_carry_planned_before_it() {
+        let (app, mock, profile, page) = carry_app("site-clear-fence");
+        chromium_accepts(&mock, &[]);
+        mock.set_service_handler("ac_local_storage_write", |_, _| Ok(json!({ "written": 1 })));
+        mock.set_service_handler("ac_site_data_clear", |_, _| {
+            Ok(json!({ "cookies": 0, "storage": true }))
+        });
+        let carry = write_plan_with(
+            &app,
+            &profile,
+            page,
+            "example.com",
+            Vec::new(),
+            Vec::new(),
+            None,
+            two_origins_of_one_site(),
+            None,
+        );
+        let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
+        let dir = app.profile_dir_of(&profile).expect("the profile's folder");
+        let clear = clear_one_site(engine, dir, profile.clone(), "https://example.com".into());
+        let carried = futures::executor::block_on(carry);
+        assert_eq!(
+            (storage_writes(&mock), carried.storage),
+            (0, 0),
+            "neither origin of the cleared site is written once the clear has begun"
+        );
+        futures::executor::block_on(clear).expect("the clear answers");
+        assert!(
+            write_allowed(&profile, clear_epoch(&profile)),
+            "carries planned after the clear write again"
+        );
+    }
+
+    #[test]
+    fn a_write_the_engine_stopped_for_a_clear_ends_the_carry() {
+        let (app, mock, profile, page) = carry_app("engine-stopped-write");
+        chromium_accepts(&mock, &[]);
+        mock.set_service_handler("ac_local_storage_write", |_, _| {
+            Ok(json!({ "written": 0, "stoppedByClear": true }))
+        });
+        let carried = futures::executor::block_on(write_plan_with(
+            &app,
+            &profile,
+            page,
+            "example.com",
+            Vec::new(),
+            Vec::new(),
+            None,
+            two_origins_of_one_site(),
+            None,
+        ));
+        assert_eq!(
+            (storage_writes(&mock), carried.storage),
+            (1, 0),
+            "the second origin isn't written after the engine said a clear stopped the first"
         );
     }
 

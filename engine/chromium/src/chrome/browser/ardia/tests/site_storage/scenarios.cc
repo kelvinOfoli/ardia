@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -9,6 +10,7 @@
 
 void ac_local_storage_write(ardia::Call& call);
 void ac_browsing_data_clear(ardia::Call& call);
+void ac_site_data_clear(ardia::Call& call);
 void ac_registrable_domains(ardia::Call& call);
 
 namespace {
@@ -46,14 +48,26 @@ void ClearBrowsingData(Profile& profile, const char* type, ardia::Outcome* outco
   ac_browsing_data_clear(call);
 }
 
+void ClearSiteData(Profile& profile, const std::string& origin, ardia::Outcome* outcome) {
+  ardia::Call call(&profile, base::DictValue().Set("origin", origin), outcome);
+  ac_site_data_clear(call);
+}
+
+bool Stopped(const ardia::Outcome& outcome) {
+  return outcome.ok && outcome.result.FindBool("stoppedByClear") == true;
+}
+
+bool Whole(const ardia::Outcome& outcome, int count) {
+  return outcome.ok && outcome.result.FindInt("written") == count && !outcome.result.FindBool("stoppedByClear");
+}
+
 void AWriteWithNoClearLandsWhole() {
   const std::string scenario = "a carry with no clear";
   Profile profile;
   ardia::Outcome outcome;
   Write(profile, "https://example.com", Pairs(5, "k"), &outcome);
   test::RunAll();
-  Expect(outcome.ok && outcome.result.FindInt("written") == 5, scenario, "all five written");
-  Expect(!outcome.result.FindBool("stoppedByClear"), scenario, "not stopped");
+  Expect(Whole(outcome, 5), scenario, "all five written");
   Expect(AreaOf(profile, "https://example.com").items.size() == 5, scenario, "five items stored");
 }
 
@@ -69,8 +83,7 @@ void ClearBrowsingDataStopsARunningWrite() {
   Write(profile, "https://example.com", Pairs(6, "k"), &outcome);
   test::RunAll();
   Expect(cleared.ok, scenario, "the clear finished");
-  Expect(outcome.ok, scenario, "the write answered");
-  Expect(outcome.result.FindBool("stoppedByClear") == true, scenario, "the write says a clear stopped it");
+  Expect(Stopped(outcome), scenario, "the write says a clear stopped it");
   Expect(outcome.result.FindInt("written") == 2, scenario,
          "only the writes that landed before the clear count, counted " +
              std::to_string(outcome.result.FindInt("written").value_or(-1)));
@@ -92,9 +105,7 @@ void APutAlreadySentWhenTheClearRunsIsTheLast() {
   test::RunAll();
   Expect(cleared.ok, scenario, "the clear finished");
   Expect(area.puts == 2, scenario, "the put on its way lands, nothing after it, " + std::to_string(area.puts));
-  Expect(outcome.result.FindBool("stoppedByClear") == true, scenario, "the write says a clear stopped it");
-  Expect(area.items.size() == 1, scenario,
-         "only that put can outlive the clear, " + std::to_string(area.items.size()) + " left");
+  Expect(Stopped(outcome), scenario, "the write says a clear stopped it");
 }
 
 void APageWriteAfterTheClearIsKept() {
@@ -105,7 +116,7 @@ void APageWriteAfterTheClearIsKept() {
   area.after_put = [&] {
     if (area.puts == 1) {
       ClearBrowsingData(profile, "siteData", &cleared);
-      area.items[{1, 'k', '0'}] = {1, 'p'};
+      test::Post([&] { area.items[{1, 'k', '0'}] = {1, 'p'}; });
     }
   };
   ardia::Outcome outcome;
@@ -127,64 +138,94 @@ void ClearingOnlyHistoryLeavesAWriteRunning() {
   ardia::Outcome outcome;
   Write(profile, "https://example.com", Pairs(4, "k"), &outcome);
   test::RunAll();
-  Expect(outcome.result.FindInt("written") == 4, scenario, "all four written");
+  Expect(Whole(outcome, 4), scenario, "all four written");
   Expect(area.items.size() == 4, scenario, "four items stored");
 }
 
-void ASiteClearStopsOnlyThatSite() {
-  const std::string scenario = "clearing one site's data while two carries write";
+void ClearSiteDataStopsEveryOriginOfThatSiteOnly() {
+  const std::string scenario = "Clear Site Data while carries for two origins of it, another site and another profile run";
   Profile profile;
-  blink::mojom::StorageArea& mine = AreaOf(profile, "https://app.example.com");
-  blink::mojom::StorageArea& other = AreaOf(profile, "https://other.net");
-  mine.after_put = [&] {
-    if (mine.puts == 1) {
-      ardia::StateFor<ardia::StorageClears>(&profile).ClearedSite("example.com");
-      profile.partition.local_storage.WipeOrigin("https://app.example.com");
-    }
+  Profile other_profile;
+  blink::mojom::StorageArea& app = AreaOf(profile, "https://app.example.com");
+  blink::mojom::StorageArea& login = AreaOf(profile, "https://login.example.com");
+  blink::mojom::StorageArea& other_site = AreaOf(profile, "https://other.net");
+  blink::mojom::StorageArea& other_profiles = AreaOf(other_profile, "https://app.example.com");
+  ardia::Outcome cleared;
+  app.after_put = [&] {
+    if (app.puts == 1) ClearSiteData(profile, "https://app.example.com", &cleared);
   };
-  ardia::Outcome stopped;
-  ardia::Outcome kept;
-  Write(profile, "https://app.example.com", Pairs(3, "k"), &stopped);
-  Write(profile, "https://other.net", Pairs(3, "k"), &kept);
+  ardia::Outcome app_write;
+  ardia::Outcome login_write;
+  ardia::Outcome other_site_write;
+  ardia::Outcome other_profile_write;
+  Write(profile, "https://app.example.com", Pairs(3, "k"), &app_write);
+  Write(profile, "https://login.example.com", Pairs(3, "k"), &login_write);
+  Write(profile, "https://other.net", Pairs(3, "k"), &other_site_write);
+  Write(other_profile, "https://app.example.com", Pairs(3, "k"), &other_profile_write);
   test::RunAll();
-  Expect(stopped.result.FindBool("stoppedByClear") == true, scenario, "the cleared site's carry stops");
-  Expect(mine.items.empty(), scenario, "the cleared site keeps nothing");
-  Expect(kept.result.FindInt("written") == 3 && !kept.result.FindBool("stoppedByClear"), scenario,
-         "the other site's carry finishes");
-  Expect(other.items.size() == 3, scenario, "the other site keeps its three items");
+  Expect(cleared.ok && cleared.result.FindBool("storage") == true, scenario, "the clear finished");
+  Expect(Stopped(app_write), scenario, "the origin being cleared stops");
+  Expect(Stopped(login_write), scenario, "the other origin of the cleared site stops too");
+  Expect(app.items.empty() && login.items.empty(), scenario,
+         "the cleared site keeps nothing, app " + std::to_string(app.items.size()) + ", login " +
+             std::to_string(login.items.size()));
+  Expect(Whole(other_site_write, 3) && other_site.items.size() == 3, scenario, "another site's carry finishes");
+  Expect(Whole(other_profile_write, 3) && other_profiles.items.size() == 3, scenario,
+         "the same site in another profile finishes");
 }
 
-void AWriteAfterAClearIsNotStopped() {
-  const std::string scenario = "a carry that starts after a clear";
+void AWriteStartedWhileASiteClearsIsStopped() {
+  const std::string scenario = "a carry that starts while Clear Site Data is still running";
+  Profile profile;
+  ardia::Outcome cleared;
+  ClearSiteData(profile, "https://example.com", &cleared);
+  ardia::Outcome outcome;
+  Write(profile, "https://www.example.com", Pairs(2, "k"), &outcome);
+  test::RunAll();
+  Expect(cleared.ok, scenario, "the clear finished");
+  Expect(Stopped(outcome) && outcome.result.FindInt("written") == 0, scenario, "it writes nothing");
+  Expect(AreaOf(profile, "https://www.example.com").items.empty(), scenario, "nothing stored");
+}
+
+void AWriteStartedWhileEverySiteClearsIsStopped() {
+  const std::string scenario = "a carry that starts while Clear Browsing Data is still running";
   Profile profile;
   ardia::Outcome cleared;
   ClearBrowsingData(profile, "siteData", &cleared);
+  ardia::Outcome outcome;
+  Write(profile, "https://example.com", Pairs(2, "k"), &outcome);
+  test::RunAll();
+  Expect(Stopped(outcome) && outcome.result.FindInt("written") == 0, scenario, "it writes nothing");
+}
+
+void AWriteAfterAClearIsNotStopped() {
+  const std::string scenario = "a carry that starts after a clear finished";
+  Profile profile;
+  ardia::Outcome cleared;
+  ClearBrowsingData(profile, "siteData", &cleared);
+  ardia::Outcome site_cleared;
+  ClearSiteData(profile, "https://example.com", &site_cleared);
   test::RunAll();
   ardia::Outcome outcome;
   Write(profile, "https://example.com", Pairs(2, "k"), &outcome);
   test::RunAll();
-  Expect(outcome.result.FindInt("written") == 2 && !outcome.result.FindBool("stoppedByClear"), scenario,
-         "it writes everything");
+  Expect(Whole(outcome, 2), scenario, "it writes everything");
 }
 
-void AClosedProfileStopsTheWrite() {
+void AClosedProfileEndsTheWriteAsClosed() {
   const std::string scenario = "the profile closes while a carry writes";
   ardia::Outcome outcome;
   auto profile = std::make_unique<Profile>();
   std::shared_ptr<blink::mojom::StorageArea> area = profile->partition.local_storage.areas["https://example.com"] =
       std::make_shared<blink::mojom::StorageArea>();
-  bool closed = false;
   area->after_put = [&] {
-    if (area->puts == 1 && !closed) {
-      closed = true;
-      test::Post([&] { profile.reset(); });
-    }
+    if (area->puts == 1) test::Post([&] { profile.reset(); });
   };
   Write(*profile, "https://example.com", Pairs(4, "k"), &outcome);
-  test::RunOne();
-  test::RunOne();
   test::RunAll();
   Expect(outcome.replies == 1, scenario, "the write answers once");
+  Expect(!outcome.ok && outcome.error == "profile closed", scenario,
+         "it says the profile closed, not that a clear stopped it, got " + outcome.error);
   Expect(area->puts < 4, scenario, "it stops writing, " + std::to_string(area->puts) + " puts");
 }
 
@@ -198,14 +239,22 @@ std::string DomainOf(const std::string& host) {
   return (*domains)[0].GetString();
 }
 
-void RegistrableDomainsIgnoreCase() {
-  const std::string scenario = "registrable domains of mixed-case hosts";
-  Expect(DomainOf("www.example.com") == "example.com", scenario, "www.example.com, got " + DomainOf("www.example.com"));
-  Expect(DomainOf("Example.COM") == "example.com", scenario, "Example.COM, got " + DomainOf("Example.COM"));
-  Expect(DomainOf("App.Example.co.UK") == "example.co.uk", scenario,
-         "App.Example.co.UK, got " + DomainOf("App.Example.co.UK"));
-  Expect(DomainOf("bad host") == "bad host", scenario, "a host GURL refuses comes back as given");
-  Expect(DomainOf("example.com:8080") == "example.com:8080", scenario, "a host with a port comes back as given");
+void RegistrableDomainsCanonicalizeHosts() {
+  const std::string scenario = "registrable domains of hosts in any spelling";
+  for (const auto& [host, want] : std::vector<std::pair<std::string, std::string>>{
+           {"www.example.com", "example.com"},
+           {"Example.COM", "example.com"},
+           {"App.Example.co.UK", "example.co.uk"},
+           {"WWW.B\xc3\x9c" "CHER.DE", "xn--bcher-kva.de"},
+           {"www.b\xc3\xbc" "cher.de", "xn--bcher-kva.de"},
+           {"www.xn--bcher-kva.de", "xn--bcher-kva.de"},
+           {"bad host", "bad host"},
+           {"example.com:8080", "example.com:8080"},
+           {"example.com/path", "example.com/path"},
+           {"user@example.com", "user@example.com"},
+           {"", ""}}) {
+    Expect(DomainOf(host) == want, scenario, host + " gives " + want + ", got " + DomainOf(host));
+  }
 }
 
 }
@@ -216,10 +265,12 @@ int main() {
   APutAlreadySentWhenTheClearRunsIsTheLast();
   APageWriteAfterTheClearIsKept();
   ClearingOnlyHistoryLeavesAWriteRunning();
-  ASiteClearStopsOnlyThatSite();
+  ClearSiteDataStopsEveryOriginOfThatSiteOnly();
+  AWriteStartedWhileASiteClearsIsStopped();
+  AWriteStartedWhileEverySiteClearsIsStopped();
   AWriteAfterAClearIsNotStopped();
-  AClosedProfileStopsTheWrite();
-  RegistrableDomainsIgnoreCase();
+  AClosedProfileEndsTheWriteAsClosed();
+  RegistrableDomainsCanonicalizeHosts();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

@@ -17,6 +17,12 @@ class LocalStorageControl {
   void WipeEverything() {
     for (auto& [origin, area] : areas) area->items.clear();
   }
+  void WipeDomain(const std::string& domain) {
+    for (auto& [origin, area] : areas) {
+      const std::string host = origin.substr(origin.find("://") + 3);
+      if (host == domain || (host.size() > domain.size() && host.ends_with("." + domain))) area->items.clear();
+    }
+  }
   void WipeOrigin(const std::string& origin) {
     if (areas.count(origin)) areas[origin]->items.clear();
   }

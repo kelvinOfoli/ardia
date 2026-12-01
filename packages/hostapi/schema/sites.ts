@@ -59,7 +59,7 @@ export const sites = defineDomain({
     },
     writeStorage: {
       args: "Profile & { origin: string; set: StorageItems; remove: string[] }",
-      result: "{ written: number }",
+      result: "{ written: number; stoppedByClear?: boolean }",
       service: "ac_local_storage_write",
       desktop: "absent",
       windows: "absent",

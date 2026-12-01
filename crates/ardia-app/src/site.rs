@@ -509,6 +509,7 @@ impl AppCoordinator {
             return;
         };
         let host = ardia_state::omnibox::url::host_of(&origin);
+        let carry_profile = state.engine_profile(&current.profile_id);
         let asked = self.ask_in_window(
             &current.window_id,
             Confirmation {
@@ -525,9 +526,8 @@ impl AppCoordinator {
             if !asked.await.unwrap_or(false) {
                 return;
             }
-            let reply = Services::new(engine.as_ref(), &dir)
-                .sites()
-                .clear_data(&origin);
+            let reply =
+                crate::webkit::site_data::clear_one_site(engine, dir, carry_profile, origin.clone());
             let cookies = reply
                 .await
                 .ok()

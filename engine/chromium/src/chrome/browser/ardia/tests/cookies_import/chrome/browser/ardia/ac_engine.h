@@ -1,5 +1,7 @@
 #pragma once
 #include <cstddef>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -7,14 +9,58 @@
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
 #include "content/public/browser/storage_partition.h"
+namespace base {
+class SupportsUserData {
+ public:
+  class Data {
+   public:
+    virtual ~Data() = default;
+  };
+};
+}
 class Profile {
  public:
+  base::SupportsUserData::Data* GetUserData(const void* key) {
+    auto found = user_data.find(key);
+    return found == user_data.end() ? nullptr : found->second.get();
+  }
+  void SetUserData(const void* key, std::unique_ptr<base::SupportsUserData::Data> data) {
+    user_data[key] = std::move(data);
+  }
+  std::map<const void*, std::unique_ptr<base::SupportsUserData::Data>> user_data;
   content::StoragePartition* GetDefaultStoragePartition() { return &partition; }
   base::WeakPtr<Profile> GetWeakPtr() { return weak_factory.GetWeakPtr(); }
   content::StoragePartition partition;
   base::WeakPtrFactory<Profile> weak_factory{this};
 };
 namespace ardia {
+class ProfileState : public base::SupportsUserData::Data {
+ public:
+  explicit ProfileState(Profile* profile) : profile_(profile) {}
+  Profile* profile() const { return profile_; }
+
+ private:
+  Profile* profile_;
+};
+template <typename T>
+const void* StateKey() {
+  static const int kKey = 0;
+  return &kKey;
+}
+template <typename T>
+T* ExistingStateFor(Profile* profile) {
+  return static_cast<T*>(profile->GetUserData(StateKey<T>()));
+}
+template <typename T>
+T& StateFor(Profile* profile) {
+  T* state = ExistingStateFor<T>(profile);
+  if (!state) {
+    auto owned = std::make_unique<T>(profile);
+    state = owned.get();
+    profile->SetUserData(StateKey<T>(), std::move(owned));
+  }
+  return *state;
+}
 struct Sensitive {
   size_t max_bytes;
 };

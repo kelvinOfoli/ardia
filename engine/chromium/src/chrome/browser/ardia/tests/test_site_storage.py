@@ -9,7 +9,7 @@ TESTS = pathlib.Path(__file__).resolve().parent
 ROOT = TESTS.parent
 STUBS = TESTS / "site_storage"
 SHARED_STUBS = TESTS / "cookies_import"
-SOURCES = [ROOT / "ac_local_storage.cc", ROOT / "ac_browsing_data.cc", ROOT / "ac_registrable_domains.cc"]
+SOURCES = [ROOT / "ac_local_storage.cc", ROOT / "ac_browsing_data.cc", ROOT / "ac_site_data_clear.cc", ROOT / "ac_registrable_domains.cc"]
 
 
 class SiteStorageTests(unittest.TestCase):

@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
@@ -39,15 +40,24 @@ uint64_t MaskFor(std::string_view type) {
   return 0;
 }
 
+constexpr uint64_t kCarriedStorageTypes =
+    content::BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE |
+    content::BrowsingDataRemover::DATA_TYPE_COOKIES;
+
 class Done : public content::BrowsingDataRemover::Observer {
  public:
-  Done(content::BrowsingDataRemover* remover, Reply reply)
-      : reply_(std::move(reply)) {
+  Done(content::BrowsingDataRemover* remover,
+       Reply reply,
+       base::WeakPtr<Profile> fenced)
+      : reply_(std::move(reply)), fenced_(std::move(fenced)) {
     observation_.Observe(remover);
   }
 
   void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
     observation_.Reset();
+    if (fenced_) {
+      StateFor<StorageClears>(fenced_.get()).EndedEverySite();
+    }
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
                        [](Reply reply, bool ok) {
@@ -59,6 +69,7 @@ class Done : public content::BrowsingDataRemover::Observer {
 
  private:
   Reply reply_;
+  base::WeakPtr<Profile> fenced_;
   base::ScopedObservation<content::BrowsingDataRemover,
                           content::BrowsingDataRemover::Observer>
       observation_{this};
@@ -87,13 +98,15 @@ AC_PROFILE_CALL(ac_browsing_data_clear) {
   if (std::isfinite(since) && since > 0) {
     begin = base::Time::FromMillisecondsSinceUnixEpoch(since);
   }
-  if (mask & content::BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE) {
-    ardia::StateFor<ardia::StorageClears>(call.profile()).ClearedEverySite();
+  base::WeakPtr<Profile> fenced;
+  if (mask & ardia::kCarriedStorageTypes) {
+    ardia::StateFor<ardia::StorageClears>(call.profile()).BeganEverySite();
+    fenced = call.profile()->GetWeakPtr();
   }
   content::BrowsingDataRemover* remover =
       call.profile()->GetBrowsingDataRemover();
   remover->RemoveAndReply(
       begin, base::Time::Max(), mask,
       content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
-      new ardia::Done(remover, call.TakeReply()));
+      new ardia::Done(remover, call.TakeReply(), std::move(fenced)));
 }
