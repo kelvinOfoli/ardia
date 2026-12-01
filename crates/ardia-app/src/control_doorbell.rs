@@ -1301,6 +1301,20 @@ pub fn shown_window_unavailable(background: bool, policy: &Policy) -> bool {
 pub use present::{dismiss, present};
 
 #[cfg(not(target_os = "macos"))]
+thread_local! {
+    static OPEN_PROMPTS: std::cell::RefCell<HashMap<u64, std::sync::Weak<AppCoordinator>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(not(target_os = "macos"))]
+fn settle_open_prompt(ask: u64, result: PromptResult) {
+    let opened = OPEN_PROMPTS.with(|open| open.borrow_mut().remove(&ask));
+    if let Some(coordinator) = opened.and_then(|weak| weak.upgrade()) {
+        coordinator.answer_control_peer(ask, result);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn prompt_buttons(question: &Question) -> Vec<gpui::PromptButton> {
     let cancel = question.cancel_choice();
     question
@@ -1350,21 +1364,23 @@ pub fn present(
         coordinator.answer_control_peer(ask, PromptResult::Unshown);
         return;
     };
-    let weak = Arc::downgrade(coordinator);
+    OPEN_PROMPTS.with(|open| {
+        open.borrow_mut().insert(ask, Arc::downgrade(coordinator));
+    });
     let count = buttons.len();
     let carried = question.asked_under.clone();
     cx.spawn(async move |_| {
         let _counting = carried.enter();
         let choice = answer.await.ok().filter(|index| *index < count);
-        if let Some(coordinator) = weak.upgrade() {
-            coordinator.answer_control_peer(ask, PromptResult::Chose(choice));
-        }
+        settle_open_prompt(ask, PromptResult::Chose(choice));
     })
     .detach();
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn dismiss(_: u64) {}
+pub fn dismiss(ask: u64) {
+    settle_open_prompt(ask, PromptResult::Chose(None));
+}
 
 #[cfg(target_os = "macos")]
 mod present {
