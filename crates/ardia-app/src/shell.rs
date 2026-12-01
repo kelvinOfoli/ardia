@@ -710,9 +710,19 @@ impl Shell {
                     .ok()
             })
             .unwrap_or(false);
+        let coordinator = self.coordinator.clone();
+        let available =
+            move |command: &str, arg: Option<&str>| coordinator.command_enabled(command, arg);
+        let draws_its_own_menus = self.mode == ShellMode::Standalone;
+        let availability = if draws_its_own_menus {
+            native::availability_signature(&native::menu_bar(&context), &available)
+        } else {
+            0
+        };
         let signature = native::titled_signature(&context, &titles)
             .wrapping_add(u64::from(on_top))
-            .wrapping_add(native::marks_signature(&marks));
+            .wrapping_add(native::marks_signature(&marks))
+            .wrapping_add(availability);
         if self.menu_signature == Some(signature) {
             return;
         }
@@ -722,6 +732,9 @@ impl Shell {
         crate::app_commands::native::check_command(&mut bar, "toggleKeepOnTop", on_top);
         native::add_tile_pin_item(&mut bar, tile_pin);
         native::apply_marks(&mut bar, &marks);
+        if draws_its_own_menus {
+            native::apply_availability(&mut bar, &available);
+        }
         if routes_undo {
             native::route_undo(&mut bar);
         }

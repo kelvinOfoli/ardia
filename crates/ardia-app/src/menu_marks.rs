@@ -214,7 +214,7 @@ pub fn menu_marks(
         .and_then(|id| state.active_tab(id.as_str()))
         .cloned();
     let peek = w
-        .and_then(|w| w.chrome.peek.as_ref())
+        .and_then(|w| state.shown_peek(w.id.as_str()))
         .and_then(|card| state.tab(card.tab_id.as_str()))
         .cloned();
     let page = tab.clone();
@@ -389,7 +389,9 @@ pub fn menu_marks(
     }
     if peek.is_some() {
         marks.retitle("openFile", "Open Peek as Tab");
-        marks.retitle("closeTab", "Close Peek");
+        if !w.is_some_and(|w| w.chrome.command_bar.open) {
+            marks.retitle("closeTab", "Close Peek");
+        }
     }
     if w.is_some_and(|w| w.kind == WindowKind::LittleArdia) {
         marks.disable(

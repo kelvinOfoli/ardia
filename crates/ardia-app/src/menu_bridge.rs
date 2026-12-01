@@ -1192,6 +1192,40 @@ pub mod native {
         }
     }
 
+    pub fn availability_signature(
+        bar: &MenuBar,
+        available: &dyn Fn(&str, Option<&str>) -> bool,
+    ) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for command in bar.commands() {
+            if !available(&command.command, command.arg.as_deref()) {
+                command.command.hash(&mut hasher);
+                command.arg.hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    pub fn apply_availability(bar: &mut MenuBar, available: &dyn Fn(&str, Option<&str>) -> bool) {
+        use ardia_engine::macos::menu::MenuItem;
+        fn walk(items: &mut [MenuItem], available: &dyn Fn(&str, Option<&str>) -> bool) {
+            for item in items {
+                match item {
+                    MenuItem::Command(command) => {
+                        if command.enabled && !available(&command.command, command.arg.as_deref()) {
+                            command.enabled = false;
+                        }
+                    }
+                    MenuItem::Submenu(menu) => walk(&mut menu.items, available),
+                    _ => {}
+                }
+            }
+        }
+        for menu in &mut bar.menus {
+            walk(&mut menu.items, available);
+        }
+    }
+
     pub fn titled_signature(context: &MenuContext, titles: &[(&str, &str)]) -> u64 {
         let mut hasher = DefaultHasher::new();
         signature(context).hash(&mut hasher);

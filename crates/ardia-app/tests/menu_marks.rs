@@ -265,6 +265,61 @@ fn with_a_peek_open_close_tab_closes_the_peek_and_page_marks_follow_the_tab_unde
     );
 }
 
+#[test]
+fn close_peek_names_the_close_only_while_the_peek_is_shown_and_the_bar_is_shut() {
+    let h = Harness::new();
+    let other = h.open("https://other.example/");
+    let source = h.open("https://source.example/");
+    h.app
+        .dispatch_action(Action::OpenPeek {
+            window: h.window(),
+            url: "https://peeked.example/".into(),
+            source: Some(source),
+        })
+        .unwrap();
+    h.pump();
+    assert!(h.state().shown_peek(h.window().as_str()).is_some());
+    assert_eq!(
+        h.app.menu_marks(&h.state()).title("closeTab", None),
+        Some("Close Peek")
+    );
+
+    h.app
+        .dispatch_action(Action::SetCommandBar {
+            window: h.window(),
+            state: ardia_state::windows::CommandBarState {
+                open: true,
+                ..ardia_state::windows::CommandBarState::default()
+            },
+        })
+        .unwrap();
+    h.pump();
+    assert_ne!(
+        h.app.menu_marks(&h.state()).title("closeTab", None),
+        Some("Close Peek"),
+        "Close Tab dismisses the open command bar, not the Peek"
+    );
+    h.app
+        .dispatch_action(Action::SetCommandBar {
+            window: h.window(),
+            state: ardia_state::windows::CommandBarState::default(),
+        })
+        .unwrap();
+
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: other })
+        .unwrap();
+    h.pump();
+    assert!(h.state().shown_peek(h.window().as_str()).is_none());
+    let marks = h.app.menu_marks(&h.state());
+    assert_ne!(
+        marks.title("closeTab", None),
+        Some("Close Peek"),
+        "a Peek hidden behind another tab doesn't rename Close Tab"
+    );
+    assert_ne!(marks.title("openFile", None), Some("Open Peek as Tab"));
+}
+
 #[cfg(target_os = "macos")]
 mod bar {
     use super::*;
@@ -423,6 +478,33 @@ mod bar {
         );
         let tabs = hidden.menus.iter().find(|m| m.title == "Tabs").unwrap();
         assert!(find(&tabs.items, "bookmarkPage", None).is_none());
+    }
+
+    #[test]
+    fn a_drawn_menu_bar_greys_what_cannot_run() {
+        let h = Harness::new();
+        h.open("https://no-history.example/");
+        let app = h.app.clone();
+        let available = move |command: &str, arg: Option<&str>| app.command_enabled(command, arg);
+        let mut bar = built(&h);
+        assert!(
+            command(&bar, "back", None).enabled,
+            "marks alone leave Back on"
+        );
+        native::apply_availability(&mut bar, &available);
+        assert!(
+            !command(&bar, "back", None).enabled,
+            "no history to go back to"
+        );
+        assert!(
+            !command(&bar, "reopenClosedTab", None).enabled,
+            "nothing was closed"
+        );
+        assert_ne!(
+            native::availability_signature(&built(&h), &available),
+            native::availability_signature(&built(&h), &|_, _| true),
+            "availability changes the menu signature"
+        );
     }
 
     #[test]
