@@ -3487,11 +3487,23 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, 
                     }];
       return ARDIA_BRIDGE_OK;
     }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      const NSModalResponse response = AlertStillWanted(tag, alert) ? [alert runModal] : NSModalResponseAbort;
+    void (^run)(void) = ^{
+      if (!AlertStillWanted(tag, alert)) {
+        NSMutableDictionary *unshown = [AlertAnswer(alert, NSModalResponseAbort, field) mutableCopy];
+        unshown[@"shown"] = @NO;
+        [done finish:unshown];
+        return;
+      }
+      const NSModalResponse response = [alert runModal];
       ForgetAlert(tag, alert);
       [done finish:AlertAnswer(alert, response, field)];
-    });
+    };
+    if (tag) {
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, run);
+      CFRunLoopWakeUp(CFRunLoopGetMain());
+    } else {
+      dispatch_async(dispatch_get_main_queue(), run);
+    }
     return ARDIA_BRIDGE_OK;
   });
 }

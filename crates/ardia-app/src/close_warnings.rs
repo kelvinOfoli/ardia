@@ -485,6 +485,7 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            let _ = dismissable_as;
             log::warn!(
                 "{:?} has no dialog on this platform, so nothing changes",
                 warning.kind
@@ -594,7 +595,7 @@ impl AppCoordinator {
                 return;
             }
             log::info!("the quit warning answered {answer:?}");
-            if !me.quit_attempt_is(attempt) {
+            if !me.quit_attempt_is_live(attempt) {
                 ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
                 log::info!("the quit warning was answered for a quit that already ended");
                 return;

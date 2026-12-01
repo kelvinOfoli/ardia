@@ -2028,11 +2028,18 @@ impl AppCoordinator {
         ended
     }
 
-    pub(crate) fn quit_attempt_is(&self, id: u64) -> bool {
-        self.quit_attempt
-            .lock()
-            .as_ref()
-            .is_some_and(|attempt| attempt.id == id)
+    pub(crate) fn quit_attempt_is_live(&self, id: u64) -> bool {
+        let Some(attempt) = *self.quit_attempt.lock() else {
+            return false;
+        };
+        if attempt.id != id {
+            return false;
+        }
+        if !attempt.from_system {
+            return true;
+        }
+        let engine_attempt = self.system_quit.lock().attempt().cloned();
+        engine_attempt.is_some_and(|engine_attempt| self.engine_quit_is_open(&engine_attempt))
     }
 
     pub(crate) fn continue_quit(&self, attempt: u64) {
