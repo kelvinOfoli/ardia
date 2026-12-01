@@ -1301,13 +1301,64 @@ pub fn shown_window_unavailable(background: bool, policy: &Policy) -> bool {
 pub use present::{dismiss, present};
 
 #[cfg(not(target_os = "macos"))]
+fn prompt_buttons(question: &Question) -> Vec<gpui::PromptButton> {
+    let cancel = question.cancel_choice();
+    question
+        .titles()
+        .into_iter()
+        .enumerate()
+        .map(|(index, title)| {
+            if index == cancel {
+                gpui::PromptButton::cancel(title)
+            } else {
+                gpui::PromptButton::new(title)
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn present(
     coordinator: &Arc<AppCoordinator>,
     question: Question,
-    _: Option<ardia_state::WindowId>,
-    _: &mut gpui::App,
+    window: Option<ardia_state::WindowId>,
+    cx: &mut gpui::App,
 ) {
-    coordinator.answer_control_peer(question.ask, PromptResult::Unshown);
+    let ask = question.ask;
+    let policy = coordinator.control_policy();
+    let parent = (!shown_window_unavailable(coordinator.config().background, &policy))
+        .then_some(window)
+        .flatten()
+        .and_then(|window| coordinator.gpui_window(&window));
+    let buttons = prompt_buttons(&question);
+    let message = question.message();
+    let asked = parent.and_then(|handle| {
+        handle
+            .update(cx, |_, window, cx| {
+                window.prompt(
+                    gpui::PromptLevel::Warning,
+                    TITLE,
+                    Some(&message),
+                    &buttons,
+                    cx,
+                )
+            })
+            .ok()
+    });
+    let Some(answer) = asked else {
+        let _counting = question.asked_under.enter();
+        coordinator.answer_control_peer(ask, PromptResult::Unshown);
+        return;
+    };
+    let weak = Arc::downgrade(coordinator);
+    let count = buttons.len();
+    cx.spawn(async move |_| {
+        let choice = answer.await.ok().filter(|index| *index < count);
+        if let Some(coordinator) = weak.upgrade() {
+            coordinator.answer_control_peer(ask, PromptResult::Chose(choice));
+        }
+    })
+    .detach();
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1464,6 +1515,30 @@ mod present {
 mod tests {
     use super::*;
     use crate::control_peer::Signer;
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn the_desktop_prompt_offers_the_mac_choices_with_the_last_one_as_cancel() {
+        for remember in [true, false] {
+            let question = Question {
+                ask: 1,
+                name: "ardia".into(),
+                signed_by: "Not signed".into(),
+                path: "/usr/bin/ardia".into(),
+                identifier: "ardia".into(),
+                remember,
+                deadline: 0.0,
+                asked_under: crate::counted::carried(),
+            };
+            let buttons = prompt_buttons(&question);
+            let labels: Vec<&str> = buttons.iter().map(|b| b.label().as_ref()).collect();
+            assert_eq!(labels, question.titles());
+            let cancels: Vec<usize> = (0..buttons.len())
+                .filter(|&index| buttons[index].is_cancel())
+                .collect();
+            assert_eq!(cancels, vec![question.cancel_choice()]);
+        }
+    }
 
     fn peer(identifier: &str) -> ControlPeer {
         ControlPeer {
