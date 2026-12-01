@@ -59,9 +59,14 @@ export const PROFILE_SYMBOLS: { name: string; title: string }[] = [
 
 export const switcherCellWidth = (icon: string | null) => (icon ? profileSwitcher.iconCell : profileSwitcher.dotCell);
 
-export function switcherIcons(icons: (string | null)[], room: number): (string | null)[] {
-  const fits = icons.reduce((width, icon) => width + switcherCellWidth(icon), 0) <= room;
-  return fits ? icons : icons.map(() => null);
+const rowFits = (icons: (string | null)[], room: number) => icons.reduce((width, icon) => width + switcherCellWidth(icon), 0) <= room;
+
+// Every profile's icon when they all fit in `room`; otherwise dots, except the active profile (`active`, an index
+// into `icons`) keeps its icon while the row still fits with that one wider cell; otherwise all dots.
+export function switcherIcons(icons: (string | null)[], active: number | null, room: number): (string | null)[] {
+  if (rowFits(icons, room)) return icons;
+  const onlyActive = icons.map((icon, i) => (i === active ? icon : null));
+  return rowFits(onlyActive, room) ? onlyActive : icons.map(() => null);
 }
 
 export function SwitcherMark({ icon, color, scale = 1 }: { icon: string | null; color: string; scale?: number }) {

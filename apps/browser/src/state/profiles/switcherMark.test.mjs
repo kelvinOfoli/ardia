@@ -86,9 +86,19 @@ test("a kept dot gives way when the icon is chosen again, changed by sync or imp
   assert.equal("switcherDot" in S().profiles.home && S().profiles.home.switcherDot !== undefined, false);
 });
 
-test("icons that don't fit the sidebar fall back to dots for every profile", () => {
-  assert.deepEqual(switcherIcons(["🔥", null], 1000), ["🔥", null]);
-  assert.deepEqual(switcherIcons(["🔥", "🌊"], 10), [null, null]);
+test("icons that don't fit the sidebar fall back to dots, but the active profile keeps its icon", () => {
+  assert.deepEqual(switcherIcons(["🔥", null], 0, 1000), ["🔥", null]);
+  assert.deepEqual(switcherIcons(["🔥", "🌊"], 1, 10), [null, null]);
+  const eleven = Array.from({ length: 11 }, () => "🔥");
+  const only = (at) => eleven.map((icon, i) => (i === at ? icon : null));
+  assert.deepEqual(switcherIcons(eleven, 4, 172), only(4));
+  assert.deepEqual(switcherIcons(eleven, 4, 104), eleven.map(() => null));
+  assert.deepEqual(switcherIcons(eleven.slice(0, 5), 2, 104), only(2).slice(0, 5));
+  const needed = 12 * 10 + 26;
+  assert.deepEqual(switcherIcons(eleven, 4, needed), only(4));
+  assert.deepEqual(switcherIcons(eleven, 4, needed - 1), eleven.map(() => null));
+  assert.deepEqual(switcherIcons(["🔥", null, "🌊", "🌊", "🌊", "🌊", "🌊", "🌊", "🌊"], 1, 172), Array(9).fill(null));
+  assert.deepEqual(switcherIcons(eleven, null, 172), eleven.map(() => null));
 });
 
 test("a config file that still names the old setting raises no problem", () => {

@@ -178,6 +178,57 @@ fn widest_quad_in(
     .expect("the window is open")
 }
 
+fn switcher_cell_width(browser: &Browser, cx: &mut TestAppContext, id: &ProfileId) -> f32 {
+    let selector: &'static str = Box::leak(format!("profile-dot:{id}").into_boxed_str());
+    let cell = browser
+        .bounds(cx, selector)
+        .expect("the switcher has a cell for every profile");
+    f32::from(cell.size.width)
+}
+
+#[gpui::test]
+fn the_active_profile_keeps_its_icon_when_the_others_fall_back_to_dots(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    for name in ["Work", "Home", "Gym", "Music", "Travel", "Games", "Study"] {
+        browser.act(
+            cx,
+            ardia_state::Action::CreateProfile {
+                name: name.into(),
+                color: None,
+                icon: Some("🏠".into()),
+            },
+        );
+    }
+    let order = browser.state().profile_order.clone();
+    assert!(
+        order.len() >= 8,
+        "eight profiles overflow the default footer"
+    );
+    let active = order[3].clone();
+    browser.act(
+        cx,
+        ardia_state::Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: active.clone(),
+        },
+    );
+    browser.redraw(cx);
+    let icon_cell = crate::sidebar::footer::switcher_cell(true);
+    let dot_cell = crate::sidebar::footer::switcher_cell(false);
+    assert_eq!(
+        switcher_cell_width(&browser, cx, &active),
+        icon_cell,
+        "the profile you are in keeps its icon"
+    );
+    for id in order.iter().filter(|id| **id != active) {
+        assert_eq!(
+            switcher_cell_width(&browser, cx, id),
+            dot_cell,
+            "{id} falls back to a dot"
+        );
+    }
+}
+
 #[gpui::test]
 fn a_pressed_profile_dot_shrinks_on_the_press_like_the_old_switcher(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
