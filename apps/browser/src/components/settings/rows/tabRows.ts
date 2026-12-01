@@ -196,6 +196,13 @@ export const tabRows = {
           shown: () => PLATFORM_FEATURES.littleArdiaShortcutFromAnyApp,
           keywords: ["global shortcut", "global hotkey", "hotkey", "shortcut", "any app", "other apps", "system wide", "option command n", "new little ardia window", "in front", "keeps the shortcut"],
         },
+        littleWindowGestures: {
+          title: "Close and expand Little Ardia and Peeks with trackpad gestures",
+          explained: true,
+          description: "Pinching in closes, spreading opens in the main window, and swiping back with no history closes Little Ardia. Off, pinching zooms the page.",
+          keywords: ["little ardia", "little arc", "peek", "pinch", "spread", "swipe", "swipe back", "gesture", "gestures", "trackpad", "trackpad gestures", "zoom", "pinch to zoom", "page zoom", "close", "expand", "open in main window"],
+          shown: () => PLATFORM_FEATURES.trackpadGestures,
+        },
         peekLinksToOtherSites: {
           title: "Links to other sites open in",
           explained: true,

@@ -140,6 +140,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("openLinksInLittleArdia", "must be true or false"),
     ("littleArdiaOpensNewTabLinks", "must be true or false"),
     ("littleArdiaShortcutFromAnyApp", "must be true or false"),
+    ("littleWindowGestures", "must be true or false"),
     ("littleArdiaSize", "must be a list of 2 numbers above 0"),
     ("omniboxProviders", "must be a list of strings"),
     ("launchActions", "must be a list of strings"),

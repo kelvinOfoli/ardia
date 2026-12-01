@@ -950,6 +950,28 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "tabs.littleWindowGestures",
+        &[
+            "little ardia",
+            "little arc",
+            "peek",
+            "pinch",
+            "spread",
+            "swipe",
+            "swipe back",
+            "gesture",
+            "gestures",
+            "trackpad",
+            "trackpad gestures",
+            "zoom",
+            "pinch to zoom",
+            "page zoom",
+            "close",
+            "expand",
+            "open in main window",
+        ],
+    ),
+    (
         "tabs.peekLinksToOtherSites",
         &[
             "peek",

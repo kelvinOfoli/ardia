@@ -840,6 +840,9 @@ pub const ROWS: &[Row] = &[
     row("tabs.littleArdiaShortcutFromAnyApp", Tabs, "Links", "Shortcut opens Little Ardia from other apps", Toggle("littleArdiaShortcutFromAnyApp"))
         .explains("Its shortcut works while another app is in front.")
         .keys("global shortcut global hotkey hotkey shortcut any app other apps system wide option command n new little ardia window in front"),
+    row("tabs.littleWindowGestures", Tabs, "Links", "Close and expand Little Ardia and Peeks with trackpad gestures", Toggle("littleWindowGestures"))
+        .explains("Pinching in closes, spreading opens in the main window, and swiping back with no history closes Little Ardia. Off, pinching zooms the page.")
+        .keys("little ardia little arc peek pinch spread swipe swipe back gesture gestures trackpad trackpad gestures zoom pinch to zoom page zoom close expand open in main window"),
     row("tabs.peekLinksToOtherSites", Tabs, "Links", "Links to other sites open in", Control::Custom(C::PeekOtherSites))
         .explains("From Top Apps and pinned tabs.")
         .keys("peek preview external links other sites pinned pinned tabs top apps favorites glance arc zen gmail target blank"),
@@ -1407,6 +1410,36 @@ mod tests {
         let marked: Vec<&str> = ranges.iter().map(|range| &note[range.clone()]).collect();
         assert_eq!(marked, ["new", "little"]);
         assert!(keyword_note(find("appearance.pageFrame").expect("row"), "frame").is_none());
+    }
+
+    #[test]
+    fn the_little_window_gestures_toggle_is_found_and_writes_its_setting() {
+        let settings = Settings::default();
+        let row = find("tabs.littleWindowGestures").expect("row");
+        assert_eq!(row.control, Toggle("littleWindowGestures"));
+        assert!(row.shown(&settings));
+        for query in ["trackpad gestures", "close and expand"] {
+            assert_eq!(
+                search(query, &settings).first().map(|row| row.id),
+                Some("tabs.littleWindowGestures"),
+                "{query}"
+            );
+        }
+        for query in [
+            "pinch",
+            "pinch to zoom",
+            "little arc",
+            "peek",
+            "swipe back",
+            "gestures",
+        ] {
+            assert!(
+                search(query, &settings)
+                    .iter()
+                    .any(|row| row.id == "tabs.littleWindowGestures"),
+                "{query}"
+            );
+        }
     }
 
     #[test]

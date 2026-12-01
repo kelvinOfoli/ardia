@@ -131,6 +131,7 @@
   "openLinksInLittleArdia": true,
   "littleArdiaOpensNewTabLinks": true,
   "littleArdiaShortcutFromAnyApp": false,
+  "littleWindowGestures": true,
   "littleArdiaSize": [
    900,
    640

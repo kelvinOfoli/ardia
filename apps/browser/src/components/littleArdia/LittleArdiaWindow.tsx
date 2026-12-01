@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, StyleSheet, View } from "react-native";
 import { useTheme } from "../ui/theme";
 import { openPanel } from "../../state/windows/actions";
-import { useActiveTab, useWindowFullScreen, useWindowId, useWindowProfile, useWindowUi } from "../../state/browser/hooks";
+import { useActiveTab, useSettings, useWindowFullScreen, useWindowId, useWindowProfile, useWindowUi } from "../../state/browser/hooks";
 import type { Tab } from "../../state/browser/types";
 import { CommandPanel } from "../omnibox/CommandPanel";
 import { ContentCard } from "../window/ContentCard";
@@ -53,7 +53,7 @@ export function LittleArdiaWindow() {
   const [size, setSize] = useState({ width: 0, height: 0 });
   const frame = usePageFrameInset();
   const cardRadius = useCardFrame().radius;
-  const gestures = !fullScreen;
+  const gestures = useSettings((s) => s.littleWindowGestures) && !fullScreen;
   const pinch = useLittleArdiaPinch(windowId);
   const swipe = useLittleArdiaSwipeClose(windowId);
   const bar = useBarLayout();

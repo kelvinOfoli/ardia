@@ -112,6 +112,7 @@ function PeekCard({
   const theme = useTheme();
   const card = useCardFrame();
   const buttons = useSettings((s) => s.peekButtons);
+  const pinches = useSettings((s) => s.littleWindowGestures);
   const [reduce, setReduce] = useState<boolean | null>(() => reduceMotion());
   const [generation] = useState(() => ++generations);
   const stage = useRef<PeekStageHandle>(null);
@@ -227,6 +228,7 @@ function PeekCard({
           geometry={geometry}
           reduceMotion={!!reduce}
           gestures={shown && !donor && !fullscreen}
+          pinches={pinches}
           meshAllowed={meshAllowed}
           style={StyleSheet.absoluteFill}
           onPeekState={onState}

@@ -8,6 +8,7 @@ final class PeekStage: ExpoView {
   let onPeekPinch = EventDispatcher()
   let onPeekAsked = EventDispatcher()
   var gestures = true
+  var pinches = true
   var meshAllowed = false { didSet { refreshWarp() } }
   var reduceMotion = false { didSet { motion.reduce = reduceMotion || Self.forcedReduce } }
 
@@ -178,7 +179,7 @@ final class PeekStage: ExpoView {
 
   static func under(_ location: NSPoint, in window: NSWindow) -> PeekStage? {
     stages.allObjects.first { stage in
-      guard stage.window === window, !stage.isHiddenOrHasHiddenAncestor, stage.gestures, !stage.motion.terminal, stage.motion.phase != .waiting else { return false }
+      guard stage.window === window, !stage.isHiddenOrHasHiddenAncestor, stage.gestures, stage.pinches, !stage.motion.terminal, stage.motion.phase != .waiting else { return false }
       let p = stage.convert(location, from: nil)
       return stage.shownCard.contains(p) || (stage.motion.warpingEntrance && stage.motion.geometry.card.contains(p))
     }

@@ -30,6 +30,7 @@ mod hover_wake;
 mod import_steps;
 mod list_perf;
 mod little_ardia_counts;
+mod little_window_gestures;
 mod load_and_drag_counts;
 mod media;
 mod menus;

@@ -47,6 +47,7 @@ type PeekStageProps = ViewProps & {
   geometry: PeekStageGeometry;
   reduceMotion: boolean;
   gestures: boolean;
+  pinches?: boolean;
   meshAllowed: boolean;
   onPeekState?: (state: PeekStageState) => void;
   onPeekDone?: (done: PeekStageDone) => void;

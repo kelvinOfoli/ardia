@@ -13,6 +13,7 @@ type Props = ViewProps & {
   geometry?: StageGeometry;
   reduceMotion?: boolean;
   gestures?: boolean;
+  pinches?: boolean;
   meshAllowed?: boolean;
   onPeekState?: Event<StageState>;
   onPeekDone?: Event<{ generation: number; outcome: StageOutcome }>;
@@ -20,7 +21,7 @@ type Props = ViewProps & {
   children?: ReactNode;
 };
 
-export const PeekStage = forwardRef<unknown, Props>(function PeekStage({ geometry, reduceMotion, onPeekState, onPeekDone, onPeekPinch: _pinch, gestures: _gestures, meshAllowed: _mesh, children, style, ...rest }, ref) {
+export const PeekStage = forwardRef<unknown, Props>(function PeekStage({ geometry, reduceMotion, onPeekState, onPeekDone, onPeekPinch: _pinch, gestures: _gestures, pinches: _pinches, meshAllowed: _mesh, children, style, ...rest }, ref) {
   const root = useRef<View & HTMLElement>(null);
   const cardLayer = useRef<View & HTMLElement>(null);
   const scrimLayer = useRef<View & HTMLElement>(null);

@@ -62,6 +62,7 @@ pub struct LittleArdiaWindowView {
     last_bar: Option<CommandBarState>,
     copied: Option<gpui::Task<()>>,
     pinch: crate::primitives::pinch::PinchTracker,
+    pinch_claimed: bool,
     zoom: gestures::LittleZoom,
     swipe: gestures::LittleSwipe,
     history_swipe: crate::window::swipe_overlay::SwipeOverlay,
@@ -148,6 +149,7 @@ impl LittleArdiaWindowView {
             last_bar: None,
             copied: None,
             pinch: Default::default(),
+            pinch_claimed: false,
             zoom: Default::default(),
             swipe: Default::default(),
             history_swipe: Default::default(),
@@ -596,10 +598,24 @@ impl LittleArdiaWindowView {
         cx.notify();
     }
 
+    fn gestures_on(&self) -> bool {
+        self.state.settings.little_window_gestures
+    }
+
     fn on_pinch(&mut self, event: &gpui::PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !window.is_fullscreen() {
-            cx.stop_propagation();
+        if event.phase == gpui::TouchPhase::Started {
+            self.pinch_claimed = gestures::claims_pinch(self.gestures_on(), window.is_fullscreen());
         }
+        if !self.pinch_claimed {
+            return;
+        }
+        if matches!(
+            event.phase,
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+        ) {
+            self.pinch_claimed = false;
+        }
+        cx.stop_propagation();
         let mut motion = LittlePinch {
             host: Arc::clone(&self.host),
             window: self.window_id.clone(),
@@ -619,7 +635,9 @@ impl LittleArdiaWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.button != MouseButton::Navigate(gpui::NavigationDirection::Back) {
+        if event.button != MouseButton::Navigate(gpui::NavigationDirection::Back)
+            || !self.gestures_on()
+        {
             return;
         }
         let Some(tab) = self.state.active_tab(self.window_id.as_str()).cloned() else {
@@ -652,8 +670,12 @@ impl LittleArdiaWindowView {
                 crate::window::swipe_overlay::SwipePhase::Began
                     | crate::window::swipe_overlay::SwipePhase::Swipe
             ) {
-                self.swipe_closing =
-                    gestures::swipe_closes(swipe.direction, can_go_back, window.is_fullscreen());
+                self.swipe_closing = gestures::swipe_closes(
+                    swipe.direction,
+                    can_go_back,
+                    window.is_fullscreen(),
+                    self.gestures_on(),
+                );
             }
             if self.swipe_closing {
                 self.take_swipe(&swipe, can_go_back, window, cx);

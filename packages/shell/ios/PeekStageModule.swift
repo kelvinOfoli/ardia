@@ -120,6 +120,7 @@ public class PeekStageModule: Module, PeekStageNative {
       Prop("geometry") { (view: PeekStage, geometry: [String: Any]) in view.setGeometry(geometry) }
       Prop("reduceMotion") { (view: PeekStage, on: Bool) in view.reduceMotion = on }
       Prop("gestures") { (view: PeekStage, on: Bool) in view.gestures = on }
+      Prop("pinches") { (view: PeekStage, on: Bool) in view.pinches = on }
       Prop("meshAllowed") { (view: PeekStage, on: Bool) in view.meshAllowed = on }
       Events("onPeekState", "onPeekDone", "onPeekPinch", "onPeekAsked")
       AsyncFunction("begin") { (view: PeekStage, generation: Int, animated: Bool) -> Bool in view.begin(generation, animated: animated) }.runOnQueue(.main)

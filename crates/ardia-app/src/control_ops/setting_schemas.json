@@ -1422,6 +1422,15 @@
   "synced": false
  },
  {
+  "key": "littleWindowGestures",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "littleArdiaSize",
   "schema": {
    "type": "array",

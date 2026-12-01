@@ -437,6 +437,7 @@ settings! {
     open_links_in_little_ardia: "openLinksInLittleArdia" => bool = true, any, false;
     little_ardia_opens_new_tab_links: "littleArdiaOpensNewTabLinks" => bool = true, any, true;
     little_ardia_shortcut_from_any_app: "littleArdiaShortcutFromAnyApp" => bool = false, any, false;
+    little_window_gestures: "littleWindowGestures" => bool = true, any, true;
     little_ardia_size: "littleArdiaSize" => [f64; 2] = [900.0, 640.0], little_size, false;
     engine_mode: "engineMode" => EngineMode = EngineMode::Automatic, any, false;
     page_engine: "pageEngine" => PageEngine = PageEngine::Chromium, any, false;
@@ -808,7 +809,7 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 139);
+        assert_eq!(SETTINGS.len(), 140);
         assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 17);
     }
 
@@ -955,6 +956,22 @@ mod tests {
         let mut fresh = SettingsMeta::default();
         with_retired_defaults(&mut waiting, &mut fresh, true);
         assert!(waiting.contains_key("cmdClickCreatesTabGroup"));
+    }
+
+    #[test]
+    fn little_window_gestures_keep_an_earlier_choice_and_default_on() {
+        assert!(Settings::default().little_window_gestures);
+        assert!(Settings::from_value(Some(&json!({}))).little_window_gestures);
+        let kept = Settings::from_value(Some(&json!({"littleWindowGestures": false})));
+        assert!(!kept.little_window_gestures);
+        assert!(!kept.extra.contains_key("littleWindowGestures"));
+        assert_eq!(kept.to_value()["littleWindowGestures"], json!(false));
+        assert!(
+            Settings::from_value(Some(&json!({"littleWindowGestures": "off"})))
+                .little_window_gestures
+        );
+        let info = Settings::info("littleWindowGestures").expect("a setting");
+        assert!(info.synced && info.config_file);
     }
 
     #[test]

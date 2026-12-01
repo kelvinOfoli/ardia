@@ -85,6 +85,9 @@ impl BrowserWindowView {
             crate::scale::points(event.position.y) - area.y,
         ];
         let claimed = self.peek_motion.claims_pinch();
+        if !claimed && !self.state.settings.little_window_gestures {
+            return;
+        }
         self.peek_motion
             .pinch(event.phase, event.delta, at, Instant::now());
         if claimed || self.peek_motion.claims_pinch() {

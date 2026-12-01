@@ -323,6 +323,7 @@ struct Recorded {
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
     live_pointer: Option<gpui::Point<gpui::Pixels>>,
+    page_swipes: HashMap<WindowId, Vec<crate::window::swipe_overlay::PageSwipe>>,
 }
 
 pub struct MockUiHost {
@@ -373,6 +374,16 @@ impl MockUiHost {
 
     pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
         self.recorded.lock().live_pointer = at;
+    }
+
+    pub fn swipe_page(&self, window: WindowId, swipe: crate::window::swipe_overlay::PageSwipe) {
+        self.recorded
+            .lock()
+            .page_swipes
+            .entry(window)
+            .or_default()
+            .push(swipe);
+        self.signal.emit(HostTopics::PAGE);
     }
 
     pub fn set_settings_value(
@@ -1433,6 +1444,17 @@ impl UiHost for MockUiHost {
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
         self.record(HostCall::Unregister(window_id));
+    }
+
+    fn take_page_swipes(
+        &self,
+        window_id: &WindowId,
+    ) -> Vec<crate::window::swipe_overlay::PageSwipe> {
+        self.recorded
+            .lock()
+            .page_swipes
+            .remove(window_id)
+            .unwrap_or_default()
     }
 
     fn host_signal(&self) -> Option<&HostSignal> {

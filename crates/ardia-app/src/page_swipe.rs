@@ -69,11 +69,12 @@ fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
 pub fn swipe_availability(
     kind: Option<WindowKind>,
     full_screen: bool,
+    gestures_on: bool,
     back: bool,
     forward: bool,
     list_open: bool,
 ) -> Availability {
-    let swipe_closes = kind == Some(WindowKind::LittleArdia) && !full_screen;
+    let swipe_closes = kind == Some(WindowKind::LittleArdia) && !full_screen && gestures_on;
     Availability {
         back: back || swipe_closes,
         forward,
@@ -123,6 +124,7 @@ impl SwipeLookup for Lookup<'_> {
         swipe_availability(
             shown.map(|w| w.kind),
             shown.is_some_and(|w| w.is_full_screen()),
+            state.settings.little_window_gestures,
             history.is_some_and(|h| h.back),
             history.is_some_and(|h| h.forward),
             self.lists.contains(window),
@@ -502,12 +504,51 @@ mod tests {
 
     #[test]
     fn little_ardia_can_always_swipe_back_to_close_outside_full_screen() {
-        let little = swipe_availability(Some(WindowKind::LittleArdia), false, false, false, false);
+        let little = swipe_availability(
+            Some(WindowKind::LittleArdia),
+            false,
+            true,
+            false,
+            false,
+            false,
+        );
         assert!(little.back && !little.forward);
-        let full = swipe_availability(Some(WindowKind::LittleArdia), true, false, false, false);
+        let full = swipe_availability(
+            Some(WindowKind::LittleArdia),
+            true,
+            true,
+            false,
+            false,
+            false,
+        );
         assert!(!full.back);
-        let main = swipe_availability(Some(WindowKind::Main), false, false, true, true);
+        let main = swipe_availability(Some(WindowKind::Main), false, true, false, true, true);
         assert!(!main.back && main.forward && main.allows_vertical);
+    }
+
+    #[test]
+    fn with_gestures_off_little_ardia_swipes_back_only_through_its_history() {
+        let off = swipe_availability(
+            Some(WindowKind::LittleArdia),
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(
+            !off.back,
+            "a page with no history leaves the swipe to the page"
+        );
+        let history = swipe_availability(
+            Some(WindowKind::LittleArdia),
+            false,
+            false,
+            true,
+            false,
+            false,
+        );
+        assert!(history.back, "a page with history still goes back");
     }
 
     #[test]

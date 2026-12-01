@@ -110,12 +110,18 @@ pub fn zoomed_corner(
     Some(radius / scale.max(1e-3))
 }
 
+pub fn claims_pinch(gestures_on: bool, full_screen: bool) -> bool {
+    gestures_on && !full_screen
+}
+
 pub fn swipe_closes(
     direction: crate::window::page_overlays::HistoryDirection,
     can_go_back: bool,
     full_screen: bool,
+    gestures_on: bool,
 ) -> bool {
-    direction == crate::window::page_overlays::HistoryDirection::Back
+    gestures_on
+        && direction == crate::window::page_overlays::HistoryDirection::Back
         && !can_go_back
         && !full_screen
 }
@@ -283,10 +289,18 @@ mod tests {
 
     #[test]
     fn only_a_back_swipe_without_history_outside_full_screen_closes() {
-        assert!(swipe_closes(HistoryDirection::Back, false, false));
-        assert!(!swipe_closes(HistoryDirection::Back, true, false));
-        assert!(!swipe_closes(HistoryDirection::Forward, false, false));
-        assert!(!swipe_closes(HistoryDirection::Back, false, true));
+        assert!(swipe_closes(HistoryDirection::Back, false, false, true));
+        assert!(!swipe_closes(HistoryDirection::Back, true, false, true));
+        assert!(!swipe_closes(HistoryDirection::Forward, false, false, true));
+        assert!(!swipe_closes(HistoryDirection::Back, false, true, true));
+    }
+
+    #[test]
+    fn with_gestures_off_nothing_closes_and_the_page_keeps_its_pinch() {
+        assert!(!swipe_closes(HistoryDirection::Back, false, false, false));
+        assert!(claims_pinch(true, false));
+        assert!(!claims_pinch(true, true));
+        assert!(!claims_pinch(false, false));
     }
 
     fn swipe(phase: SwipePhase, distance: f32) -> PageSwipe {
