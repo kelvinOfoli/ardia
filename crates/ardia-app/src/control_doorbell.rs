@@ -1368,7 +1368,7 @@ pub fn present(
         open.borrow_mut().insert(ask, Arc::downgrade(coordinator));
     });
     let count = buttons.len();
-    let carried = question.asked_under.clone();
+    let carried = question.asked_under;
     cx.spawn(async move |_| {
         let _counting = carried.enter();
         let choice = answer.await.ok().filter(|index| *index < count);
