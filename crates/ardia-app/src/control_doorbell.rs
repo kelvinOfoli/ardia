@@ -1352,7 +1352,9 @@ pub fn present(
     };
     let weak = Arc::downgrade(coordinator);
     let count = buttons.len();
+    let carried = question.asked_under.clone();
     cx.spawn(async move |_| {
+        let _counting = carried.enter();
         let choice = answer.await.ok().filter(|index| *index < count);
         if let Some(coordinator) = weak.upgrade() {
             coordinator.answer_control_peer(ask, PromptResult::Chose(choice));

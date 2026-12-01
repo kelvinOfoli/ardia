@@ -28,6 +28,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "no-telemetry",
     ),
     ("control_doorbell.rs present block", "per-event"),
+    ("control_doorbell.rs present executor", "token-captured"),
     (
         "control_doorbell.rs settle_control_ask_off_main thread",
         "token-captured",
