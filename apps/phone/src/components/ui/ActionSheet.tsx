@@ -2,15 +2,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BackHandler, findNodeHandle, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import { withAlpha } from "../../lib/color";
 import { useReduceMotion } from "./contrast";
 import { focusForScreenReader, takeHandedFocus } from "./coverFocus";
+import { useDesign } from "./design";
 import { useFocusReturn } from "./focusReturn";
+import { MATERIAL_STATE } from "./materialRoles";
+import { useMaterialBack } from "./MaterialSurfaces";
+import { useMaterialTheme } from "./materialTheme";
+import { materialDuration, materialMotion, materialMove, materialShape, materialSize, materialType } from "./materialTokens";
 import { screenReaderActions } from "./screenReaderActions";
 import type { Confirmation } from "./Dialog";
 import { countDrawnMenuOpened, MenuMaterial } from "./Menu";
-import { menuMotion } from "./motion";
+import { menuMotion, reducedMotionMs } from "./motion";
 import { Portal, usePortalLeaving, usePortalLeft } from "./Overlay";
-import { actionSheetInk, actionSheetLook, ink, shape, smoothCorners } from "./tokens";
+import { actionSheetInk, actionSheetLook, ink, materialDialogLook, shape, smoothCorners } from "./tokens";
 import { useTheme } from "./theme";
 import { dismissWords } from "../../lib/sharedWords";
 
@@ -28,9 +34,10 @@ export function ActionSheet({ onCancel, opener, ...props }: Props) {
     onCancel();
     if (returnTo.target) returnFocus(returnTo.target);
   }, [onCancel, returnTo, returnFocus]);
+  const material = useDesign() === "material";
   return (
     <Portal exitMs={menuMotion.sheetOut}>
-      <SheetCard {...props} onCancel={cancelled} />
+      {material ? <MaterialDialogCard {...props} onCancel={cancelled} /> : <SheetCard {...props} onCancel={cancelled} />}
     </Portal>
   );
 }
@@ -64,6 +71,91 @@ function useSheetFade(leaving: boolean, reduceMotion: boolean, left: () => void)
 }
 
 const spokenHeading = (title?: string | null, message?: string | null) => (title && message ? `${title}${/[.?!]$/.test(title) ? "" : "."} ${message}` : title || message || "");
+
+function MaterialDialogCard({ title, message, actions, cancel = dismissWords.cancel, onCancel }: Props) {
+  const { scheme } = useMaterialTheme();
+  const reduceMotion = useReduceMotion();
+  const window = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const width = materialDialogWidth(window.width - insets.left - insets.right);
+  const maxHeight = window.height - insets.top - insets.bottom - 2 * materialDialogLook.screenMargin;
+  const spoken = useRef<ViewInstance>(null);
+  const firstButton = useRef<ViewInstance>(null);
+  const heading = spokenHeading(title, message);
+  const leaving = usePortalLeaving();
+  useEffect(() => {
+    if (leaving) return;
+    return focusForScreenReader(() => (heading ? spoken : firstButton).current);
+  }, [leaving]);
+  useEffect(() => {
+    countDrawnMenuOpened();
+  }, []);
+  useMaterialBack(!leaving, { onCommit: onCancel });
+  const left = usePortalLeft();
+  const shown = useSharedValue(reduceMotion ? 1 : 0);
+  useEffect(() => {
+    if (leaving) return;
+    if (reduceMotion) {
+      shown.value = 1;
+      return;
+    }
+    shown.value = materialMove(1, materialMotion.dialogEnter.easing, materialMotion.dialogEnter.durationMs);
+  }, [leaving, reduceMotion]);
+  useEffect(() => {
+    if (!leaving) return;
+    const exitMs = reduceMotion ? reducedMotionMs(materialDuration.short3) : materialMotion.dialogExit.durationMs;
+    if (exitMs === 0) {
+      shown.value = 0;
+      left();
+      return;
+    }
+    shown.value = materialMove(0, materialMotion.dialogExit.easing, exitMs, (finished) => {
+      "worklet";
+      if (finished) runOnJS(left)();
+    });
+  }, [leaving, reduceMotion]);
+  const fade = useAnimatedStyle(() => ({ opacity: shown.value }));
+  const panelStyle = useAnimatedStyle(() => ({ transform: [{ scale: 0.9 + 0.1 * shown.value }] }));
+  const cancelAction = screenReaderActions([{ name: "cancel", label: cancel, run: onCancel }]);
+  const buttons = [{ title: cancel, destructive: false, onPress: onCancel, dismisses: true }, ...actions.map((action) => ({ ...action, dismisses: false }))];
+  const ripple = { color: withAlpha(scheme.onSurface, MATERIAL_STATE.pressed), foreground: true };
+  return (
+    <Animated.View style={[StyleSheet.absoluteFill, fade]} pointerEvents={leaving ? "none" : "auto"} collapsable={false} accessibilityElementsHidden={leaving} importantForAccessibility={leaving ? "no-hide-descendants" : "auto"}>
+      <Pressable testID="drawnConfirmationOutside" accessible={false} importantForAccessibility="no" style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(scheme.scrim, MATERIAL_STATE.scrim) }]} onPress={onCancel} />
+      <View style={styles.centre} pointerEvents="box-none">
+        <Animated.View testID="drawnActionSheet" accessibilityViewIsModal style={[styles.dialog, { width, maxHeight, backgroundColor: scheme.surfaceContainerHigh }, panelStyle]}>
+          <ScrollView testID="drawnConfirmationScroll" keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={styles.dialogContent} bounces={false} overScrollMode="never">
+            {heading ? (
+              <View ref={spoken} testID="drawnConfirmationHeading" accessible accessibilityRole="header" accessibilityLabel={heading} {...cancelAction}>
+                {title ? <Text style={[materialType.headlineSmall, { color: scheme.onSurface }]}>{title}</Text> : null}
+                {message ? <Text style={[materialType.bodyMedium, title ? styles.dialogMessage : null, { color: scheme.onSurfaceVariant }]}>{message}</Text> : null}
+              </View>
+            ) : null}
+            <View style={[styles.dialogButtons, heading ? styles.dialogButtonsAfterText : null]}>
+              {buttons.map((button, index) => (
+                <Pressable
+                  ref={index === 0 ? firstButton : undefined}
+                  key={`${index}:${button.title}`}
+                  testID={button.dismisses ? "drawnConfirmationCancel" : undefined}
+                  accessibilityRole="button"
+                  accessibilityLabel={button.title}
+                  {...(button.dismisses ? {} : screenReaderActions([{ name: "activate", run: button.onPress }, { name: "cancel", label: cancel, run: onCancel }]))}
+                  onPress={button.onPress}
+                  android_ripple={ripple}
+                  style={styles.dialogButton}
+                >
+                  <Text style={[materialType.labelLarge, { color: button.destructive ? scheme.error : scheme.primary }]}>{button.title}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </ScrollView>
+        </Animated.View>
+      </View>
+    </Animated.View>
+  );
+}
+
+export const materialDialogWidth = (room: number) => Math.min(materialDialogLook.maxWidth, room - 2 * materialDialogLook.screenMargin);
 
 function SheetCard({ title, message, actions, cancel = dismissWords.cancel, onCancel }: Props) {
   const theme = useTheme();
@@ -160,4 +252,10 @@ const styles = StyleSheet.create({
   button: { minHeight: actionSheetLook.buttonHeight, borderRadius: shape.control, ...smoothCorners, justifyContent: "center", paddingHorizontal: actionSheetLook.buttonSide, paddingVertical: (actionSheetLook.buttonHeight - actionSheetLook.button.lineHeight) / 2 },
   pressed: { opacity: 0.7 },
   centred: { textAlign: "center" },
+  dialog: { borderRadius: materialShape.extraLarge, overflow: "hidden", elevation: 3 },
+  dialogContent: { padding: materialDialogLook.padding },
+  dialogMessage: { marginTop: materialDialogLook.messageGap },
+  dialogButtons: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: materialDialogLook.buttonsBetween, marginRight: -materialDialogLook.buttonSide / 2 },
+  dialogButtonsAfterText: { marginTop: materialDialogLook.buttonsGap },
+  dialogButton: { minHeight: materialSize.touchTarget, minWidth: materialSize.touchTarget, borderRadius: materialShape.full, overflow: "hidden", alignItems: "center", justifyContent: "center", paddingHorizontal: materialDialogLook.buttonSide },
 });
