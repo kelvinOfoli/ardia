@@ -16,7 +16,7 @@ import type { Confirmation } from "./Dialog";
 import { countDrawnMenuOpened, MenuMaterial } from "./Menu";
 import { menuMotion, reducedMotionMs } from "./motion";
 import { Portal, usePortalLeaving, usePortalLeft } from "./Overlay";
-import { actionSheetInk, actionSheetLook, ink, materialDialogLook, shape, smoothCorners } from "./tokens";
+import { actionSheetInk, actionSheetLook, concentricRadius, ink, materialDialogLook, smoothCorners } from "./tokens";
 import { useTheme } from "./theme";
 import { dismissWords } from "../../lib/sharedWords";
 
@@ -180,7 +180,7 @@ function SheetCard({ title, message, actions, cancel = dismissWords.cancel, onCa
       <Pressable testID="drawnConfirmationOutside" {...(announces ? { accessible: false, importantForAccessibility: "no" as const } : { accessibilityRole: "button" as const, accessibilityLabel: cancel })} style={[StyleSheet.absoluteFill, { backgroundColor: ink.clear }]} onPress={onCancel} />
       <View style={styles.centre} pointerEvents="box-none">
         <View ref={card} testID="drawnActionSheet" accessibilityViewIsModal style={[styles.card, { width, maxHeight, borderColor: paint.rim, boxShadow: actionSheetLook.shadow }]}>
-          <MenuMaterial source={null} dark={sheetDark} fill={paint.fill} solid={paint.solid} radius={shape.panel} style={[styles.material, { maxHeight: maxHeight - 2 * actionSheetLook.rim }]}>
+          <MenuMaterial source={null} dark={sheetDark} fill={paint.fill} solid={paint.solid} radius={concentricRadius(actionSheetLook.radius, actionSheetLook.rim)} style={[styles.material, { maxHeight: maxHeight - 2 * actionSheetLook.rim }]}>
             <ScrollView testID="drawnConfirmationScroll" keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={styles.content} bounces={false} overScrollMode="never">
             {heading ? (
               <View ref={spoken} testID="drawnConfirmationHeading" accessible accessibilityRole="header" accessibilityLabel={heading} {...cancelAction}>
@@ -242,14 +242,14 @@ export function ConfirmSheet({ confirmation, onClose }: { confirmation: Confirma
 
 const styles = StyleSheet.create({
   centre: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center" },
-  card: { borderRadius: shape.panel, borderWidth: actionSheetLook.rim, ...smoothCorners },
+  card: { borderRadius: actionSheetLook.radius, borderWidth: actionSheetLook.rim, ...smoothCorners },
   material: { overflow: "hidden", ...smoothCorners },
   scroll: { flexGrow: 0 },
   content: { paddingTop: actionSheetLook.top, paddingHorizontal: actionSheetLook.side, paddingBottom: actionSheetLook.buttonBottom },
   message: { marginTop: actionSheetLook.messageGap },
   buttons: { marginHorizontal: actionSheetLook.buttonSide - actionSheetLook.side, gap: actionSheetLook.buttonsBetween },
   afterText: { marginTop: actionSheetLook.buttonGap },
-  button: { minHeight: actionSheetLook.buttonHeight, borderRadius: shape.control, ...smoothCorners, justifyContent: "center", paddingHorizontal: actionSheetLook.buttonSide, paddingVertical: (actionSheetLook.buttonHeight - actionSheetLook.button.lineHeight) / 2 },
+  button: { minHeight: actionSheetLook.buttonHeight, borderRadius: concentricRadius(actionSheetLook.radius, Math.max(actionSheetLook.buttonSide, actionSheetLook.buttonBottom)), ...smoothCorners, justifyContent: "center", paddingHorizontal: actionSheetLook.buttonSide, paddingVertical: (actionSheetLook.buttonHeight - actionSheetLook.button.lineHeight) / 2 },
   pressed: { opacity: 0.7 },
   centred: { textAlign: "center" },
   dialog: { borderRadius: materialShape.extraLarge, overflow: "hidden", elevation: 3 },

@@ -40,6 +40,7 @@ export { scanLab, scanner, ScanView, type ScanError, type ScanPermission, type S
 export { clipboard, type ClipboardOffer } from "./clipboard";
 export {
   DeckBackdrop,
+  DeckPark,
   FilmGrain,
   Frost,
   FrostSource,

@@ -18,7 +18,12 @@ every agent on the Mac together, instead of one polling loop each.
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
 cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
-partial list. --head waits for that head commit. One --deadline (default 540 s) covers the whole call.
+partial list. A wait never answers for another head: --head names the commit; without it, when the PR's branch is
+the one checked out here (or the branch it tracks) and the PR isn't from a fork, the wait is for this checkout's HEAD, and otherwise it trusts only
+checks fetched after it started, so the result from before a push is never returned. A head reads green only from checks
+fetched at least AC_CI_SETTLE seconds (default 120) after it was first seen (by the poller, or by this reader when an
+older poller doesn't record it), since GitHub registers a new head's checks over its first
+minute or two and a rollup of the few that exist can look green. One --deadline (default 540 s) covers the whole call.
 
 While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the poller stops calling that API until it
 resets and keeps polling the other; it pauses entirely only when both are spent. A wait that needs the spent API keeps
@@ -47,6 +52,8 @@ WATCH_FOR = 1800
 STALE_AFTER = max(3 * POLL, 30)
 DETAILED_PER_POLL = int(os.environ.get("AC_CI_DETAILED_PER_POLL", "15"))
 OLD_RUNS_PER_POLL = int(os.environ.get("AC_CI_OLD_RUNS_PER_POLL", "10"))
+SETTLE = float(os.environ.get("AC_CI_SETTLE", "120"))
+HEADS_FIRST_READ = {}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 FAILING = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSING = {"SUCCESS", "SKIPPED", "NEUTRAL"}
@@ -114,7 +121,7 @@ def least_recently_tried(ids, kind, tried, limit):
     return sorted(ids, key=lambda key: (tried.get(f"{kind}-{key}", 0), key))[:limit]
 
 
-PR_FIELDS = "number title headRefName headRefOid mergeStateStatus updatedAt"
+PR_FIELDS = "number title headRefName headRefOid isCrossRepository mergeStateStatus updatedAt"
 COUNTS = "checkRunCountsByState { state count } statusContextCountsByState { state count }"
 CHECK_FIELDS = """__typename
   ... on CheckRun { name status conclusion detailsUrl startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
@@ -154,18 +161,21 @@ def check_of(node):
     return {"workflow": workflow, "name": node.get("name"), "state": state or "PENDING", "at": node.get("completedAt") or node.get("startedAt") or "", "url": node.get("detailsUrl")}
 
 
-def pr_entry(node, fetched_at):
+def pr_entry(node, fetched_at, previous=None, requested_at=None):
     rollup = node.get("statusCheckRollup")
     entry = {
         "number": node["number"],
         "title": node.get("title"),
         "branch": node.get("headRefName"),
+        "cross_repo": bool(node.get("isCrossRepository")),
+        "head_seen_at": previous["head_seen_at"] if previous and previous.get("head") == node.get("headRefOid") and previous.get("head_seen_at") else fetched_at,
         "head": node.get("headRefOid"),
         "merge_state": node.get("mergeStateStatus"),
         "updated_at": node.get("updatedAt"),
         "rollup": (rollup or {}).get("state"),
         "counts": counts(rollup),
         "fetched_at": fetched_at,
+        "requested_at": requested_at or fetched_at,
     }
     contexts = (rollup or {}).get("contexts") or {}
     threads = node.get("reviewThreads")
@@ -230,14 +240,15 @@ def poll(paths, previous):
         if "graphql" in limited:
             raise RuntimeError("GitHub's GraphQL limit is spent; paused until it resets")
         data = gh("api", "graphql", "-f", f"query={query(paths.repo, detailed)}")["data"]
+        received = time.time()
         status["graphql_cost"] = data["rateLimit"]["cost"]
         for node in data["recent"]["nodes"]:
             if node and node.get("number"):
-                status["prs"][str(node["number"])] = pr_entry(node, now)
+                status["prs"][str(node["number"])] = pr_entry(node, received, old_prs.get(str(node["number"])), now)
         for number in detailed:
             node = (data.get("repository") or {}).get(f"w{number}")
             if node:
-                status["prs"][str(number)] = pr_entry(node, now)
+                status["prs"][str(number)] = pr_entry(node, received, old_prs.get(str(number)), now)
     except Exception as error:
         status["errors"].append(f"graphql: {error}")
         status["failed"].append("graphql")
@@ -341,6 +352,17 @@ def check_verdict(states_in_order):
 def pr_verdict(entry, head=None):
     if head and not (entry.get("head") or "").startswith(head):
         return "pending"
+    first_read = HEADS_FIRST_READ.setdefault(entry.get("head"), time.time())
+    verdict = checks_verdict(entry)
+    if verdict == "green":
+        seen = entry.get("head_seen_at") or first_read
+        fetched = entry.get("detailed_at") or entry.get("fetched_at") or 0
+        if fetched - seen < SETTLE:
+            return "pending"
+    return verdict
+
+
+def checks_verdict(entry):
     checks = entry.get("checks")
     current = time.time() - (entry.get("detailed_at") or 0) < STALE_AFTER
     if checks is not None and current and not entry.get("checks_partial"):
@@ -473,6 +495,21 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     return record, 124
 
 
+def checkout_head():
+    def git(*args):
+        done = subprocess.run(["git", *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else ""
+
+    current = git("rev-parse", "--abbrev-ref", "HEAD")
+    branches = {current}
+    merge = git("config", f"branch.{current}.merge") if current else ""
+    if merge.startswith("refs/heads/"):
+        branches.add(merge[len("refs/heads/"):])
+    branches.discard("")
+    branches.discard("HEAD")
+    return git("rev-parse", "HEAD"), branches
+
+
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("pr", nargs="?", type=int)
@@ -522,7 +559,25 @@ def main():
         entry = status.get("prs", {}).get(key)
         return entry if entry and entry.get("detailed_at") and time.time() - entry["detailed_at"] < STALE_AFTER else None
 
-    entry, code = follow(paths, f"pr-{key}", detailed_entry, lambda current: pr_verdict(current, args.head), args.until, deadline_at, waiting, f"#{key}")
+    local_head, local_branches = checkout_head()
+    wait_started = time.time()
+
+    def awaited_head(entry):
+        if args.head:
+            return args.head
+        checked_out = entry.get("cross_repo") is False and entry.get("branch") in local_branches
+        return local_head if waiting and checked_out else None
+
+    def wait_verdict(entry):
+        head = awaited_head(entry)
+        if head is None and waiting and entry.get("requested_at", entry.get("detailed_at", 0)) < wait_started:
+            return "pending"
+        return pr_verdict(entry, head)
+
+    entry, code = follow(paths, f"pr-{key}", detailed_entry, wait_verdict, args.until, deadline_at, waiting, f"#{key}")
+    head = awaited_head(entry) if entry else None
+    if code == 124 and entry is not None and head and not (entry.get("head") or "").startswith(head):
+        print(f"ci-status: #{key} is still at {(entry.get('head') or '')[:12]}, not the head waited for ({head[:12]}); push it, or pass --head", file=sys.stderr)
     if code == 124 and entry is None:
         print(f"ci-status: #{key} never showed up within {args.deadline:.0f}s", file=sys.stderr)
     elif code in (0, 1, 124) and entry is not None:

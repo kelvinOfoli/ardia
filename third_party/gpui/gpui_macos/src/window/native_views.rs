@@ -2100,7 +2100,7 @@ pub(super) unsafe fn route_perform_key_equivalent(
 /// # Safety
 ///
 /// `window` must be a live GPUI window.
-unsafe fn native_view_with_keyboard_input(
+pub(super) unsafe fn native_view_with_keyboard_input(
     window_state: &Rc<Mutex<MacWindowState>>,
     window: &AnyObject,
 ) -> Option<Retained<NSView>> {

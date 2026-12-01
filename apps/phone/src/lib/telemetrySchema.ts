@@ -107,7 +107,7 @@ export const EVENT_FIELDS = {
   perf_launch_page: { page_ms: { kind: "ms" }, page_cover: { kind: "enum", values: ["drawn", "cap"] } },
   perf_search_open: { open_ms: { kind: "ms" } },
   perf_search_suggest: { local_ms: { kind: "ms" }, remote_ms: { kind: "ms" } },
-  usage_counts: USAGE_FIELDS,
+  usage_counts: { ...USAGE_FIELDS, passkey_entitled: { kind: "flag", onlyWhereOffered: true } },
   app_crashed: {
     kind: { kind: "enum", values: CRASH_KINDS },
     reason: { kind: "enum", values: CRASH_REASONS },
@@ -164,6 +164,8 @@ export function recordProblems(record: PhoneRecord): string[] {
   for (const [key, rule] of Object.entries(rules)) if (!rule.onlyWhereOffered && !(key in record.properties)) problems.push(`${key}: missing`);
   return problems;
 }
+
+export type DailyFacts = { passkey_entitled?: boolean };
 
 export type DeviceFacts = { platform: "android" | "ios"; appVersion: string; osVersion: string; environment: "dev" | "test" | "production" };
 

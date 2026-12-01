@@ -29,8 +29,9 @@ pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_USER + 6;
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
 pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_USER + 11;
+pub(crate) const WM_GPUI_ATTACHED_QUIT: u32 = WM_USER + 12;
 
-const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
+pub(crate) const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
@@ -107,7 +108,7 @@ impl WindowsWindowInner {
             WM_DISPLAYCHANGE => self.handle_display_change_msg(handle),
             WM_NCHITTEST => self.handle_hit_test_msg(handle, lparam),
             WM_PAINT => self.handle_paint_msg(handle),
-            WM_CLOSE => self.handle_close_msg(),
+            WM_CLOSE => self.handle_close_msg(handle),
             WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
@@ -317,14 +318,25 @@ impl WindowsWindowInner {
         self.draw_window(handle, false)
     }
 
-    fn handle_close_msg(&self) -> Option<isize> {
-        let mut callback = self.state.callbacks.should_close.take()?;
-        let should_close = callback();
-        self.state.callbacks.should_close.set(Some(callback));
-        if should_close { None } else { Some(0) }
+    fn handle_close_msg(&self, handle: HWND) -> Option<isize> {
+        let should_close = match self.state.callbacks.should_close.take() {
+            Some(mut callback) => {
+                let should_close = callback();
+                self.state.callbacks.should_close.set(Some(callback));
+                should_close
+            }
+            None => true,
+        };
+        if !should_close {
+            return Some(0);
+        }
+        self.native_views.release_owned_host_windows(handle);
+        None
     }
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
+        self.native_views.detach_all(handle);
+        unsafe { windows::Win32::System::Ole::RevokeDragDrop(handle).ok() };
         let callback = { self.state.callbacks.close.take() };
         // Re-enable parent window if this was a modal dialog
         if let Some(parent_hwnd) = self.parent_hwnd {
@@ -450,6 +462,25 @@ impl WindowsWindowInner {
         self.state.callbacks.input.set(Some(func));
 
         if handled { Some(0) } else { Some(1) }
+    }
+
+    pub(crate) fn key_down_event(&self, wparam: WPARAM, lparam: LPARAM) -> Option<KeyDownEvent> {
+        let input = handle_key_event(
+            wparam,
+            lparam,
+            &self.state,
+            |keystroke, prefer_character_input| {
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: lparam.0 & (0x1 << 30) > 0,
+                    prefer_character_input,
+                })
+            },
+        )?;
+        match input {
+            PlatformInput::KeyDown(event) => Some(event),
+            _ => None,
+        }
     }
 
     fn handle_keyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {

@@ -19,7 +19,7 @@ function fakePort() {
   writeFileSync(join(tree, "crates/ardia-app/resources/Ardia.entitlements"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/></plist>`);
   copyFileSync(join(root, PLUGINS), join(tree, PLUGINS));
   writeFileSync(join(tree, "rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.0\"\n");
-  writeFileSync(join(tree, "scripts/build-gpui-macos.sh"), `#!/usr/bin/env bash\npwd -P > ${JSON.stringify(join(tree, "built-from"))}\necho "error[E0658]: the reason the build failed"\nexit 1\n`);
+  writeFileSync(join(tree, "scripts/build-gpui-macos.sh"), `#!/usr/bin/env bash\npwd -P > ${JSON.stringify(join(tree, "built-from"))}\nprintf "%s\\n" "$@" > ${JSON.stringify(join(tree, "built-with"))}\necho "error[E0658]: the reason the build failed"\nexit 1\n`);
   chmodSync(join(tree, "scripts/build-gpui-macos.sh"), 0o755);
   return tree;
 }
@@ -36,4 +36,18 @@ test("the port is built from its own checkout, where rustup reads its toolchain 
   assert.equal(readFileSync(join(tree, "built-from"), "utf8").trim(), tree, result.stderr);
   assert.match(result.stderr, /error\[E0658\]: the reason the build failed/);
   assert.match(result.stderr, /the GPUI app didn't build/);
+});
+
+test("release archives build the port with release branding, never the dev build's name and icon", () => {
+  const tree = fakePort();
+  const dist = mkdtempSync(join(tmpdir(), "gpui-archive-dist-"));
+  spawnSync("bash", [archive, dist, "/nonexistent/Chromium Framework.framework", join(dist, "target"), "0.2.50", "143", "stable", "14.0"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, GPUI_TREE: tree },
+  });
+  const args = readFileSync(join(tree, "built-with"), "utf8").trim().split("\n");
+  const brand = args.indexOf("--brand");
+  assert.ok(brand >= 0, `the bundler ran with ${args.join(" ")}`);
+  assert.equal(args[brand + 1], "release");
 });

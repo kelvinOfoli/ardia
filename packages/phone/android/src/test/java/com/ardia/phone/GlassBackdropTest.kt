@@ -391,4 +391,17 @@ class GlassBackdropTest {
         assertEquals("page:hostPill+unnamed", FrostStrip.label("page", listOf("unnamed", "hostPill", "hostPill")))
         assertEquals("unnamed:deckGlass", FrostStrip.label(null, listOf("deckGlass")))
     }
+
+    @Test
+    fun anOffScreenBackdropSkipsPlacementChecksOnPreDraw() {
+        val scene = bar()
+        live(scene)
+        scene.bar.translationX = 100_000f
+        val before = scene.backdrop.placementsChecked
+        scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+        assertEquals("an off-screen backdrop does not compute placements on pre-draw", before, scene.backdrop.placementsChecked)
+        scene.bar.translationX = 0f
+        scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+        assertTrue("returning on screen resumes placement checks", scene.backdrop.placementsChecked > before)
+    }
 }

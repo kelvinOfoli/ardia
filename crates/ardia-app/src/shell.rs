@@ -272,8 +272,8 @@ impl Shell {
                     DownloadsQuestion::new(count, quitting),
                     false,
                     cx,
-                    move |close| {
-                        coordinator.answer_close_with_downloads(request, close);
+                    move |choice: DownloadsChoice| {
+                        coordinator.answer_downloads_question(request, choice.leave, choice.chosen);
                     },
                 );
             }
@@ -284,8 +284,8 @@ impl Shell {
                     DownloadsQuestion::new(count, true),
                     true,
                     cx,
-                    move |quit| {
-                        if quit {
+                    move |choice: DownloadsChoice| {
+                        if choice.leave {
                             coordinator.quit_with_downloads_confirmed(attempt);
                         } else {
                             coordinator.quit_with_downloads_declined(attempt);
@@ -499,7 +499,7 @@ impl Shell {
         question: DownloadsQuestion,
         unanswerable: bool,
         cx: &mut App,
-        answer: impl FnOnce(bool) + 'static,
+        answer: impl FnOnce(DownloadsChoice) + 'static,
     ) {
         let shown = window
             .and_then(|window| self.coordinator.gpui_window(&window))
@@ -521,9 +521,12 @@ impl Shell {
         match prompt {
             Some(prompt) => cx
                 .spawn(async move |_| {
-                    let chose = prompt.await.is_ok_and(|choice| choice == 0);
+                    let choice = match prompt.await {
+                        Ok(choice) => DownloadsChoice::chosen(choice == 0),
+                        Err(_) => DownloadsChoice::unchosen(false),
+                    };
                     let _counting = carried.enter();
-                    answer(chose)
+                    answer(choice)
                 })
                 .detach(),
             None => ask_without_a_window(&self.coordinator, question, unanswerable, answer),
@@ -1002,12 +1005,34 @@ impl DownloadsQuestion {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct DownloadsChoice {
+    leave: bool,
+    chosen: bool,
+}
+
+impl DownloadsChoice {
+    fn chosen(leave: bool) -> Self {
+        Self {
+            leave,
+            chosen: true,
+        }
+    }
+
+    fn unchosen(leave: bool) -> Self {
+        Self {
+            leave,
+            chosen: false,
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn ask_without_a_window(
     coordinator: &AppCoordinator,
     question: DownloadsQuestion,
     _: bool,
-    answer: impl FnOnce(bool) + 'static,
+    answer: impl FnOnce(DownloadsChoice) + 'static,
 ) {
     use ardia_engine::macos::dialogs::Alert;
     let reply = Alert::confirm(
@@ -1018,7 +1043,10 @@ fn ask_without_a_window(
     )
     .show(None);
     coordinator.spawn(async move {
-        answer(reply.await.is_ok_and(|choice| choice.chose(0)));
+        answer(match reply.await {
+            Ok(choice) => DownloadsChoice::chosen(choice.chose(0)),
+            Err(_) => DownloadsChoice::unchosen(false),
+        });
     });
 }
 
@@ -1027,10 +1055,10 @@ fn ask_without_a_window(
     _: &AppCoordinator,
     _: DownloadsQuestion,
     unanswerable: bool,
-    answer: impl FnOnce(bool) + 'static,
+    answer: impl FnOnce(DownloadsChoice) + 'static,
 ) {
     log::warn!("there's no window to ask about the downloads in");
-    answer(unanswerable);
+    answer(DownloadsChoice::unchosen(unanswerable));
 }
 
 #[cfg(target_os = "macos")]

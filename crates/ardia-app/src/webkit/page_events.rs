@@ -47,6 +47,11 @@ impl AppCoordinator {
         let chromium = self.config().data_dir.as_ref().map(|d| d.join("Chromium"));
         certs::configure(chromium.clone(), resources_dir());
         page::set_history_dir(chromium);
+        super::context_menu::set_test_file(super::context_menu::test_file_for(
+            self.config().scratch,
+            self.config().data_dir.as_deref(),
+            std::env::var(crate::control_peer::TEST_ENV).ok().as_deref(),
+        ));
         self.install_webkit_notifications();
         let me = self.weak();
         let report: downloads::Reporter = Arc::new(move |profile: String, item: Value| {

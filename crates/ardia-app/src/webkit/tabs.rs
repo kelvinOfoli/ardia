@@ -795,6 +795,7 @@ impl AppCoordinator {
                     },
                 });
             }
+            WebKitEvent::Menu(command) => self.on_webkit_menu(&listed, command),
             WebKitEvent::ProtectedMedia { .. } | WebKitEvent::Unsaved(_) => {}
         }
     }

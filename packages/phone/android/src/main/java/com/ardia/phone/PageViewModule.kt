@@ -91,12 +91,19 @@ class PageViewModule : Module() {
         }
 
         OnActivityEntersBackground {
-            PhonePages.leftForeground()
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                PhonePages.leftForeground()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { if (!PhonePages.hostIsResumed()) PhonePages.leftForeground() }
+            }
         }
 
         OnActivityDestroys {
             PhonePages.permissionAsks.lost()
-            appContext.currentActivity?.let(PhonePages::detach)
+            appContext.currentActivity?.let { activity ->
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                ForegroundAttach.dispatch(android.os.Looper.myLooper() == android.os.Looper.getMainLooper(), main::post) { PhonePages.detach(activity) }
+            }
         }
 
         OnActivityResult { _, payload ->

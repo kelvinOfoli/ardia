@@ -66,6 +66,7 @@ pub fn peek_backdrop(
                 intensity: spec.grain_intensity,
                 seed: spec.grain_seed,
             }),
+            display_p3: spec.display_p3,
         },
     }
 }

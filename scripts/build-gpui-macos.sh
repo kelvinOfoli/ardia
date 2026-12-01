@@ -21,6 +21,11 @@ place, and the bundle is signed ad hoc so macOS launches it.
 
 Options:
   --release            Build with the release profile (default: debug)
+  --brand <dev|release>
+                       dev (the default) names the app "Ardia Dev" and gives it the old app's
+                       Debug icon (apps/browser/macos/Ardia-macOS/AppIcon-Dev.icon), so a local
+                       build never looks like the Ardia people install; release keeps "Ardia"
+                       and AppIcon (scripts/release/gpui-archive.sh passes it)
   --test-build         Build with the test-build feature, so a scratch copy honours test answers
                        such as ARDIA_TEST_REFUSAL_ANSWER; never for a copy anyone installs
   --out <dir>          Put Ardia.app in <dir> (default: target/gpui-app)
@@ -68,6 +73,7 @@ fail() {
 }
 
 release=0
+brand=dev
 test_build=0
 out=""
 framework="${ARDIACORE_FRAMEWORK:-}"
@@ -82,6 +88,12 @@ dry=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --release) release=1 ;;
+    --brand)
+      [[ $# -ge 2 && ( "$2" == dev || "$2" == release ) ]] || fail "--brand needs dev or release"
+      brand="$2"
+      shift
+      ;;
+    --brand=dev | --brand=release) brand="${1#--brand=}" ;;
     --test-build) test_build=1 ;;
     --out)
       [[ $# -ge 2 && -n "$2" ]] || fail "--out needs a folder"
@@ -385,6 +397,34 @@ else
 fi
 if [[ -n "$engine_match" ]]; then
   run plutil -replace ArdiaEngineMatch -string "$engine_match" "$contents/Info.plist"
+fi
+dev_icon_source="$repo/apps/browser/macos/Ardia-macOS/AppIcon-Dev.icon"
+compile_dev_icon() {
+  local into
+  into="$(mktemp -d "${TMPDIR:-/tmp}/ardia-dev-icon.XXXXXX")" || return 1
+  if xcrun actool --compile "$into" --app-icon AppIcon-Dev --platform macosx \
+    --minimum-deployment-target 12.0 --output-partial-info-plist "$into/partial.plist" \
+    "$dev_icon_source" >/dev/null 2>&1 &&
+    [[ -f "$into/Assets.car" && -f "$into/AppIcon-Dev.icns" ]] &&
+    cp "$into/Assets.car" "$into/AppIcon-Dev.icns" "$contents/Resources/"; then
+    rm -rf "$into"
+    return 0
+  fi
+  rm -f "$contents/Resources/Assets.car" "$contents/Resources/AppIcon-Dev.icns"
+  rm -rf "$into"
+  return 1
+}
+if [[ "$brand" == dev ]]; then
+  run plutil -replace CFBundleName -string "Ardia Dev" "$contents/Info.plist"
+  run plutil -replace CFBundleDisplayName -string "Ardia Dev" "$contents/Info.plist"
+  if [[ $dry -eq 1 ]]; then
+    run xcrun actool --compile "<a temporary folder>" --app-icon AppIcon-Dev "$dev_icon_source"
+  elif [[ -d "$dev_icon_source" ]] && compile_dev_icon; then
+    plutil -replace CFBundleIconFile -string AppIcon-Dev "$contents/Info.plist"
+    plutil -replace CFBundleIconName -string AppIcon-Dev "$contents/Info.plist"
+  else
+    printf 'build-gpui-macos: warning: the Debug icon could not be compiled (actool); the dev build keeps the app icon\n' >&2
+  fi
 fi
 run cp "$crate/resources/Ardia.sdef" "$contents/Resources/Ardia.sdef"
 if [[ $dry -eq 0 ]]; then

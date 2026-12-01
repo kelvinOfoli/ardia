@@ -876,6 +876,23 @@ impl X11Client {
         }
     }
 
+    fn native_view_owner(
+        &self,
+        view: xproto::Window,
+    ) -> Option<(X11WindowStatePtr, gpui::NativeViewId)> {
+        let windows = self
+            .0
+            .borrow()
+            .windows
+            .values()
+            .map(|window_ref| window_ref.window.clone())
+            .collect::<Vec<_>>();
+        windows.into_iter().find_map(|window| {
+            let id = window.native_views.id_for_view(view)?;
+            Some((window, id))
+        })
+    }
+
     pub(crate) fn get_window(&self, win: xproto::Window) -> Option<X11WindowStatePtr> {
         let state = self.0.borrow();
         state
@@ -886,6 +903,11 @@ impl X11Client {
 
     fn handle_event(&self, event: Event) -> Option<()> {
         match event {
+            Event::DestroyNotify(event) => {
+                if let Some((window, _)) = self.native_view_owner(event.window) {
+                    window.native_views.view_destroyed(event.window);
+                }
+            }
             Event::UnmapNotify(event) => {
                 let mut state = self.0.borrow_mut();
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
@@ -1063,7 +1085,12 @@ impl X11Client {
                     .log_err();
             }
             Event::FocusIn(event) => {
-                let window = self.get_window(event.event)?;
+                let Some(window) = self.get_window(event.event) else {
+                    if let Some((window, id)) = self.native_view_owner(event.event) {
+                        window.native_views.notify_focused(id);
+                    }
+                    return Some(());
+                };
                 window.set_active(true);
                 let mut state = self.0.borrow_mut();
                 state.keyboard_focused_window = Some(event.event);
@@ -1075,6 +1102,10 @@ impl X11Client {
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;
+                if event.detail == xproto::NotifyDetail::INFERIOR && window.native_views.has_views()
+                {
+                    return Some(());
+                }
                 window.set_active(false);
                 let mut state = self.0.borrow_mut();
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
@@ -1285,6 +1316,9 @@ impl X11Client {
                             click_count: current_count,
                             first_mouse: false,
                         }));
+                        if let Some(id) = window.native_views.hit_test(position) {
+                            window.native_views.notify_focused(id);
+                        }
                     }
                     Some(ButtonOrScroll::Scroll(direction)) => {
                         drop(state);
@@ -2062,6 +2096,12 @@ impl X11ClientState {
         x_window: xproto::Window,
         refresh_rate: Duration,
     ) -> RegistrationToken {
+        if self.common.borrow().host_driven {
+            match self.start_host_driven_refresh_loop(x_window, refresh_rate) {
+                Ok(token) => return token,
+                Err(error) => log::error!("X11 frame timer for a host-driven loop: {error:#}"),
+            }
+        }
         self.loop_handle
             .insert_source(calloop::timer::Timer::immediate(), {
                 let this = self.this.clone();
@@ -2096,6 +2136,48 @@ impl X11ClientState {
                 }
             })
             .expect("Failed to initialize window refresh timer")
+    }
+
+    fn start_host_driven_refresh_loop(
+        &self,
+        x_window: xproto::Window,
+        refresh_rate: Duration,
+    ) -> anyhow::Result<RegistrationToken> {
+        let timer = super::frame_timer::FrameTimer::new(refresh_rate)?;
+        let this = self.this.clone();
+        self.loop_handle
+            .insert_source(
+                Generic::new(timer, calloop::Interest::READ, calloop::Mode::Level),
+                move |_, timer, ()| {
+                    let Some(client) = this.get_client() else {
+                        return Ok(calloop::PostAction::Remove);
+                    };
+                    timer.acknowledge();
+                    let instant = Instant::now();
+                    let xcb_connection = {
+                        let state = client.0.borrow();
+                        let xcb_connection = state.xcb_connection.clone();
+                        let window = state
+                            .windows
+                            .get(&x_window)
+                            .map(|window| window.window.clone());
+                        drop(state);
+                        if let Some(window) = window {
+                            window.refresh(RequestFrameOptions {
+                                require_presentation: false,
+                                force_render: false,
+                                signal_at: PlatformFrameSignal::capture(|| instant),
+                                signal_source: FrameRequestSource::LocalSchedule,
+                                target_presented_at: None,
+                            });
+                        }
+                        xcb_connection
+                    };
+                    client.process_x11_events(&xcb_connection).log_err();
+                    Ok(calloop::PostAction::Continue)
+                },
+            )
+            .map_err(|error| anyhow!("registering the X11 frame timer: {error}"))
     }
 
     fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {

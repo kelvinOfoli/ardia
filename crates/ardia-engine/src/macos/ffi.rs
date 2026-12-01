@@ -147,6 +147,11 @@ unsafe extern "C" {
         out_index: *mut i64,
     ) -> Status;
     pub fn ardia_bridge_page_view(view: *mut c_void, query: u32, out_answer: *mut bool) -> Status;
+    pub fn ardia_bridge_page_frame(
+        view: *mut c_void,
+        out_mark: *mut u64,
+        out_widget_hidden: *mut bool,
+    ) -> Status;
     pub fn ardia_bridge_set_scroll_observer(enabled: bool) -> Status;
     pub fn ardia_bridge_retain(object: *mut c_void);
     pub fn ardia_bridge_release(object: *mut c_void);

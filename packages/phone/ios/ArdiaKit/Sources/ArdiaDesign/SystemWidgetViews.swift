@@ -89,9 +89,9 @@ public struct SearchWidgetContent: View {
     .padding(.horizontal, 14)
     .frame(height: SystemWidgetLayout.capsuleHeight)
     .frame(maxWidth: .infinity)
-    .background(capsuleFill, in: .capsule)
+    .background(capsuleFill, in: ContainerRelativeShape())
     .overlay {
-      if onBackdrop { Capsule().strokeBorder(ink.opacity(SystemPalette.capsuleStrokeShareOnBackdrop), lineWidth: 0.5) }
+      if onBackdrop { ContainerRelativeShape().strokeBorder(ink.opacity(SystemPalette.capsuleStrokeShareOnBackdrop), lineWidth: 0.5) }
     }
     .widgetAccentable()
     .accessibilityElement(children: .ignore)
@@ -103,9 +103,9 @@ public struct SearchWidgetContent: View {
       .font(.system(size: 17, weight: .semibold))
       .foregroundStyle(onBackdrop ? AnyShapeStyle(ink) : AnyShapeStyle(SystemPalette.widgetAccent))
       .frame(width: SystemWidgetLayout.roundButton, height: SystemWidgetLayout.roundButton)
-      .background(capsuleFill, in: .circle)
+      .background(capsuleFill, in: ContainerRelativeShape())
       .overlay {
-        if onBackdrop { Circle().strokeBorder(ink.opacity(SystemPalette.capsuleStrokeShareOnBackdrop), lineWidth: 0.5) }
+        if onBackdrop { ContainerRelativeShape().strokeBorder(ink.opacity(SystemPalette.capsuleStrokeShareOnBackdrop), lineWidth: 0.5) }
       }
       .widgetAccentable()
       .accessibilityLabel(Text(label))
