@@ -78,6 +78,18 @@ pub fn known_hosts() -> Vec<KnownHost> {
                 "gcllgfdnfnllodcaambdaknbipemelie",
             ],
         ),
+        known(
+            "com.adguard.browser_extension_host.nm",
+            "AdGuard Native message connector",
+            "/Applications/Adguard.app/Contents/MacOS/adguard-nm",
+            &[
+                "fbohpolgemkbfphodcfgnpjcmedcjhpn",
+                "hhaeiccdiaojoofohjiennalnphobkaf",
+                "mkphddcgnalfkgjbklbepofehokofiek",
+                "lcelghcpbepaoamjahfegdgocagfgpdi",
+                "calilkfbhgibagenlbchfbiafnacldki",
+            ],
+        ),
     ]
 }
 

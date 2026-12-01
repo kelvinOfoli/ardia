@@ -105,6 +105,48 @@ fn an_installed_app_gets_its_host_registered_and_loses_it_when_it_goes() {
 }
 
 #[test]
+fn adguards_host_is_registered_as_adguard_writes_it_for_the_browsers_it_knows() {
+    let adguard_writes = json!({
+        "name": "com.adguard.browser_extension_host.nm",
+        "description": "AdGuard Native message connector",
+        "path": "/Applications/Adguard.app/Contents/MacOS/adguard-nm",
+        "type": "stdio",
+        "allowed_origins": [
+            "chrome-extension://fbohpolgemkbfphodcfgnpjcmedcjhpn/",
+            "chrome-extension://hhaeiccdiaojoofohjiennalnphobkaf/",
+            "chrome-extension://mkphddcgnalfkgjbklbepofehokofiek/",
+            "chrome-extension://lcelghcpbepaoamjahfegdgocagfgpdi/",
+            "chrome-extension://calilkfbhgibagenlbchfbiafnacldki/",
+        ],
+    });
+    let adguard = known_hosts()
+        .into_iter()
+        .find(|host| host.name == "com.adguard.browser_extension_host.nm")
+        .expect("AdGuard's host is a known host");
+    assert_eq!(built_in_manifest(&adguard), adguard_writes);
+
+    let s = scratch();
+    let installed = KnownHost {
+        path: helper(&s.apps, "Adguard"),
+        ..adguard
+    };
+    install(&installed.path, 0o755);
+    let places = Places {
+        known: vec![installed.clone()],
+        ..s.places.clone()
+    };
+    sync_hosts(&s.data, &places);
+    assert_eq!(
+        manifest(&s, "com.adguard.browser_extension_host.nm"),
+        Some(built_in_manifest(&installed))
+    );
+    assert_eq!(
+        managed(&s),
+        json!(["com.adguard.browser_extension_host.nm"])
+    );
+}
+
+#[test]
 fn the_vendors_system_manifest_wins_over_the_built_in_one() {
     let s = scratch();
     install(&s.places.known[1].path, 0o755);
