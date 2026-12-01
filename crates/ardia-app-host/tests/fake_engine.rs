@@ -339,6 +339,38 @@ mod fake {
         static PRE_TRANSLATE: RefCell<Option<ArdiaAppPreTranslateMessageFn>> = const { RefCell::new(None) };
     }
 
+    #[cfg(target_os = "windows")]
+    fn close_natively(window: u64) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        let posted = unsafe { PostMessageW(window as usize as _, WM_CLOSE, 0, 0) };
+        assert_ne!(posted, 0, "WM_CLOSE reached the window");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn close_natively(window: u64) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+        let (connection, _) = x11rb::connect(None).expect("an X connection for the close");
+        let atom = |name: &[u8]| {
+            connection
+                .intern_atom(false, name)
+                .expect("intern")
+                .reply()
+                .expect("an atom")
+                .atom
+        };
+        let protocols = atom(b"WM_PROTOCOLS");
+        let delete = atom(b"WM_DELETE_WINDOW");
+        let window = u32::try_from(window).expect("an XID fits 32 bits");
+        let event = ClientMessageEvent::new(32, window, protocols, [delete, 0, 0, 0, 0]);
+        connection
+            .send_event(false, window, EventMask::NO_EVENT, event)
+            .expect("send the close")
+            .check()
+            .expect("the close was sent");
+        connection.flush().expect("flush the close");
+    }
+
     fn pump_until(what: &str, seconds: u64, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         while !done() {
@@ -499,6 +531,20 @@ mod fake {
         let settle = Instant::now() + Duration::from_millis(500);
         pump_until("a quiet moment", 5, || Instant::now() >= settle);
 
+        close_natively(handle);
+        pump_until("the closed window to detach", 30, || {
+            DETACHED.lock().unwrap().contains(&handle)
+        });
+        let after_close = Instant::now() + Duration::from_secs(1);
+        pump_until("a moment after the last window closed", 5, || {
+            Instant::now() >= after_close
+        });
+        assert!(
+            calls("app.quit").is_empty(),
+            "closing the last window quit the app instead of leaving the quit to the engine"
+        );
+        eprintln!("fake_engine: the last window closed and the app kept running");
+
         let again = unsafe { start(table) };
         assert_ne!(again, ARDIA_APP_START_OK, "a second start is refused");
         assert!(
@@ -514,10 +560,6 @@ mod fake {
         assert!(
             stopping.elapsed() < Duration::from_secs(15),
             "stop returned promptly"
-        );
-        assert!(
-            DETACHED.lock().unwrap().contains(&handle),
-            "stop detaches the window before it goes"
         );
         assert!(
             SINK.lock().unwrap().is_none(),

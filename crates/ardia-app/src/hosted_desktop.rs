@@ -54,6 +54,7 @@ pub fn start(
     config: LaunchConfig,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!is_running(), "the app already runs on this thread");
+    prepare_profile(&config)?;
     crate::telemetry_events::mark_main();
     if !engine.is_started() {
         engine.run_with_args(&config.launch_options().to_args())?;
@@ -69,7 +70,9 @@ pub fn start(
     });
     let kept = once_owned();
     let installing = coordinator.clone();
-    let app = app.run_embedded(move |cx| shell::install(cx, installing, wakes, ShellMode::Hosted));
+    let app = app
+        .with_quit_mode(gpui::QuitMode::Explicit)
+        .run_embedded(move |cx| shell::install(cx, installing, wakes, ShellMode::Hosted));
     HOSTED.with_borrow_mut(|slot| {
         *slot = Some(Hosted {
             coordinator,
@@ -78,6 +81,31 @@ pub fn start(
         })
     });
     Ok(())
+}
+
+pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<()> {
+    let env = |name: &str| std::env::var(name).ok();
+    let adopts = crate::adopt::adopts(
+        config.scratch,
+        cli::test_hooks_allowed(config.scratch),
+        &env,
+    );
+    if let Some(pid) = crate::adopt::other_app_holding(&config.data_dir) {
+        anyhow::bail!(
+            "another Ardia app (process {pid}) is using {}",
+            config.data_dir.display()
+        );
+    }
+    let crate::adopt::Prepared::Needed(adoption) = crate::adopt::decide(&config.data_dir, adopts)
+    else {
+        return Ok(());
+    };
+    crate::boot::take_adoption(adoption, config).map_err(|refusal| {
+        crate::adopt::refuse_without_backup(&refusal);
+        anyhow::anyhow!(
+            "Ardia didn't start because it couldn't back up its earlier data: {refusal}"
+        )
+    })
 }
 
 pub fn request_quit() {
