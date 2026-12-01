@@ -52,7 +52,8 @@ pub mod identity {
         GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
 
     struct Owned(HANDLE);
@@ -130,6 +131,53 @@ pub mod identity {
         let out = String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) }).ok();
         unsafe { LocalFree(text as HLOCAL) };
         out
+    }
+
+    pub fn process_image(pid: u32) -> Option<std::path::PathBuf> {
+        if pid == 0 {
+            return None;
+        }
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let process = Owned(process);
+        let mut buffer = vec![0u16; 32 * 1024];
+        let mut length = buffer.len() as u32;
+        let named = unsafe {
+            QueryFullProcessImageNameW(
+                process.0,
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if named == 0 || length == 0 || length as usize > buffer.len() {
+            return None;
+        }
+        String::from_utf16(&buffer[..length as usize])
+            .ok()
+            .map(std::path::PathBuf::from)
+    }
+
+    pub fn same_image(left: &std::path::Path, right: &std::path::Path) -> bool {
+        let resolved = |path: &std::path::Path| {
+            std::fs::canonicalize(path)
+                .ok()
+                .map(|path| path.to_string_lossy().to_lowercase())
+        };
+        matches!((resolved(left), resolved(right)), (Some(a), Some(b)) if a == b)
+    }
+
+    pub fn client_is_ardia(pipe: &impl AsRawHandle) -> bool {
+        let mut pid = 0u32;
+        if (unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) }) == 0 {
+            return false;
+        }
+        match (process_image(pid), std::env::current_exe()) {
+            (Some(client), Ok(own)) => same_image(&client, &own),
+            _ => false,
+        }
     }
 
     pub fn client_is(pipe: &impl AsRawHandle, user: &[u8]) -> bool {
@@ -232,7 +280,7 @@ fn wait_for_client(pipe: &OwnedHandle) -> bool {
     connected != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED
 }
 
-fn hang_up(pipe: &File) {
+pub(crate) fn hang_up(pipe: &File) {
     unsafe { DisconnectNamedPipe(pipe.as_raw_handle()) };
 }
 
@@ -344,6 +392,9 @@ fn accept_loop(
                 }
             },
         };
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         if !wait_for_client(&pipe) || stop.load(Ordering::Acquire) {
             continue;
         }
@@ -399,11 +450,22 @@ fn serve(pipe: File, coordinator: &Weak<AppCoordinator>, stop: &AtomicBool, stre
     if let Ok(copy) = pipe.try_clone() {
         streams.lock().insert(connection, copy);
     }
-    let admitted = !stop.load(Ordering::Acquire)
-        && coordinator
-            .upgrade()
-            .is_some_and(|coordinator| coordinator.admit_same_user_peer(connection));
-    if !admitted {
+    let ardia = identity::client_is_ardia(&pipe);
+    let admitted = match (
+        stop.load(Ordering::Acquire),
+        coordinator.upgrade(),
+        pipe.try_clone(),
+    ) {
+        (false, Some(coordinator), Ok(copy)) => coordinator
+            .admit_same_user_peer(connection, ardia, copy)
+            .map_err(Some),
+        _ => Err(None),
+    };
+    if let Err(outcome) = admitted {
+        if let Some(outcome) = outcome {
+            let mut writer = &closer;
+            let _ = writeln!(writer, "{}", crate::control_doorbell::refusal_line(outcome));
+        }
         streams.lock().remove(&connection);
         hang_up(&closer);
         return;
@@ -517,6 +579,14 @@ mod tests {
         assert!(sid.starts_with("S-1-"));
         assert_eq!(identity::process_user(std::process::id()), Some(user));
         assert_eq!(identity::process_user(0), None);
+        let own = std::env::current_exe().unwrap();
+        let image = identity::process_image(std::process::id()).expect("this process's image");
+        assert!(identity::same_image(&image, &own));
+        assert!(!identity::same_image(
+            &image,
+            std::path::Path::new(r"C:\Windows\notepad.exe")
+        ));
+        assert_eq!(identity::process_image(0), None);
         assert_eq!(identity::sid_string(&[]), None);
         assert_eq!(identity::sid_string(&[9, 9, 9]), None);
     }
@@ -594,6 +664,7 @@ mod tests {
         assert!(identity::client_is(&first, &user));
         assert!(identity::server_is(&client, &user));
         assert!(!identity::client_is(&first, &[1, 2, 3]));
+        assert!(identity::client_is_ardia(&first));
         drop(second);
     }
 }

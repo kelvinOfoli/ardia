@@ -575,8 +575,14 @@ struct GateState {
     #[cfg(unix)]
     live: HashMap<u64, LiveConnection>,
     #[cfg(windows)]
-    live_same_user: std::collections::HashSet<u64>,
+    live_same_user: HashMap<u64, WindowsPeer>,
     prompts: PromptQueue,
+}
+
+#[cfg(windows)]
+struct WindowsPeer {
+    ardia: bool,
+    pipe: std::fs::File,
 }
 
 #[cfg(unix)]
@@ -1039,10 +1045,23 @@ impl AppCoordinator {
     }
 
     #[cfg(windows)]
-    pub(crate) fn admit_same_user_peer(&self, connection: u64) -> bool {
+    pub(crate) fn admit_same_user_peer(
+        &self,
+        connection: u64,
+        ardia: bool,
+        pipe: std::fs::File,
+    ) -> Result<(), Outcome> {
         let gate = self.control_gate();
+        let mut state = gate.state.lock();
+        if !ardia && !self.program_control_on() {
+            ardia_telemetry::counts::count("cli_socket_admissions_after_off");
+            return Err(Outcome::Off);
+        }
         gate.served_programs.store(true, Ordering::Release);
-        gate.state.lock().live_same_user.insert(connection)
+        state
+            .live_same_user
+            .insert(connection, WindowsPeer { ardia, pipe });
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -1089,7 +1108,7 @@ impl AppCoordinator {
                     .state
                     .lock()
                     .live_same_user
-                    .contains(&connection)
+                    .contains_key(&connection)
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -1113,7 +1132,8 @@ impl AppCoordinator {
                 .state
                 .lock()
                 .live_same_user
-                .contains(&connection)
+                .get(&connection)
+                .is_some_and(|peer| peer.ardia)
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -1125,18 +1145,31 @@ impl AppCoordinator {
     pub(crate) fn retire_control_programs(&self) {
         self.clear_file_arms();
         let gate = self.control_gate();
+        #[cfg(windows)]
+        let mut windows_connections: Vec<u64> = Vec::new();
         let ended = {
             let mut state = gate.state.lock();
+            #[cfg(windows)]
+            windows_connections.extend(state.live_same_user.keys().copied());
             #[cfg(unix)]
             for live in state.live.values_mut().filter(|live| !live.instance) {
                 live.retire();
             }
+            #[cfg(windows)]
+            state.live_same_user.retain(|_, peer| {
+                if !peer.ardia {
+                    crate::ipc::socket::hang_up(&peer.pipe);
+                }
+                peer.ardia
+            });
             state.doorbell.stop()
         };
         self.deliver(&gate, ended);
         #[cfg(unix)]
         let connections: Vec<u64> = gate.state.lock().live.keys().copied().collect();
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let connections: Vec<u64> = windows_connections;
+        #[cfg(not(any(unix, windows)))]
         let connections: Vec<u64> = Vec::new();
         for connection in &connections {
             crate::control_events::retire_connection(*connection);
