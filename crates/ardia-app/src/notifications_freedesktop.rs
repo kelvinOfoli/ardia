@@ -1,21 +1,26 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use futures_lite::StreamExt;
 use oo7::zbus;
 use oo7::zbus::zvariant::Value;
 use parking_lot::Mutex;
 
-use super::{NotificationResponse, Notifier, Responder, RichNotification};
+use super::{NotificationResponse, Notifier, PostDone, PostReport, Responder, RichNotification};
 
 pub const DESTINATION: &str = "org.freedesktop.Notifications";
 pub const PATH: &str = "/org/freedesktop/Notifications";
 pub const INTERFACE: &str = "org.freedesktop.Notifications";
 pub const MAX_TRACKED: usize = 64;
+pub const MAX_EARLY: usize = 16;
 pub const MAX_TITLE_BYTES: usize = 1024;
 pub const MAX_BODY_BYTES: usize = 4096;
 const CLOSED_BY_USER: u32 = 2;
+const CALL_WAIT: Duration = Duration::from_secs(5);
+const LISTENER_WAIT: Duration = Duration::from_secs(2);
 
 pub fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
@@ -45,9 +50,21 @@ struct Shown {
     info: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Invoked,
+    Closed(u32),
+}
+
 #[derive(Default)]
 pub struct Tracked {
     shown: VecDeque<Shown>,
+    early: VecDeque<(u32, Signal)>,
+}
+
+pub struct Added {
+    pub evicted: Vec<u32>,
+    pub answered: Option<NotificationResponse>,
 }
 
 impl Tracked {
@@ -61,7 +78,7 @@ impl Tracked {
         server: u32,
         dismissible: bool,
         info: Vec<(String, String)>,
-    ) -> Vec<u32> {
+    ) -> Added {
         self.shown.retain(|s| s.id != id && s.server != server);
         self.shown.push_back(Shown {
             id: id.to_owned(),
@@ -75,7 +92,13 @@ impl Tracked {
                 evicted.push(oldest.server);
             }
         }
-        evicted
+        let answered = self
+            .early
+            .iter()
+            .position(|(early, _)| *early == server)
+            .and_then(|at| self.early.remove(at))
+            .and_then(|(_, signal)| self.response(server, signal));
+        Added { evicted, answered }
     }
 
     pub fn take_ids(&mut self, ids: &[String]) -> Vec<u32> {
@@ -86,7 +109,13 @@ impl Tracked {
     }
 
     pub fn response(&mut self, server: u32, signal: Signal) -> Option<NotificationResponse> {
-        let at = self.shown.iter().position(|s| s.server == server)?;
+        let Some(at) = self.shown.iter().position(|s| s.server == server) else {
+            self.early.push_back((server, signal));
+            while self.early.len() > MAX_EARLY {
+                self.early.pop_front();
+            }
+            return None;
+        };
         let shown = self.shown.remove(at)?;
         let action = match signal {
             Signal::Invoked => "click",
@@ -101,35 +130,46 @@ impl Tracked {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signal {
-    Invoked,
-    Closed(u32),
-}
-
-pub struct DesktopNotifications {
-    tracked: Arc<Mutex<Tracked>>,
-    listening: AtomicBool,
-}
-
 static RESPONDER: Mutex<Option<Responder>> = Mutex::new(None);
 
 pub fn install_responder(responder: Responder) {
     *RESPONDER.lock() = Some(responder);
 }
 
+struct Shared {
+    tracked: Mutex<Tracked>,
+    responder: Option<Responder>,
+    listening: AtomicBool,
+}
+
+impl Shared {
+    fn answer(&self, response: NotificationResponse) {
+        let responder = self.responder.clone().or_else(|| RESPONDER.lock().clone());
+        if let Some(responder) = responder {
+            responder(response);
+        }
+    }
+}
+
+enum Job {
+    Show(RichNotification, Option<PostDone>),
+    Remove(Vec<String>),
+}
+
+pub struct DesktopNotifications {
+    shared: Arc<Shared>,
+    jobs: Mutex<Option<mpsc::Sender<crate::counted::Counted<Job>>>>,
+}
+
 impl Default for DesktopNotifications {
     fn default() -> Self {
-        DesktopNotifications {
-            tracked: Arc::new(Mutex::new(Tracked::default())),
-            listening: AtomicBool::new(false),
-        }
+        DesktopNotifications::answering(None)
     }
 }
 
 fn run<T>(work: impl std::future::Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
     async_io::block_on(futures_lite::future::or(work, async {
-        async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+        async_io::Timer::after(CALL_WAIT).await;
         Err(zbus::Error::Failure(
             "the notification service didn't answer".into(),
         ))
@@ -149,108 +189,219 @@ async fn close(connection: &zbus::Connection, server: u32) -> zbus::Result<()> {
         .map(|_| ())
 }
 
-impl DesktopNotifications {
-    fn listen(&self) {
-        if self.listening.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let tracked = self.tracked.clone();
-        let spawned = std::thread::Builder::new()
-            .name("ardia-notifications".into())
-            .spawn(move || {
-                let listened = async_io::block_on(async {
-                    let connection = zbus::Connection::session().await?;
-                    let rule = zbus::MatchRule::builder()
-                        .msg_type(zbus::message::Type::Signal)
-                        .interface(INTERFACE)?
-                        .build();
-                    let mut stream =
-                        zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-                    while let Some(message) = stream.next().await {
-                        let Ok(message) = message else { continue };
-                        let header = message.header();
-                        let signal = match header.member().map(|m| m.as_str()) {
-                            Some("ActionInvoked") => message
-                                .body()
-                                .deserialize::<(u32, String)>()
-                                .ok()
-                                .map(|(server, _)| (server, Signal::Invoked)),
-                            Some("NotificationClosed") => message
-                                .body()
-                                .deserialize::<(u32, u32)>()
-                                .ok()
-                                .map(|(server, reason)| (server, Signal::Closed(reason))),
-                            _ => None,
-                        };
-                        let Some((server, signal)) = signal else {
+async fn service_owner(connection: &zbus::Connection) -> Option<String> {
+    let reply = connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetNameOwner",
+            &(DESTINATION,),
+        )
+        .await
+        .ok()?;
+    reply.body().deserialize::<String>().ok()
+}
+
+fn listen(shared: &Arc<Shared>) {
+    if shared.listening.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (ready, readied) = mpsc::channel::<()>();
+    let heard = shared.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ardia-notifications".into())
+        .spawn(move || {
+            let listened = async_io::block_on(async {
+                let connection = zbus::Connection::session().await?;
+                let rule = zbus::MatchRule::builder()
+                    .msg_type(zbus::message::Type::Signal)
+                    .interface(INTERFACE)?
+                    .path(PATH)?
+                    .build();
+                let mut stream =
+                    zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+                let mut owner = service_owner(&connection).await;
+                let _ = ready.send(());
+                while let Some(message) = stream.next().await {
+                    let Ok(message) = message else { continue };
+                    let header = message.header();
+                    let sender = header.sender().map(|name| name.as_str().to_owned());
+                    if sender.is_none() || sender != owner {
+                        owner = service_owner(&connection).await;
+                        if sender.is_none() || sender != owner {
                             continue;
-                        };
-                        let response = tracked.lock().response(server, signal);
-                        if let Some(response) = response
-                            && let Some(responder) = RESPONDER.lock().clone()
-                        {
-                            responder(response);
                         }
                     }
-                    zbus::Result::Ok(())
-                });
-                if let Err(problem) = listened {
-                    log::warn!("[notifications] responses can't be heard: {problem}");
+                    let signal = match header.member().map(|m| m.as_str()) {
+                        Some("ActionInvoked") => message
+                            .body()
+                            .deserialize::<(u32, String)>()
+                            .ok()
+                            .map(|(server, _)| (server, Signal::Invoked)),
+                        Some("NotificationClosed") => message
+                            .body()
+                            .deserialize::<(u32, u32)>()
+                            .ok()
+                            .map(|(server, reason)| (server, Signal::Closed(reason))),
+                        _ => None,
+                    };
+                    let Some((server, signal)) = signal else {
+                        continue;
+                    };
+                    let response = heard.tracked.lock().response(server, signal);
+                    if let Some(response) = response {
+                        heard.answer(response);
+                    }
                 }
+                zbus::Result::Ok(())
             });
-        if spawned.is_err() {
-            self.listening.store(false, Ordering::Release);
+            if let Err(problem) = listened {
+                log::warn!("[notifications] responses can't be heard: {problem}");
+            }
+            heard.listening.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        shared.listening.store(false, Ordering::Release);
+        return;
+    }
+    let _ = readied.recv_timeout(LISTENER_WAIT);
+}
+
+fn show(
+    shared: &Arc<Shared>,
+    connection: &zbus::Connection,
+    note: &RichNotification,
+) -> zbus::Result<()> {
+    listen(shared);
+    let replaces = shared.tracked.lock().server_of(&note.id).unwrap_or(0);
+    let summary = cut(&note.title, MAX_TITLE_BYTES);
+    let body = shown_body(note);
+    let icon = note
+        .icon
+        .as_ref()
+        .and_then(|path| path.to_str())
+        .unwrap_or("ardia")
+        .to_owned();
+    let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
+    hints.insert("desktop-entry", Value::from("ardia"));
+    if note.silent {
+        hints.insert("suppress-sound", Value::from(true));
+    }
+    let server: u32 = run(async {
+        let reply = connection
+            .call_method(
+                Some(DESTINATION),
+                PATH,
+                Some(INTERFACE),
+                "Notify",
+                &(
+                    "Ardia",
+                    replaces,
+                    icon.as_str(),
+                    summary.as_str(),
+                    body.as_str(),
+                    vec!["default", "Open"],
+                    hints,
+                    -1i32,
+                ),
+            )
+            .await?;
+        reply.body().deserialize()
+    })?;
+    let added = shared
+        .tracked
+        .lock()
+        .add(&note.id, server, note.dismissible, note.info.clone());
+    if let Some(response) = added.answered {
+        shared.answer(response);
+    }
+    for old in added.evicted {
+        let _ = run(close(connection, old));
+    }
+    Ok(())
+}
+
+fn remove(shared: &Arc<Shared>, connection: &zbus::Connection, ids: &[String]) {
+    let servers = shared.tracked.lock().take_ids(ids);
+    for server in servers {
+        if let Err(problem) = run(close(connection, server)) {
+            log::warn!("[notifications] a notification wasn't removed: {problem}");
+        }
+    }
+}
+
+fn work(shared: Arc<Shared>, jobs: mpsc::Receiver<crate::counted::Counted<Job>>) {
+    let mut connection: Option<zbus::Connection> = None;
+    for job in jobs {
+        job.run(|job| {
+            if connection.is_none() {
+                connection = run(zbus::Connection::session())
+                    .inspect_err(|problem| {
+                        log::warn!("[notifications] the session bus isn't reachable: {problem}")
+                    })
+                    .ok();
+            }
+            match job {
+                Job::Show(note, done) => {
+                    let shown = match &connection {
+                        Some(connection) => show(&shared, connection, &note),
+                        None => Err(zbus::Error::Failure("no session bus".into())),
+                    };
+                    if let Err(problem) = &shown {
+                        log::warn!("[notifications] a notification wasn't shown: {problem}");
+                        connection = None;
+                    }
+                    if let Some(done) = done {
+                        done(PostReport {
+                            failed: shown.is_err(),
+                            ..PostReport::default()
+                        });
+                    }
+                }
+                Job::Remove(ids) => {
+                    if let Some(connection) = &connection {
+                        remove(&shared, connection, &ids);
+                    }
+                }
+            }
+        });
+    }
+}
+
+impl DesktopNotifications {
+    fn answering(responder: Option<Responder>) -> Self {
+        DesktopNotifications {
+            shared: Arc::new(Shared {
+                tracked: Mutex::new(Tracked::default()),
+                responder,
+                listening: AtomicBool::new(false),
+            }),
+            jobs: Mutex::new(None),
         }
     }
 
-    fn show(&self, note: &RichNotification) -> zbus::Result<()> {
-        self.listen();
-        let replaces = self.tracked.lock().server_of(&note.id).unwrap_or(0);
-        let summary = cut(&note.title, MAX_TITLE_BYTES);
-        let body = shown_body(note);
-        let icon = note
-            .icon
-            .as_ref()
-            .and_then(|path| path.to_str())
-            .unwrap_or("ardia")
-            .to_owned();
-        let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
-        hints.insert("desktop-entry", Value::from("ardia"));
-        if note.silent {
-            hints.insert("suppress-sound", Value::from(true));
-        }
-        let server = run(async {
-            let connection = zbus::Connection::session().await?;
-            let reply = connection
-                .call_method(
-                    Some(DESTINATION),
-                    PATH,
-                    Some(INTERFACE),
-                    "Notify",
-                    &(
-                        "Ardia",
-                        replaces,
-                        icon.as_str(),
-                        summary.as_str(),
-                        body.as_str(),
-                        vec!["default", "Open"],
-                        hints,
-                        -1i32,
-                    ),
-                )
-                .await?;
-            let server: u32 = reply.body().deserialize()?;
-            let evicted =
-                self.tracked
-                    .lock()
-                    .add(&note.id, server, note.dismissible, note.info.clone());
-            for old in evicted {
-                let _ = close(&connection, old).await;
+    fn send(&self, job: Job) {
+        let mut jobs = self.jobs.lock();
+        if jobs.is_none() {
+            let (sender, receiver) = mpsc::channel();
+            let shared = self.shared.clone();
+            let started = crate::counted::thread_under(
+                "ardia-notifications-worker",
+                crate::counted::token(),
+                move || work(shared, receiver),
+            );
+            if let Err(problem) = started {
+                log::warn!("[notifications] notifications can't be shown: {problem}");
+                return;
             }
-            Ok(server)
-        })?;
-        log::debug!("[notifications] shown as {server}");
-        Ok(())
+            *jobs = Some(sender);
+        }
+        if let Some(sender) = jobs.as_ref()
+            && sender.send(crate::counted::Counted::new(job)).is_err()
+        {
+            *jobs = None;
+        }
     }
 }
 
@@ -265,34 +416,15 @@ impl Notifier for DesktopNotifications {
     }
 
     fn post_rich(&self, note: &RichNotification) {
-        if let Err(problem) = self.show(note) {
-            log::warn!("[notifications] a notification wasn't shown: {problem}");
-        }
+        self.send(Job::Show(note.clone(), None));
     }
 
-    fn post_rich_reporting(&self, note: &RichNotification, done: super::PostDone) {
-        let failed = self.show(note).is_err();
-        done(super::PostReport {
-            failed,
-            ..super::PostReport::default()
-        });
+    fn post_rich_reporting(&self, note: &RichNotification, done: PostDone) {
+        self.send(Job::Show(note.clone(), Some(done)));
     }
 
     fn remove(&self, ids: &[String]) {
-        let servers = self.tracked.lock().take_ids(ids);
-        if servers.is_empty() {
-            return;
-        }
-        let closed = run(async {
-            let connection = zbus::Connection::session().await?;
-            for server in servers {
-                let _ = close(&connection, server).await;
-            }
-            Ok(())
-        });
-        if let Err(problem) = closed {
-            log::warn!("[notifications] notifications weren't removed: {problem}");
-        }
+        self.send(Job::Remove(ids.to_vec()));
     }
 
     fn app_active(&self) -> bool {
@@ -337,7 +469,11 @@ mod tests {
         let mut tracked = Tracked::default();
         let mut evicted = Vec::new();
         for n in 0..(MAX_TRACKED as u32 + 2) {
-            evicted.extend(tracked.add(&format!("n{n}"), n + 1, n % 2 == 0, Vec::new()));
+            evicted.extend(
+                tracked
+                    .add(&format!("n{n}"), n + 1, n % 2 == 0, Vec::new())
+                    .evicted,
+            );
         }
         assert_eq!(evicted, vec![1, 2]);
         assert_eq!(tracked.server_of("n0"), None);
@@ -363,6 +499,27 @@ mod tests {
         HashMap<String, OwnedValue>,
         i32,
     );
+
+    #[test]
+    fn a_click_heard_before_its_notification_was_recorded_still_answers() {
+        let mut tracked = Tracked::default();
+        assert_eq!(tracked.response(900, Signal::Invoked), None);
+        for foreign in 0..(MAX_EARLY as u32 + 4) {
+            assert_eq!(tracked.response(1000 + foreign, Signal::Closed(1)), None);
+        }
+        assert!(
+            tracked
+                .add("late", 900, false, Vec::new())
+                .answered
+                .is_none()
+        );
+        assert_eq!(tracked.response(901, Signal::Invoked), None);
+        let added = tracked.add("early", 901, false, vec![("k".into(), "v".into())]);
+        let answered = added.answered.expect("the early click answers");
+        assert_eq!(answered.id, "early");
+        assert_eq!(answered.action, "click");
+        assert_eq!(tracked.server_of("early"), None);
+    }
 
     #[derive(Debug)]
     enum Heard {
@@ -437,10 +594,9 @@ mod tests {
             .expect("the fake service owns org.freedesktop.Notifications");
         let (clicked, clicks) = mpsc::channel();
         let clicked = parking_lot::Mutex::new(clicked);
-        install_responder(Arc::new(move |response| {
+        let notifier = DesktopNotifications::answering(Some(Arc::new(move |response| {
             let _ = clicked.lock().send(response);
-        }));
-        let notifier = DesktopNotifications::default();
+        })));
         notifier.post_rich(&note("meeting"));
         let wait = std::time::Duration::from_secs(10);
         match hearing.recv_timeout(wait).unwrap() {

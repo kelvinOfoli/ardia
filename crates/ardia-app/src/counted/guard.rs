@@ -257,6 +257,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("link_clicks.rs notes", "no-telemetry"),
     ("link_clicks.rs tabs", "no-telemetry"),
     ("link_sources.rs SENDERS", "data"),
+    ("notifications_freedesktop.rs early", "data"),
     ("notifications_freedesktop.rs shown", "data"),
     ("page_swipe.rs queued", "data"),
     ("plugins/service.rs commits", "token-captured"),
