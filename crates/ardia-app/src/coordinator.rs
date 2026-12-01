@@ -201,6 +201,7 @@ pub struct Bridge {
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub hidden: crate::hidden_windows::HiddenWindows,
+    pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,

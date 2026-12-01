@@ -110,7 +110,11 @@ pub(crate) fn sleep_under(name: &str, delay: Duration) -> oneshot::Receiver<()> 
 
 impl AppCoordinator {
     pub(crate) fn spawn_under(&self, token: Token, task: impl Future<Output = ()> + 'static) {
-        self.spawn_uncounted(counting_in(token, task));
+        let ticket = crate::request_ticket::current();
+        self.spawn_uncounted(counting_in(
+            token,
+            crate::request_ticket::carried(ticket, task),
+        ));
     }
 
     pub(crate) fn post_under(

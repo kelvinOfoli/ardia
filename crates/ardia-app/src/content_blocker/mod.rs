@@ -8,8 +8,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ardia_engine::{
-    EngineEvent, EngineProfileId, EngineTabId, OpenTab, ProfileCommand, Rect, TabCommand,
-    WindowCommand,
+    EngineEvent, EngineProfileId, EngineTabId, EngineWindowId, OpenTab, ProfileCommand, Rect,
+    TabCommand, WindowCommand,
 };
 use ardia_state::windows::{Toast, ToastKind};
 use ardia_state::{Action, ProfileId, TabId};
@@ -431,10 +431,40 @@ impl AppCoordinator {
         }
     }
 
+    fn blocker_window(
+        &self,
+        profile: EngineProfileId,
+    ) -> Result<crate::hidden_windows::HiddenReservation, String> {
+        let engine = self.engine().ok_or("unavailable")?;
+        let mut made_error = None;
+        self.reserve_hidden(
+            profile,
+            crate::hidden_windows::Purpose::Blocker,
+            || match engine.create_window(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 300.0,
+            }) {
+                Ok(window) => Some(window),
+                Err(problem) => {
+                    made_error = Some(problem.to_string());
+                    None
+                }
+            },
+            |window| {
+                let _ = engine.window_command(window, WindowCommand::SetInternal { on: true });
+                true
+            },
+        )
+        .ok_or_else(|| made_error.unwrap_or_else(|| "no hidden window".to_owned()))
+    }
+
     fn blocker_page(
         &self,
         profile: EngineProfileId,
         extension: &str,
+        window: EngineWindowId,
     ) -> Result<EngineTabId, String> {
         let engine = self.engine().ok_or("unavailable")?;
         let known = self.bridge.lock().blocker.pages.get(&profile).copied();
@@ -443,29 +473,6 @@ impl AppCoordinator {
         {
             return Ok(tab);
         }
-        let mut made_error = None;
-        let window = self
-            .hidden_window(
-                profile,
-                crate::hidden_windows::Purpose::Blocker,
-                || match engine.create_window(Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 400.0,
-                    height: 300.0,
-                }) {
-                    Ok(window) => {
-                        let _ =
-                            engine.window_command(window, WindowCommand::SetInternal { on: true });
-                        Some(window)
-                    }
-                    Err(problem) => {
-                        made_error = Some(problem.to_string());
-                        None
-                    }
-                },
-            )
-            .ok_or_else(|| made_error.unwrap_or_else(|| "no hidden window".to_owned()))?;
         let opened = engine.open_tab(
             window,
             OpenTab {
@@ -474,13 +481,7 @@ impl AppCoordinator {
                 foreground: true,
             },
         );
-        let tab = match opened {
-            Ok(tab) => tab,
-            Err(problem) => {
-                self.close_hidden_if_idle_and_empty(window);
-                return Err(problem.to_string());
-            }
-        };
+        let tab = opened.map_err(|problem| problem.to_string())?;
         self.hidden_tab_added(window, tab);
         self.bridge.lock().blocker.pages.insert(profile, tab);
         Ok(tab)
@@ -539,6 +540,7 @@ impl AppCoordinator {
             let _turn = lock.lock().await;
             let deadline = Instant::now() + OP_SECONDS;
             let mut attempts = ATTEMPTS;
+            let mut held: Option<crate::hidden_windows::HiddenReservation> = None;
             let outcome = loop {
                 let coordinator = upgrade(&me)?;
                 if !loads_profile
@@ -556,7 +558,17 @@ impl AppCoordinator {
                     Err(error) => break Err(error),
                 };
                 let origin = scripts::origin_of(&extension);
-                let tab = match coordinator.blocker_page(profile, &extension) {
+                if held.is_none() {
+                    match coordinator.blocker_window(profile) {
+                        Ok(reservation) => held = Some(reservation),
+                        Err(error) => break Err(error),
+                    }
+                }
+                let window = held.as_ref().map(|reservation| reservation.window);
+                let tab = match window
+                    .ok_or_else(|| "no hidden window".to_owned())
+                    .and_then(|window| coordinator.blocker_page(profile, &extension, window))
+                {
                     Ok(tab) => tab,
                     Err(error) => break Err(error),
                 };
@@ -625,6 +637,7 @@ impl AppCoordinator {
                 }
                 coordinator.close_blocker_page_when_idle(profile);
             }
+            drop(held);
             outcome
         }
     }

@@ -458,6 +458,7 @@ impl AppCoordinator {
                 self.quit_cancelled_by_engine();
                 if !self.is_shutting_down() {
                     self.control_quit_cancelled();
+                    self.hidden_resume();
                 }
             }
             EngineEvent::EventsDropped { count, resync } => {
@@ -465,6 +466,7 @@ impl AppCoordinator {
                 if resync {
                     self.resync();
                 }
+                self.hidden_reconcile();
             }
             EngineEvent::WindowCreatedByEngine {
                 window,
@@ -477,7 +479,7 @@ impl AppCoordinator {
                 opener,
                 disposition,
             } => self.on_tab_inserted(window, tab, opener, &disposition),
-            EngineEvent::TabRemoved { tab, .. } => self.hidden_tab_removed(tab),
+            EngineEvent::TabRemoved { window, tab } => self.hidden_tab_removed(window, tab),
             EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
@@ -491,7 +493,10 @@ impl AppCoordinator {
                     }
                 }
             }
-            EngineEvent::TabWillClose { tab } => self.on_tab_will_close(tab),
+            EngineEvent::TabWillClose { tab } => {
+                self.hidden_tab_will_close(tab);
+                self.on_tab_will_close(tab);
+            }
             EngineEvent::FaviconChanged { tab, url } => self.on_favicon(tab, url),
             EngineEvent::AudioChanged {
                 tab,

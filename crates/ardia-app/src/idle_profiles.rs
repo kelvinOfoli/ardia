@@ -715,6 +715,7 @@ mod tests {
                         .create_window(ardia_engine::Rect::new(0.0, 0.0, 640.0, 400.0))
                         .ok()
                 },
+                |_| true,
             )
             .expect("a hidden window");
         (world, work, engine_profile, hidden)
@@ -724,7 +725,8 @@ mod tests {
     fn a_profile_with_an_empty_hidden_window_closes_it_and_unloads_once_it_is_gone() {
         use ardia_engine::BrowserEngine;
         let _scope = crate::control_scope::ControlScope::isolated();
-        let (world, work, _engine_profile, hidden) = unload_world();
+        let (world, work, engine_profile, hidden) = unload_world();
+        world.app.set_hidden_timers(false);
         world.engine.hold_window_closes(hidden, true);
         let state = world.app.store().snapshot();
         let folder = state.engine_profile(&work);
@@ -736,8 +738,9 @@ mod tests {
                 .unload_idle_profile(&folder, 1_000_000 + delay, true),
             UnloadOutcome::Busy("hidden".into())
         );
-        assert!(
-            world.engine.window_info(hidden).is_ok(),
+        assert_eq!(
+            world.app.hidden_state(hidden),
+            Some(crate::hidden_windows::State::Closing),
             "the engine held the close back"
         );
         assert_eq!(
@@ -752,9 +755,10 @@ mod tests {
             std::time::Instant::now() + crate::hidden_windows::LONGEST_RETRY,
         );
         world.pump();
-        assert!(
-            world.engine.window_info(hidden).is_err(),
-            "asked again, it closed"
+        assert_eq!(
+            world.app.hidden_state(hidden),
+            None,
+            "asked again, it closed and its WindowClosed ended it"
         );
         assert_eq!(
             world
@@ -762,11 +766,14 @@ mod tests {
                 .unload_idle_profile(&folder, 1_000_000 + delay, true),
             UnloadOutcome::Unloaded
         );
+        assert!(
+            world.engine.profile_info(engine_profile).is_err(),
+            "the profile is released"
+        );
     }
 
     #[test]
     fn a_profile_whose_hidden_window_is_being_moved_into_stays_loaded() {
-        use ardia_engine::BrowserEngine;
         use ardia_state::actions::Action;
         let _scope = crate::control_scope::ControlScope::isolated();
         let (world, work, engine_profile, hidden) = unload_world();
@@ -788,6 +795,7 @@ mod tests {
                 engine_profile,
                 crate::hidden_windows::Purpose::Offscreen,
                 || None,
+                |_| true,
             )
             .expect("the existing window");
         assert_eq!(held.window, hidden);
@@ -801,8 +809,9 @@ mod tests {
                 .unload_idle_profile(&folder, 1_000_000 + delay, true),
             UnloadOutcome::Busy("hidden".into())
         );
-        assert!(
-            world.engine.window_info(hidden).is_ok(),
+        assert_eq!(
+            world.app.hidden_state(hidden),
+            Some(crate::hidden_windows::State::Reserved(1)),
             "the window a request holds stays"
         );
         assert!(

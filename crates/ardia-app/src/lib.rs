@@ -128,6 +128,7 @@ pub mod report;
 pub mod report_draft;
 pub mod report_local;
 pub mod report_telemetry;
+pub mod request_ticket;
 pub mod saved_history;
 pub mod screen_capture;
 pub mod screen_lock;

@@ -309,9 +309,26 @@ impl AppCoordinator {
         }
     }
 
+    pub fn cap_control_waits(&self, cap: std::time::Duration) {
+        self.bridge.lock().control_wait_cap = Some(cap);
+    }
+
+    pub(crate) fn control_wait(&self, wait: std::time::Duration) -> std::time::Duration {
+        self.bridge
+            .lock()
+            .control_wait_cap
+            .map_or(wait, |cap| wait.min(cap))
+    }
+
     pub(crate) fn control_admits(&self, connection: u64, method: &str) -> Result<(), ControlError> {
         if connection == 0 {
             return Ok(());
+        }
+        if !crate::request_ticket::live() {
+            return Err(ControlError::new(
+                "failed",
+                crate::control_protocol::NO_ANSWER_IN_TIME,
+            ));
         }
         if !self.control_connection_live(connection) {
             return Err(ControlError::new("failed", LEFT_BEFORE_ANSWER));
@@ -1165,23 +1182,41 @@ pub mod socket {
         let method_waits_for_a_plugin = method == "plugins.call";
         let answers_later = crate::control_ops::table::find(&method)
             .filter(|entry| matches!(entry.run, crate::control_ops::table::Run::Later(_)));
+        let waits = coordinator.control_wait(
+            if let Some(wait) = answers_later.and_then(|entry| entry.wait) {
+                wait
+            } else if socket_family == "cli_socket_calls_workspace" {
+                APPLY_TIMEOUT
+            } else if method_waits_for_a_plugin {
+                crate::plugins::service::PLUGIN_CALL_WAIT
+            } else {
+                ANSWER_TIMEOUT
+            },
+        );
+        let ticket = crate::request_ticket::Ticket::admitted(
+            std::time::Instant::now(),
+            waits,
+            abandoned.clone(),
+        );
         if let Some(entry) = answers_later {
             coordinator.post(move |coordinator| {
                 let done: crate::control_ops::table::Done = Box::new(move |answer| {
                     let _ = sender.send(answer);
                 });
-                let admitted = coordinator
-                    .control_admits(connection, &method)
-                    .and_then(|()| entry.checked(&params));
-                match (admitted, &entry.run) {
-                    (Err(problem), _) => done(Err(problem)),
-                    (Ok(()), crate::control_ops::table::Run::Later(run)) => {
-                        run(coordinator, connection, params, done)
+                crate::request_ticket::under(Some(ticket), || {
+                    let admitted = coordinator
+                        .control_admits(connection, &method)
+                        .and_then(|()| entry.checked(&params));
+                    match (admitted, &entry.run) {
+                        (Err(problem), _) => done(Err(problem)),
+                        (Ok(()), crate::control_ops::table::Run::Later(run)) => {
+                            run(coordinator, connection, params, done)
+                        }
+                        (Ok(()), crate::control_ops::table::Run::Now(run)) => {
+                            done(run(coordinator, connection, &params))
+                        }
                     }
-                    (Ok(()), crate::control_ops::table::Run::Now(run)) => {
-                        done(run(coordinator, connection, &params))
-                    }
-                }
+                });
             });
         } else if method == "windows" {
             coordinator.post(move |coordinator| {
@@ -1263,15 +1298,6 @@ pub mod socket {
         }
         drop(coordinator);
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::Ipc);
-        let waits = if let Some(wait) = answers_later.and_then(|entry| entry.wait) {
-            wait
-        } else if socket_family == "cli_socket_calls_workspace" {
-            APPLY_TIMEOUT
-        } else if method_waits_for_a_plugin {
-            crate::plugins::service::PLUGIN_CALL_WAIT
-        } else {
-            ANSWER_TIMEOUT
-        };
         let answer = match receiver.recv_timeout(waits) {
             Ok(answer) => answer,
             Err(RecvTimeoutError::Timeout) => {

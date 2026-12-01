@@ -14,7 +14,6 @@ use crate::ipc::ControlError;
 
 pub const CLOSE_AFTER: Duration = Duration::from_secs(5);
 pub const METHOD_WAIT: Duration = Duration::from_secs(10);
-pub const REQUEST_LIMIT: Duration = Duration::from_secs(9);
 const ADOPT_TRIES: u32 = 50;
 const ADOPT_RETRY: Duration = Duration::from_millis(20);
 const WINDOW_WIDTH: f64 = 1280.0;
@@ -30,7 +29,6 @@ const CLOSED_IT: &str = "Ardia couldn't take that tab off-screen, and closed it.
 
 #[derive(Default)]
 pub struct Offscreen {
-    request_limit: Option<Duration>,
     served: bool,
     epoch: u64,
     schedules: u64,
@@ -121,18 +119,26 @@ fn shown(c: &AppCoordinator, tab: &TabId) -> bool {
     active || in_split || hosted
 }
 
-fn make_window(engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>) -> Option<EngineWindowId> {
-    let window = engine
-        .create_window(Rect::new(0.0, 0.0, WINDOW_WIDTH, WINDOW_HEIGHT))
-        .ok()?;
-    let marked = engine
-        .window_command(window, WindowCommand::SetInternal { on: true })
-        .and_then(|()| engine.window_command(window, WindowCommand::SetAutomation { on: true }));
-    if marked.is_err() {
-        let _ = engine.close_window(window);
-        return None;
+async fn within<T>(deadline: Instant, reply: impl std::future::Future<Output = T>) -> Option<T> {
+    let mut reply = Box::pin(reply);
+    if let std::task::Poll::Ready(answer) = futures::poll!(reply.as_mut()) {
+        return Some(answer);
     }
-    Some(window)
+    let left = deadline.saturating_duration_since(Instant::now());
+    match futures::future::select(reply, Box::pin(timer(left))).await {
+        futures::future::Either::Left((answer, _)) => Some(answer),
+        futures::future::Either::Right(_) => None,
+    }
+}
+
+fn configure_window(
+    engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
+    window: EngineWindowId,
+) -> bool {
+    engine
+        .window_command(window, WindowCommand::SetInternal { on: true })
+        .and_then(|()| engine.window_command(window, WindowCommand::SetAutomation { on: true }))
+        .is_ok()
 }
 
 fn host_page(
@@ -241,8 +247,8 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     if shown(c, &tab) {
         return done(Err(refused(SHOWN)));
     }
-    let deadline =
-        Instant::now() + with_book(c, |book| book.request_limit.unwrap_or(REQUEST_LIMIT));
+    let deadline = crate::request_ticket::current()
+        .map_or_else(|| Instant::now() + METHOD_WAIT, |ticket| ticket.deadline());
     let serving = Serving::new(c, connection, "offscreen");
     let (Some(engine), Some(engine_tab)) = (c.engine(), c.engine_tab(&tab)) else {
         return done(Err(refused(NO_PAGE)));
@@ -262,7 +268,10 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     );
     let weak = c.weak();
     c.spawn(async move {
-        let owner = match owns.await {
+        let Some(owns) = within(deadline, owns).await else {
+            return done(Err(refused(COULDNT)));
+        };
+        let owner = match owns {
             Ok(owner) => owner,
             Err(problem) => return done(Err(ControlError::new("failed", problem.to_string()))),
         };
@@ -284,9 +293,16 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         let Some(profile) = info.profile else {
             return done(Err(refused(NO_PAGE)));
         };
-        let Some(reservation) =
-            coordinator.reserve_hidden(profile, Purpose::Offscreen, || make_window(&engine))
-        else {
+        let Some(reservation) = coordinator.reserve_hidden(
+            profile,
+            Purpose::Offscreen,
+            || {
+                engine
+                    .create_window(Rect::new(0.0, 0.0, WINDOW_WIDTH, WINDOW_HEIGHT))
+                    .ok()
+            },
+            |window| configure_window(&engine, window),
+        ) else {
             return done(Err(refused(COULDNT)));
         };
         let window = reservation.window;
@@ -304,11 +320,8 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             &json!({ "tab": info.tab_id }).to_string(),
         );
         drop(coordinator);
-        let left = deadline.saturating_duration_since(Instant::now());
-        let recheck = match futures::future::select(Box::pin(recheck), Box::pin(timer(left))).await
-        {
-            futures::future::Either::Left((answer, _)) => answer,
-            futures::future::Either::Right(_) => return done(Err(refused(COULDNT))),
+        let Some(recheck) = within(deadline, recheck).await else {
+            return done(Err(refused(COULDNT)));
         };
         match recheck {
             Ok(owner) if owner.get("owned") != Some(&Value::Bool(true)) => {
@@ -337,14 +350,6 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         done(take_off_screen(&coordinator, &tab, engine_tab, window));
         drop(reservation);
     });
-}
-
-impl AppCoordinator {
-    pub fn set_offscreen_request_limit(&self, limit: Duration) {
-        with_book(self, |book| {
-            book.request_limit = Some(limit.min(REQUEST_LIMIT))
-        });
-    }
 }
 
 pub fn note_connections(c: &AppCoordinator, payload: &Value) {
