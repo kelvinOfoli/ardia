@@ -629,11 +629,9 @@ fn unlink_others(plugin: &str, keeping: &BTreeSet<String>, places: &Places, bin:
 
 fn read_manifest(folder: &Path) -> Option<String> {
     let path = folder.join(MANIFEST_FILE);
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > MANIFEST_LIMIT {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
+    let bytes =
+        crate::opened_file::read_regular(&path, MANIFEST_LIMIT, crate::opened_file::Links::Refuse)?;
+    String::from_utf8(bytes).ok()
 }
 
 fn local_program(folder: &Path, relative: &str) -> bool {

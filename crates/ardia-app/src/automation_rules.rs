@@ -144,9 +144,33 @@ fn stamp_of(path: &Path) -> Stamp {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+fn read_text(path: &Path, limit: u64) -> Result<String, String> {
+    match crate::opened_file::open(path, crate::opened_file::Links::Follow) {
+        crate::opened_file::Opened::File(file, meta) => {
+            if !meta.is_file() {
+                return Err("notAFile".into());
+            }
+            if meta.len() > limit {
+                return Err("tooLarge".into());
+            }
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(file, limit.saturating_add(1)),
+                &mut bytes,
+            )
+            .map_err(|error| error.to_string())?;
+            if bytes.len() as u64 > limit {
+                return Err("tooLarge".into());
+            }
+            String::from_utf8(bytes).map_err(|_| "notText".into())
+        }
+        crate::opened_file::Opened::Missing => Err("missing".into()),
+        crate::opened_file::Opened::Failed(error) => Err(error.to_string()),
+    }
+}
+
 fn read_approvals(path: &Path) -> Approvals {
-    std::fs::read(path)
-        .ok()
+    crate::opened_file::read_regular(path, u64::MAX, crate::opened_file::Links::Follow)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .map(|doc| Approvals::from_value(&doc))
         .unwrap_or_default()
@@ -168,7 +192,7 @@ fn refresh(loaded: &mut Loaded, config_dir: &Path, data_dir: &Path) {
             Some((_, len)) if len > MAX_HOOKS_BYTES => {
                 loaded.problems = vec![format!("{HOOKS_FILE} can't be read (tooLarge)")];
             }
-            Some(_) => match std::fs::read_to_string(&hooks_path) {
+            Some(_) => match read_text(&hooks_path, MAX_HOOKS_BYTES) {
                 Ok(text) => {
                     let parsed = parse_hooks_text(&text);
                     if parsed.problems.is_empty() {

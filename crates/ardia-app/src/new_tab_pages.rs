@@ -47,12 +47,13 @@ fn store_folder(profile_dir: &Path, id: &str, version: Option<&str>) -> Option<P
 
 fn preferences(profile_dir: &Path) -> Value {
     let path = profile_dir.join("Preferences");
-    let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= MAX_PREFERENCES_BYTES);
-    small
-        .then(|| std::fs::read(&path).ok())
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(Value::Null)
+    crate::opened_file::read_regular(
+        &path,
+        MAX_PREFERENCES_BYTES,
+        crate::opened_file::Links::Follow,
+    )
+    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    .unwrap_or(Value::Null)
 }
 
 pub fn new_tab_candidates(reply: &Value, profile_dir: Option<&Path>) -> Vec<NewTabCandidate> {

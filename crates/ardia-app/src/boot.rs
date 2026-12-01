@@ -832,6 +832,7 @@ mod chromium {
                 }
                 match own_profile(&config, &engine_for_profile) {
                     Ok((coordinator, booted)) => {
+                        crate::native_messaging::sync_at_launch(user_data_dir);
                         let drained = coordinator.clone();
                         engine_for_profile.on_shutdown_will_begin(|session_ending| {
                             super::arm_shutdown_watchdog(super::drain_budget(session_ending));
@@ -963,6 +964,8 @@ mod launch_session_counts {
             scratch: true,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
+            allow_audio: false,
+            allow_occlusion: false,
             remote_debugging_port: None,
             open_urls: Vec::new(),
             switches: Vec::new(),

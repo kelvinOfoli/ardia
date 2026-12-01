@@ -1,0 +1,1 @@
+The old app measured toolbar anchors asynchronously in React Native with a 100 ms timeout (toolbarAnchors.ts); GPUI's anchors come from the same frame's layout.

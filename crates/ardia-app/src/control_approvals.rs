@@ -50,15 +50,23 @@ pub struct Loaded {
 
 pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
     let path = dir.join(FILE_NAME);
-    let meta = match std::fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    let (file, meta) = match crate::opened_file::open(&path, crate::opened_file::Links::Refuse) {
+        crate::opened_file::Opened::File(file, meta) => (file, meta),
+        crate::opened_file::Opened::Missing => {
             return Loaded {
                 entries: Vec::new(),
                 problem: None,
             };
         }
-        Err(error) => {
+        crate::opened_file::Opened::Failed(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Loaded {
+                entries: Vec::new(),
+                problem: Some(format!(
+                    "{FILE_NAME} isn't a private file of yours, so Ardia ignores it."
+                )),
+            };
+        }
+        crate::opened_file::Opened::Failed(error) => {
             return Loaded {
                 entries: Vec::new(),
                 problem: Some(format!("Couldn't read {FILE_NAME} ({error}).")),
@@ -73,8 +81,7 @@ pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
             )),
         };
     }
-    let parsed = std::fs::read(&path)
-        .ok()
+    let parsed = crate::opened_file::read_limited(file, MAX_BYTES)
         .and_then(|bytes| serde_json::from_slice::<Vec<StoredApproval>>(&bytes).ok());
     match parsed {
         Some(entries) => {

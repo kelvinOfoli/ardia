@@ -1,0 +1,1 @@
+Counted when officialUpdate.ts's JS comparison threw or met an unlisted manifest key; GPUI compares typed manifests, so there is no unknown result.

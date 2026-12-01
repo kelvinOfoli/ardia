@@ -425,17 +425,22 @@ pub fn disk_name(url: &str) -> String {
 pub fn read_cached(dir: &Path, url: &str, now: SystemTime) -> Option<Vec<u8>> {
     ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
     let path = dir.join(disk_name(url));
-    let meta = std::fs::metadata(&path).ok()?;
+    let crate::opened_file::Opened::File(file, meta) =
+        crate::opened_file::open(&path, crate::opened_file::Links::Refuse)
+    else {
+        return None;
+    };
     let fresh = meta
         .modified()
         .ok()
         .map(|at| now.duration_since(at).unwrap_or(Duration::ZERO))
         .is_some_and(|age| age < DISK_ICON_TTL);
-    if !fresh || meta.len() > (MAX_ICON_BYTES + MAX_ICON_URL + 1) as u64 {
-        let _ = std::fs::remove_file(&path);
+    let limit = (MAX_ICON_BYTES + MAX_ICON_URL + 1) as u64;
+    if !fresh || !meta.is_file() || meta.len() > limit {
+        crate::opened_file::remove_if_unchanged(&path, &meta);
         return None;
     }
-    let stored = std::fs::read(&path).ok()?;
+    let stored = crate::opened_file::read_limited(file, limit)?;
     let body = stored.strip_prefix(url.as_bytes())?.strip_prefix(b"\n")?;
     (!body.is_empty()).then(|| body.to_vec())
 }
@@ -589,6 +594,42 @@ pub(crate) mod tests {
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(bytes)
         )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cached_icon_that_is_not_a_regular_file_is_dropped_without_waiting_on_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://site.example/favicon.ico";
+        let entry = dir.path().join(disk_name(url));
+        let c_entry = std::ffi::CString::new(entry.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_entry.as_ptr(), 0o600) }, 0);
+        let (done, read) = mpsc::channel();
+        let folder = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _ = done.send(read_cached(&folder, url, SystemTime::now()));
+        });
+        let got = read
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the read returns without waiting for a writer");
+        assert_eq!(got, None);
+        assert!(
+            std::fs::symlink_metadata(&entry).is_err(),
+            "the entry that isn't an icon is removed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cached_icon_is_never_read_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://site.example/favicon.ico";
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, format!("{url}\nnot an icon of ours")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join(disk_name(url))).unwrap();
+        assert_eq!(read_cached(dir.path(), url, SystemTime::now()), None);
+        assert!(elsewhere.exists(), "the file behind the link is left alone");
     }
 
     #[test]

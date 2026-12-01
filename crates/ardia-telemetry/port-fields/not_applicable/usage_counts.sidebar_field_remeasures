@@ -1,0 +1,1 @@
+React Native measureInWindow re-anchoring of the sidebar field (AddressBar.tsx); GPUI lays out every frame and measures nothing.

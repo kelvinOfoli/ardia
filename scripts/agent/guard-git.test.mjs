@@ -657,12 +657,14 @@ test("a passing Agent check run in this Mac's shared CI status cache counts with
   mkdirSync(join(fixture.base, "gh"), { recursive: true });
   commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn from_the_shared_cache() {}\n");
   const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
-  const cache = join(fixture.base, "ci-cache", "ardia-browser--ardia");
+  const cache = join(fixture.base, "ci-cache", "ardia-browser--ardia@0123456789ab");
+  const olderCode = join(fixture.base, "ci-cache", "ardia-browser--ardia");
   mkdirSync(cache, { recursive: true });
+  mkdirSync(olderCode, { recursive: true });
   writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
   const title = `agent-check ${pushed} slottest-1-2: scripts/gpui-checks.sh --crates all fmt clippy test schema`;
-  const cached = (conclusion, status = "completed", age = 0) =>
-    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title, fetched_at: Date.now() / 1000 - age } } }));
+  const cached = (conclusion, status = "completed", age = 0, folder = cache) =>
+    writeFileSync(join(folder, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title, fetched_at: Date.now() / 1000 - age } } }));
   cached(null, "in_progress");
   assert.equal(pushWithGh(fixture), "blocked", "a run still going doesn't count");
   cached("failure");
@@ -677,6 +679,22 @@ test("a passing Agent check run in this Mac's shared CI status cache counts with
   const before = ghCalls(fixture).length;
   assert.equal(pushWithGh(fixture), "allowed");
   assert.doesNotMatch(ghCalls(fixture).slice(before), /4242|graphql/, "confirmed from the shared cache, with no GitHub call");
+  cached(null, "in_progress", 60, olderCode);
+  const beforeTwo = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "allowed", "a stale record from a poller running other code doesn't hide the fresher one");
+  assert.doesNotMatch(ghCalls(fixture).slice(beforeTwo), /4242|graphql/);
+  rmSync(cache, { recursive: true, force: true });
+  cached("success", "completed", 0, olderCode);
+  const beforeOlder = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "allowed", "a cache kept by a poller from other code still counts");
+  assert.doesNotMatch(ghCalls(fixture).slice(beforeOlder), /4242|graphql/);
+  const record = (folder, conclusion, updatedAt, age) => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status: "completed", conclusion, head_branch: "main", display_title: title, updated_at: updatedAt, fetched_at: Date.now() / 1000 - age } } }));
+  };
+  record(cache, "failure", "2026-11-30T12:00:40Z", 30);
+  record(olderCode, "success", "2026-11-30T12:00:10Z", 10);
+  assert.equal(pushWithGh(fixture), "blocked", "a rerun's newer failure wins over an earlier success a poller wrote later");
 });
 
 function guardOutput(command) {

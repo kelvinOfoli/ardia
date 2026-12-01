@@ -7,7 +7,8 @@
   scripts/agent/ci-status --wait <pr> --until green|red|done [--head SHA] [--deadline SECS]
   scripts/agent/ci-status --run <id> --wait [--deadline SECS]     until that run completes
 
-Readers only read <cache>/<owner>--<repo>/status.json (cache: ~/.cache/ardia-ci, or AC_CI_CACHE). The first reader of
+Readers only read <cache>/<owner>--<repo>@<code>/status.json (cache: ~/.cache/ardia-ci, or AC_CI_CACHE; <code> is a hash
+of this script, so a poller left running from other code never answers this copy's readers). The first reader of
 a repository on a Mac starts its one poller (`ci-status --serve`, held by a file lock, gone after 20 idle minutes);
 a reader that finds the poller gone starts it again. Every 60 s the poller makes one GraphQL call, for the 30 most
 recently updated open PRs and full checks and unresolved threads for up to 15 PRs readers asked about in the last 30
@@ -38,6 +39,7 @@ code, or a plain read while the API it needs is spent); 124 at the deadline.
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -46,6 +48,8 @@ import sys
 import time
 
 CACHE_ROOT = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
+with open(os.path.abspath(__file__), "rb") as own_source:
+    CODE = hashlib.sha1(own_source.read()).hexdigest()[:12]
 POLL = float(os.environ.get("AC_CI_POLL", "60"))
 IDLE_EXIT = float(os.environ.get("AC_CI_IDLE_EXIT", "1200"))
 WATCH_FOR = 1800
@@ -69,7 +73,7 @@ def repository():
 
 
 def cache_dir(repo):
-    return os.path.join(CACHE_ROOT, re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--")))
+    return os.path.join(CACHE_ROOT, re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--")) + "@" + CODE)
 
 
 class Paths:
