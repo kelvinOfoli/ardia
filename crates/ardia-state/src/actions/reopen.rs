@@ -449,8 +449,12 @@ impl Tx<'_> {
                 .map(|g| g.id.clone());
             match existing {
                 Some(group) => {
-                    if let Some(g) = self.group_mut(&group) {
-                        g.tab_ids.push(id.clone());
+                    let mut holders = groups::ancestors(&self.s.groups, group.as_str());
+                    holders.insert(0, group);
+                    for holder in holders {
+                        if let Some(g) = self.group_mut(&holder) {
+                            g.tab_ids.push(id.clone());
+                        }
                     }
                     if let Some(at) = index
                         && let Some(w) = self.window_mut(&window)

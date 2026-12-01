@@ -226,6 +226,56 @@ fn a_ten_thousand_deep_chain_restores_quickly_within_the_nesting_limit() {
 }
 
 #[test]
+fn a_reopened_tab_takes_its_old_place_in_a_nested_group_and_its_parents() {
+    for closed in 1..=2 {
+        let mut w = World::new();
+        let win = w.open();
+        let a = w.open_tab(&win, "a.com");
+        let b = w.open_tab(&win, "b.com");
+        let c = w.open_tab(&win, "c.com");
+        let d = w.open_tab(&win, "d.com");
+        let e = w.open_tab(&win, "e.com");
+        let members = [a.clone(), b.clone(), c.clone(), d.clone()];
+        let outer = group(&mut w, &[&a, &b, &c, &d], "Outer");
+        let inner = group(&mut w, &[&b, &c], "Inner");
+        let before = w.order(&win);
+        w.close(&[&members[closed]]);
+        w.act(Action::ReopenClosed {
+            window: Some(win.clone()),
+        });
+        let back = w.active(&win);
+        let swap = |ids: &[ardia_state::TabId]| {
+            ids.iter()
+                .map(|id| {
+                    if *id == members[closed] {
+                        back.clone()
+                    } else {
+                        id.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            w.state.groups[&inner].tab_ids,
+            swap(&[b.clone(), c.clone()]),
+            "inner order after reopening member {closed}"
+        );
+        assert_eq!(
+            w.state.groups[&outer].tab_ids,
+            swap(&members),
+            "outer order after reopening member {closed}"
+        );
+        assert_eq!(
+            w.order(&win),
+            swap(&before),
+            "window order after reopening member {closed}"
+        );
+        assert_eq!(w.order(&win).last(), Some(&e));
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
 fn a_group_never_nests_past_the_limit() {
     let mut w = World::new();
     let win = w.open();
