@@ -101,13 +101,14 @@ export function GeneralPane() {
 
 export function TabsPane() {
   const interval = usePreferences((p) => p.autoArchiveInterval);
-  const grid = useDeckGrid();
+  const material = usePreferences((p) => p.materialYou);
+  const grid = useDeckGrid() && !material;
   const incognito = useIncognito();
   return (
     <Pane title="Tabs">
-      <Group header="Tab view" footer={TABS_STYLE_FOOTER}>
-        <CheckRow title="Stack" checked={!grid} divider onPress={() => setDeckGrid(false, !incognito)} />
-        <CheckRow title="Grid" checked={grid} divider={false} onPress={() => setDeckGrid(true, !incognito)} />
+      <Group header="Tab view" footer={material ? "Grid is available with Material You off." : TABS_STYLE_FOOTER}>
+        <CheckRow title="Stack" checked={!grid} disabled={material} divider onPress={() => setDeckGrid(false, !incognito)} />
+        <CheckRow title="Grid" checked={grid} disabled={material} divider={false} onPress={() => setDeckGrid(true, !incognito)} />
       </Group>
       <Group header="Clean up" footer="Moves tabs you haven't used in this long to the Archive.">
         <PickerRow title="Archive inactive tabs" options={INTERVALS} selected={interval} onSelect={setArchiveInterval} />

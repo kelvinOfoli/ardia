@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import { refreshSettings } from "../../state/settings/actions";
 import { useSettingsNav, type SettingsRoute } from "../../state/settings/hooks";
@@ -11,6 +11,8 @@ import { SearchEnginePage, SiteSettingsPage } from "./SitePages";
 import { SyncConnect } from "../sync/SyncConnect";
 import { SyncScan } from "../sync/SyncScan";
 import { haptics } from "../../state/app/haptics";
+import { countUsage } from "../../state/telemetry/telemetry";
+import { useTabs } from "../../state/tabs/store";
 import { setConnectPhrase } from "../../state/sync/connectDraft";
 import { SyncPage } from "../sync/SyncPage";
 import { DefaultBrowserPage } from "./DefaultBrowserPage";
@@ -20,7 +22,7 @@ import { ExpoSettingsStack } from "./ExpoSettingsStack";
 import { BrowseForMePage } from "./BrowseForMePage";
 import { PageSummaryPage } from "./PageSummaryPage";
 import { ExperimentalPane, GeneralPane, SearchPane, TabsPane } from "./SettingsPanes";
-import { DesignProvider, rolesFor, settingsBarInk, useDesign, useTheme } from "../ui";
+import { DesignProvider, rolesFor, settingsBarInk, SheetHiddenContext, useDesign, useTheme } from "../ui";
 import { SettingsFormColorsContext } from "./SettingsKit";
 import { SettingsPageOpenedContext } from "./settingsOpened";
 
@@ -113,23 +115,29 @@ const shownPageOf = (open: boolean, stack: readonly SettingsRoute[]): ShownPage 
   return route ? { key: `${stack.length}:${settingsRouteKey(route)}`, route } : null;
 };
 
+const WARM_ROOT: ShownPage = shownPageOf(true, [{ page: "root" }])!;
+
 function HandBuiltSettings({ material }: { material: boolean }) {
   const dark = useTheme().dark;
   const form = material ? null : { ...rolesFor(dark), formAccent: (dark ? settingsBarInk.dark : settingsBarInk.light).tint };
   const open = useSettingsNav((s) => s.open);
-  const generation = useSettingsNav((s) => s.generation);
   const stack = useSettingsNav((s) => s.stack);
+  const [mountedOnOpen] = useState(() => !material && useSettingsNav.getState().open && !useTabs.getState().incognito);
+  useEffect(() => {
+    if (mountedOnOpen) countUsage("settings_opened_cold");
+  }, [mountedOnOpen]);
   useEffect(() => {
     if (open) void refreshSettings();
   }, [open]);
   const latest = shownPageOf(open, stack);
-  const [lastShown, setLastShown] = useState<ShownPage | null>(latest);
-  if (latest && latest.key !== lastShown?.key) setLastShown(latest);
-  const shown = latest ?? lastShown;
-  if (!shown) return null;
+  const [lastShown, setLastShown] = useState<ShownPage>(latest ?? WARM_ROOT);
+  const sheetHidden = useContext(SheetHiddenContext);
+  if (latest && latest.key !== lastShown.key) setLastShown(latest);
+  else if (!latest && sheetHidden && lastShown.key !== WARM_ROOT.key) setLastShown(WARM_ROOT);
+  const shown = latest ?? (sheetHidden ? WARM_ROOT : lastShown);
   return (
     <View testID="settingsStack" style={StyleSheet.absoluteFill}>
-      <View key={`${generation}:${shown.key}`} testID="settingsPage" style={StyleSheet.absoluteFill}>
+      <View key={shown.key} testID="settingsPage" style={StyleSheet.absoluteFill}>
         <SettingsFormColorsContext.Provider value={form}>
           <SettingsPageOpenedContext.Provider value={latest?.key === shown.key}>
             <SettingsPageFor route={shown.route} />

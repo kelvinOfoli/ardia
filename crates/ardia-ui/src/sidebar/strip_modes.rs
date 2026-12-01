@@ -551,8 +551,7 @@ pub fn user_scrolled(
                     return None;
                 }
                 let at = -crate::scale::points(scroll.offset().x);
-                let max = -crate::scale::points(scroll.max_offset().x);
-                let max = max.max(0.0);
+                let max = max_scroll(&scroll);
                 let x = whole_tab_offset(&s.snap_lefts, at, max);
                 ((x - at).abs() >= 0.5).then_some(x)
             });
@@ -565,6 +564,10 @@ pub fn user_scrolled(
         });
     })
     .detach();
+}
+
+pub fn max_scroll(scroll: &ScrollHandle) -> f32 {
+    crate::scale::points(scroll.max_offset().x).max(0.0)
 }
 
 pub fn cancel_snap(window: &WindowId) {

@@ -2508,6 +2508,89 @@ mod official_updates_flow {
         );
         service.stop_all();
     }
+
+    fn approve_as_bundled(service: &PluginService, text: &str) -> String {
+        let data = &service.folders().data_dir;
+        let mut records = read_records(data);
+        let bundled = crate::plugins::records::approval_hash(
+            text,
+            crate::plugins::folders::BUNDLED_FOLDER_ID,
+        );
+        let record = records.get_mut("kit").expect("kit's record");
+        record.approved = Some(bundled.clone());
+        record.previous = None;
+        crate::plugins::records::write_records(data, &records).unwrap();
+        bundled
+    }
+
+    fn migrations() -> u64 {
+        ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+            .get("official_migrations_kept")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn an_approval_of_the_bundled_copy_keeps_an_update_that_asks_for_more() {
+        let _started = crate::telemetry::test_client::start(true);
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", r#","permissions":{"storage":true}"#);
+        let (service, next_sha) = installed_then_pinned(dir.path(), &next);
+        let bundled = approve_as_bundled(
+            &service,
+            &manifest("kit", "1.1.0", r#","permissions":{"storage":true}"#),
+        );
+        migrations();
+        service.start();
+        wait_for(|| {
+            service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
+        });
+        assert!(
+            PluginHost::consent(service.as_ref()).is_none(),
+            "no review asked"
+        );
+        let record = read_records(&service.folders().data_dir)["kit"].clone();
+        assert_eq!(
+            record.approved,
+            Some(crate::plugins::records::approval_hash(
+                &manifest("kit", "1.1.0", r#","permissions":{"storage":true}"#),
+                &crate::plugins::official::folder_id(&next_sha),
+            ))
+        );
+        assert_eq!(record.previous, Some(bundled));
+        assert_eq!(migrations(), 1);
+        assert!(service.settings_detail("kit").unwrap().active);
+        service.stop_all();
+    }
+
+    #[test]
+    fn an_approval_of_the_bundled_copy_turns_the_same_installed_copy_on() {
+        let _started = crate::telemetry::test_client::start(true);
+        let dir = tempfile::tempdir().unwrap();
+        let first = archive("1.0.0", "");
+        let (service, _) = installed_then_pinned(dir.path(), &first);
+        approve_as_bundled(&service, &manifest("kit", "1.0.0", ""));
+        migrations();
+        service.start();
+        wait_for(|| service.settings_detail("kit").is_some_and(|d| d.active));
+        assert_eq!(migrations(), 1);
+        let other = approve_as_bundled(&service, &manifest("kit", "0.9.0", ""));
+        service.stop_all();
+        let again = PluginService::new(service.folders().clone(), Arc::new(FakeEnv::default()));
+        migrations();
+        again.start();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !again.settings_detail("kit").unwrap().active,
+            "another text's approval"
+        );
+        assert_eq!(
+            read_records(&again.folders().data_dir)["kit"].approved,
+            Some(other)
+        );
+        assert_eq!(migrations(), 0);
+        again.stop_all();
+    }
 }
 
 mod program_links {

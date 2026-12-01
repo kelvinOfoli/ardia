@@ -1,6 +1,7 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_storage_clears.h"
 
 #include <cmath>
 #include <string_view>
@@ -85,6 +86,9 @@ AC_PROFILE_CALL(ac_browsing_data_clear) {
   const double since = call.Double("since");
   if (std::isfinite(since) && since > 0) {
     begin = base::Time::FromMillisecondsSinceUnixEpoch(since);
+  }
+  if (mask & content::BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE) {
+    ardia::StateFor<ardia::StorageClears>(call.profile()).ClearedEverySite();
   }
   content::BrowsingDataRemover* remover =
       call.profile()->GetBrowsingDataRemover();

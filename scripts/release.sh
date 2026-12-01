@@ -101,7 +101,7 @@ if [ "$mac_app" = gpui ] && [ "$phase" != sign ]; then
   fi
   [ -n "${ARDIACORE_FRAMEWORK_ENGINE:-}" ] || die "the GPUI app is built against a prebuilt engine: set ARDIACORE_FRAMEWORK_ENGINE with ARDIACORE_FRAMEWORK, or neither"
   bundler_help="$("$gpui_tree/scripts/build-gpui-macos.sh" --help 2>&1 || true)"
-  for flag in --release --framework --out --skip-build --print-framework; do
+  for flag in --release --brand --framework --out --skip-build --print-framework; do
     grep -q -- "$flag" <<<"$bundler_help" || die "the port's scripts/build-gpui-macos.sh has no $flag: $gpui_tree isn't a port this release path can build"
   done
 fi
@@ -192,6 +192,11 @@ if [ "$phase" != build ]; then
         || die "the port commit $port_sha has no packages/ardiacore/prebuilt-engines.tsv"
     fi
     [ -f "$engine_table" ] || die "no engine table at $engine_table"
+    if ! awk -v t="$engine_tree" '$1 == t { found = 1 } END { exit !found }' "$engine_table" \
+      && awk -v t="$engine_tree" '$1 == t { found = 1 } END { exit !found }' "$ardiacore/prebuilt-engines.tsv"; then
+      echo "engine: the port commit's table predates ${engine_tree:0:12}'s row; using the release commit's"
+      engine_table="$ardiacore/prebuilt-engines.tsv"
+    fi
   fi
   read -r engine_release engine_built <<<"$(awk -v t="$engine_tree" '$1 == t { print $2, ($4 == "" ? $1 : $4); exit }' "$engine_table")"
   { [ "$rc" = 1 ] && [ "$mac_app" = react-native ]; } || [ -n "$engine_release" ] \

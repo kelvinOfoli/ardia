@@ -254,8 +254,20 @@ impl PendingRequests {
         &'static self,
         decode: impl FnOnce(Completion) -> EngineResult<T> + Send + 'static,
     ) -> (u64, Reply<T>) {
+        self.register_owned_reply(0, decode)
+    }
+
+    pub fn register_owned_reply<T: Send + 'static>(
+        &'static self,
+        owner: u64,
+        decode: impl FnOnce(Completion) -> EngineResult<T> + Send + 'static,
+    ) -> (u64, Reply<T>) {
         let (responder, mut reply) = Reply::channel();
-        let id = self.register(move |completion| responder.send(decode(completion)));
+        let id = self.register_owned(
+            owner,
+            Box::new(move |completion| responder.send(decode(completion))),
+            None,
+        );
         reply.registration = Some((self, id));
         (id, reply)
     }
@@ -313,6 +325,25 @@ impl PendingRequests {
                     }
                     Some(entry.waiter)
                 })
+                .collect()
+        };
+        cancel_each(drained)
+    }
+
+    pub fn cancel_owned(&self, owner: u64) -> usize {
+        let drained: Vec<Waiter> = {
+            let mut waiting = self.waiting.lock();
+            #[expect(
+                clippy::needless_collect,
+                reason = "the ids are collected so the map can be mutated while they are walked"
+            )]
+            let ids: Vec<u64> = waiting
+                .iter()
+                .filter(|(_, entry)| entry.owner == owner)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| waiting.remove(&id).map(|entry| entry.waiter))
                 .collect()
         };
         cancel_each(drained)

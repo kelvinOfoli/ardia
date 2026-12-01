@@ -343,6 +343,15 @@ impl NativeViews {
             .and_then(|owned| owned.corners)
     }
 
+    pub fn view_of(&self, tab: &TabId, owner: WindowId, cx: &App) -> Option<NativeView> {
+        let pointer = self.slots.get(&(tab.clone(), false))?;
+        cx.try_global::<NativeOwners>()?
+            .views
+            .get(pointer)
+            .filter(|owned| owned.window == owner)
+            .map(|owned| owned.view.clone())
+    }
+
     pub fn owner_of(handle: NativeViewHandle, cx: &App) -> Option<WindowId> {
         cx.try_global::<NativeOwners>()?
             .views

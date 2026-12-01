@@ -849,6 +849,12 @@ impl BrowserWindowView {
             Command::CloseTab if arg.is_none() && self.panel.is_open() && !self.panel.is_hero() => {
                 self.close_panel(window, cx)
             }
+            Command::CloseTab
+                if arg.is_none() && self.state.shown_peek(window_id.as_str()).is_some() =>
+            {
+                ardia_telemetry::counts::count("close_tab_closed_peek");
+                self.dispatch(Action::ClosePeek { window: window_id }, window, cx)
+            }
             Command::CloseTab if self.selected_tabs().len() > 1 => {
                 let tabs = self.selected_tabs();
                 ardia_telemetry::counts::count("selection_close_keys");
@@ -1038,6 +1044,7 @@ impl BrowserWindowView {
                         {
                             self.host.remember_tab_picture(tab);
                         }
+                        self.take_keyboard_for_switcher(window, cx);
                         cx.notify()
                     }
                     _ => cx.notify(),

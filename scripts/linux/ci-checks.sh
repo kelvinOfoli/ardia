@@ -78,6 +78,7 @@ if [ "$part" != engine ]; then
   start linux-test-host pnpm --filter @ardia/desktop test:host
   start linux-test-symbols pnpm --filter @ardia/desktop test:symbols
   start linux-test-graph pnpm --filter @ardia/desktop test:graph
+  start web-glass-overlays node --test packages/demo/scripts/liquid-glass-overlay.test.mjs
   start linux-acceptance-self-test pnpm --filter @ardia/desktop acceptance:self-test
   start linux-build pnpm --filter @ardia/desktop build
   start desktop-build-win pnpm --filter @ardia/desktop build:win

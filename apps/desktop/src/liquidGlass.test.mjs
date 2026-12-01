@@ -209,7 +209,7 @@ globalThis.getComputedStyle = (element) => {
   if (element === body) snapshotWalks++;
   if (element?.tagName === "BODY" || element?.tagName === "DIV") colourReads++;
   return new Proxy(
-    { borderTopLeftRadius: "8px", backgroundColor: "rgb(120, 60, 90)", color: "rgb(0, 0, 0)", position: "static", display: "block", visibility: "visible", opacity: "1", overflow: "visible", zIndex: "auto", pointerEvents: "none", colorScheme: "light", backgroundImage: "none", borderTopWidth: "0px", borderTopStyle: "none", clipPath: "none", backgroundClip: "border-box" },
+    { borderTopLeftRadius: "8px", backgroundColor: "rgb(120, 60, 90)", color: "rgb(0, 0, 0)", position: "static", display: "block", visibility: "visible", opacity: "1", overflow: "visible", zIndex: "auto", pointerEvents: "none", colorScheme: "light", backgroundImage: "none", borderTopWidth: "0px", borderTopStyle: "none", clipPath: "none", backgroundClip: "border-box", ...element?.computed },
     { get: (target, key) => (key in target ? target[key] : "none") },
   );
 };
@@ -389,6 +389,118 @@ test("a backdrop change re-reads the surface colour and retakes the page picture
   assert.ok(colourReads > reads, "the surface colour is read again");
   assert.notEqual(backdropKeyOf({ tintColor: "#aa0000" }, true), backdropKeyOf({ tintColor: "#00aa00" }, true), "a new profile tint in the same appearance changes the key");
   glass.stop();
+});
+
+test("whatever paints in front of the glass stays out of its picture, so a closed menu or command panel leaves no ghost, while what is behind or beside it stays", (t) => {
+  const { glass, outer } = mountTile();
+  const readsOf = (element) => {
+    const read = element.getBoundingClientRect.bind(element);
+    const counter = { count: 0 };
+    element.getBoundingClientRect = () => (counter.count++, read());
+    return counter;
+  };
+  const shell = new FakeElement("div", { left: 0, top: 0, width: 800, height: 600 });
+  shell.computed = { position: "fixed" };
+  const backdrop = new FakeElement("div", { left: 0, top: 0, width: 800, height: 600 });
+  backdrop.computed = { position: "fixed" };
+  const backdropRow = new FakeElement("div", { left: 0, top: 40, width: 400, height: 30 });
+  backdrop.appendChild(backdropRow);
+  outer.remove();
+  const shellBehind = new FakeElement("div", { left: 0, top: 30, width: 400, height: 100 });
+  shell.appendChild(shellBehind);
+  shell.appendChild(outer);
+  const panel = new FakeElement("div", { left: 10, top: 30, width: 240, height: 200 });
+  panel.computed = { position: "absolute" };
+  const panelRow = new FakeElement("div", { left: 15, top: 50, width: 230, height: 22 });
+  panel.appendChild(panelRow);
+  const neighbour = new FakeElement("div", { left: 84, top: 40, width: 60, height: 40 });
+  neighbour.computed = { position: "absolute" };
+  const neighbourFace = new FakeElement("div", { left: 90, top: 46, width: 48, height: 28 });
+  neighbour.appendChild(neighbourFace);
+  shell.appendChild(panel);
+  shell.appendChild(neighbour);
+  const menu = new FakeElement("div", { left: 10, top: 30, width: 240, height: 200 });
+  menu.computed = { position: "fixed", zIndex: "10000" };
+  const menuRow = new FakeElement("div", { left: 15, top: 50, width: 230, height: 22 });
+  menu.appendChild(menuRow);
+  body.children.unshift(backdrop);
+  backdrop.parentElement = body;
+  body.appendChild(shell);
+  body.appendChild(menu);
+  t.after(() => {
+    glass.stop();
+    for (const element of [backdrop, menu, shell]) element.remove();
+  });
+  const reads = { shellBehind: readsOf(shellBehind), neighbour: readsOf(neighbourFace), backdrop: readsOf(backdropRow), panel: readsOf(panelRow), menu: readsOf(menuRow) };
+  invalidateLiquidGlass();
+  runFrames();
+  assert.ok(reads.shellBehind.count > 0, "the window the glass sits in is still painted behind it");
+  assert.ok(reads.neighbour.count > 0, "a positioned tile beside the glass is still painted around it");
+  assert.equal(reads.panel.count, 0, "a panel laid over the glass after it, as the command bar is, is not painted into its picture");
+  assert.equal(reads.menu.count, 0, "the menu above the glass is not painted into its picture");
+  assert.equal(reads.backdrop.count, 0, "a fixed backdrop is still left out, as it was");
+});
+
+test("paint order, not document order, decides what is in front of the glass: a later layer stacked lower stays behind it and an earlier one stacked higher is left out", (t) => {
+  const { glass, outer } = mountTile();
+  const readsOf = (element) => {
+    const read = element.getBoundingClientRect.bind(element);
+    const counter = { count: 0 };
+    element.getBoundingClientRect = () => (counter.count++, read());
+    return counter;
+  };
+  const shell = new FakeElement("div", { left: 0, top: 0, width: 800, height: 600 });
+  const raised = new FakeElement("div", { left: 10, top: 30, width: 240, height: 120 });
+  raised.computed = { position: "absolute", zIndex: "5" };
+  const raisedRow = new FakeElement("div", { left: 15, top: 50, width: 230, height: 22 });
+  raised.appendChild(raisedRow);
+  outer.remove();
+  outer.computed = { position: "absolute", zIndex: "2" };
+  const lowered = new FakeElement("div", { left: 0, top: 30, width: 300, height: 100 });
+  lowered.computed = { position: "absolute", zIndex: "0" };
+  const loweredRow = new FakeElement("div", { left: 5, top: 50, width: 290, height: 22 });
+  lowered.appendChild(loweredRow);
+  shell.appendChild(raised);
+  shell.appendChild(outer);
+  shell.appendChild(lowered);
+  body.appendChild(shell);
+  t.after(() => {
+    glass.stop();
+    shell.remove();
+  });
+  const reads = { raised: readsOf(raisedRow), lowered: readsOf(loweredRow) };
+  invalidateLiquidGlass();
+  runFrames();
+  assert.ok(reads.lowered.count > 0, "a layer later in the document but stacked below the glass is painted behind it");
+  assert.equal(reads.raised.count, 0, "a layer earlier in the document but stacked above the glass is left out");
+});
+
+test("a fixed glass control, which the snapshot paints last, keeps the layers the main pass paints before it", (t) => {
+  const { glass, outer } = mountTile();
+  const readsOf = (element) => {
+    const read = element.getBoundingClientRect.bind(element);
+    const counter = { count: 0 };
+    element.getBoundingClientRect = () => (counter.count++, read());
+    return counter;
+  };
+  const shell = new FakeElement("div", { left: 0, top: 0, width: 800, height: 600 });
+  outer.remove();
+  outer.computed = { position: "fixed" };
+  const under = new FakeElement("div", { left: 0, top: 30, width: 300, height: 100 });
+  under.computed = { position: "absolute" };
+  const underRow = new FakeElement("div", { left: 5, top: 50, width: 290, height: 22 });
+  under.appendChild(underRow);
+  shell.appendChild(outer);
+  shell.appendChild(under);
+  body.appendChild(shell);
+  t.after(() => {
+    glass.stop();
+    shell.remove();
+  });
+  const reads = readsOf(underRow);
+  invalidateLiquidGlass();
+  runFrames();
+  assert.ok(reads.count > 0, "a layer painted in the main pass stays behind the fixed glass");
 });
 
 test("one surface whose upload fails falls back to CSS alone and the shared frame keeps drawing the rest", () => {

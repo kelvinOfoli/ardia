@@ -48,4 +48,23 @@ class ReactChildrenLayoutTest {
 
     @Test
     fun theDeckChromeFadeKeepsTheBarAtTheBottomWhenAndroidLaysItOutAgain() = keepsItsOnlyChildWhereReactPutIt(MotionView(activity, appContext))
+
+    @Test
+    fun theParkedDeckKeepsItsLayersWhereReactPutThemWhenAndroidLaysItOutAgain() {
+        val deck = DeckParkView(activity, appContext)
+        val backdrop = View(activity)
+        val cards = View(activity)
+        deck.addView(backdrop)
+        deck.addView(cards)
+        activity.setContentView(FrameLayout(activity).apply { addView(deck) })
+        placeLikeReact(deck, 0, 0, 1080, 2400)
+        placeLikeReact(backdrop, 0, 0, 1080, 2400)
+        placeLikeReact(cards, 0, 0, 1080, 2400)
+
+        deck.requestLayout()
+        placeLikeReact(deck, 0, 0, 1080, 2400)
+        deck.layout(0, 0, 1080, 2401)
+
+        assertEquals("ExpoView is a LinearLayout: its own layout pass put the cards beside the backdrop, one deck width to the right", listOf(0, 0, 1080, 2400), frame(cards))
+    }
 }

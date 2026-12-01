@@ -279,6 +279,35 @@ void Written(base::WeakPtr<Profile> profile,
           std::move(reply), counts));
 }
 
+bool NewerInBatch(const Imported& candidate, const Imported& held) {
+  if (candidate.dated != held.dated) {
+    return candidate.dated;
+  }
+  return candidate.cookie->CreationDate() >= held.cookie->CreationDate();
+}
+
+std::vector<Imported*> NewestOfEachCookie(std::vector<Imported>& cookies,
+                                          Counts& counts) {
+  std::map<std::string_view, std::vector<size_t>> by_domain;
+  std::vector<Imported*> newest;
+  for (Imported& imported : cookies) {
+    std::vector<size_t>& same_domain = by_domain[imported.cookie->Domain()];
+    auto held = std::ranges::find_if(same_domain, [&](size_t index) {
+      return imported.cookie->IsEquivalent(*newest[index]->cookie);
+    });
+    if (held == same_domain.end()) {
+      same_domain.push_back(newest.size());
+      newest.push_back(&imported);
+      continue;
+    }
+    ++counts.existing;
+    if (NewerInBatch(imported, *newest[*held])) {
+      newest[*held] = &imported;
+    }
+  }
+  return newest;
+}
+
 void WriteNew(base::WeakPtr<Profile> profile,
               std::vector<Imported> cookies,
               Existing existing,
@@ -294,8 +323,9 @@ void WriteNew(base::WeakPtr<Profile> profile,
     by_domain[cookie.Domain()].push_back(&cookie);
   }
   std::vector<Write> writes;
-  for (Imported& imported : cookies) {
-    std::vector<const net::CanonicalCookie*>& same_domain =
+  for (Imported* newest : NewestOfEachCookie(cookies, counts)) {
+    Imported& imported = *newest;
+    const std::vector<const net::CanonicalCookie*>& same_domain =
         by_domain[imported.cookie->Domain()];
     auto equivalent = std::ranges::find_if(
         same_domain, [&](const net::CanonicalCookie* other) {
@@ -303,7 +333,6 @@ void WriteNew(base::WeakPtr<Profile> profile,
         });
     if (equivalent == same_domain.end()) {
       writes.push_back({&imported, false, false});
-      same_domain.push_back(imported.cookie.get());
       continue;
     }
     if (existing != Existing::kReplaceOlder) {
@@ -320,7 +349,6 @@ void WriteNew(base::WeakPtr<Profile> profile,
     const bool same_site_kept =
         chromium_same_site && TakeSameSite(imported, *chromium_same_site);
     writes.push_back({&imported, true, same_site_kept});
-    *equivalent = imported.cookie.get();
   }
 
   base::RepeatingCallback<void(Outcome)> barrier =

@@ -1,6 +1,7 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_storage_clears.h"
 
 #include <memory>
 #include <optional>
@@ -124,12 +125,6 @@ GURL SiteOf(std::string_view spec) {
     return GURL();
   }
   return url::Origin::Create(url).GetURL();
-}
-
-std::string RegistrableDomainOf(const GURL& site) {
-  std::string domain = net::registry_controlled_domains::GetDomainAndRegistry(
-      site, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
-  return domain.empty() ? std::string(site.host()) : domain;
 }
 
 net::CookiePartitionKeyCollection PartitionsOf(const std::string& domain) {
@@ -388,6 +383,7 @@ AC_PROFILE_CALL(ac_site_data_clear, ardia::OffTheRecord::kAllow) {
         base::DictValue().Set("cookies", false).Set("storage", false));
   }
   const std::string domain = ardia::RegistrableDomainOf(site);
+  ardia::StateFor<ardia::StorageClears>(call.profile()).ClearedSite(domain);
   network::mojom::CookieManager* cookies =
       call.profile()->GetDefaultStoragePartition()
           ->GetCookieManagerForBrowserProcess();

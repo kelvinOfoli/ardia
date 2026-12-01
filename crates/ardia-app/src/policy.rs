@@ -225,10 +225,11 @@ impl AppCoordinator {
                     w.kind == WindowKind::Incognito
                         && bridge.profiles.engine_of(&w.profile_id) == profile
                 }
-                Some(ProfileOwner::Regular(profile)) => {
+                Some(ProfileOwner::Regular(owner)) => {
                     w.kind == WindowKind::Main
-                        && (&w.profile_id == profile
-                            || !state.view_tabs(w.id.as_str(), Some(profile)).is_empty())
+                        && (&w.profile_id == owner
+                            || bridge.profiles.engine_of(&w.profile_id) == profile
+                            || !state.view_tabs(w.id.as_str(), Some(owner)).is_empty())
                 }
             })?;
         bridge.windows.by_left(&window.id).copied()

@@ -1633,8 +1633,10 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
   The event is `contentBlocker.changed`.
 - **Hidden elements.** Hide Element, Hidden Elements on This Site and Settings' Hidden elements read and write the named
   profile's own uBlock Origin "My filters", as on macOS, so each isolated profile keeps its own; nothing copies them
-  between profiles. Only `host##selector` rules are hidden or listed: the C++ side checks the rule's shape and the bridge
-  page checks it again, along with the selector, before appending the new ones and turning the My filters list on.
+  between profiles. Only `host##selector` rules are hidden or listed. The C++ side (`HidingRule`) and the bridge page
+  (the Mac's `savedHidingRule`, then `querySelector`) each refuse on their own any rule the Mac refuses: a control
+  character, NEL, U+2028 or U+2029, `/*`, braces, or a selector that starts with `+`, `^` or a space. Then the bridge
+  appends the new ones and turns the My filters list on.
   Restoring drops the matching lines and reloads the lists. A private id reads and restores its original profile's rules,
   and hiding from a private window fails with `ERR_PROFILE_PRIVATE` (the shared UI keeps those rules in memory for the
   session). An empty `filters` answers `null` without reaching the blocker.

@@ -14,7 +14,7 @@ import { IDLE_TOAST_TOUCH, toastTouchDown, toastTouchDrag, toastTouchMove, toast
 import { FLOATING_BAR_PLACE, floatingBarCenter } from "../../lib/deckGeometry";
 import { activatesToast, dismissesToast, toastAnnouncement, toastDragReturn, toastSemantics } from "../../state/toasts/semantics";
 import { dismissToast, holdToast, tapToast, type Toast, type ToastAction, type ToastIcon, type ToastTile } from "../../state/toasts/store";
-import { browseLayout, chromeLayout, font, PlateSymbol, PlateText, press, space, stroke, SurfaceInkProvider, Symbol, tabsMotion, toastLayout, toastMotion, useDesign, useSurfaceInk, useTheme, type SymbolName, useReduceMotion } from "../ui";
+import { browseLayout, chromeLayout, concentricRadius, font, PlateSymbol, PlateText, press, space, stroke, SurfaceInkProvider, Symbol, tabsMotion, toastLayout, toastMotion, useDesign, useSurfaceInk, useTheme, type SymbolName, useReduceMotion } from "../ui";
 import { toastGesture, toastTileInk } from "./toastTokens";
 import { materialBarPill, materialBottomBar } from "../ui/materialTokens";
 import { IncognitoLook, rolesFor } from "../ui/theme";
@@ -406,7 +406,7 @@ const styles = StyleSheet.create({
     borderCurve: "continuous",
     overflow: "hidden",
   },
-  tile: { width: toastLayout.tile, height: toastLayout.tile, borderRadius: toastLayout.tileRadius, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  tile: { width: toastLayout.tile, height: toastLayout.tile, borderRadius: concentricRadius(toastLayout.radius, toastLayout.leadingPadding), borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   lines: { flex: 1, minWidth: 0, gap: toastLayout.textGap },
   title: { fontWeight: "600" },
   detail: { fontWeight: "400" },

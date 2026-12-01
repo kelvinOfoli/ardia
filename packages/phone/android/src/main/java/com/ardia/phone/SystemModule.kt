@@ -64,6 +64,11 @@ class SystemModule : Module() {
             PhoneExits.take(context)
         }
 
+        Function("passkeyEntitled") {
+            val context = appContext.reactContext ?: return@Function null
+            com.ardia.browser.PagePasskeys.entitled(context)
+        }
+
         Function("takePendingCounts") {
             val context = appContext.reactContext ?: return@Function emptyMap<String, Int>()
             PendingCounts.take(context)
