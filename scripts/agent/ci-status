@@ -18,10 +18,18 @@ every agent on the Mac together, instead of one polling loop each.
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
 cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
-partial list. --head waits for that head commit. One --deadline (default 540 s) covers the whole call. Exits: 0 when
-the PR or run is found (or the wait is met), 1 when a wait ends the other way (red while waiting for green, a run
-that didn't succeed), 2 when the cache can't answer (gh not signed in here, GitHub unreachable, or a record older
-than three polls), 124 at the deadline.
+partial list. --head waits for that head commit. One --deadline (default 540 s) covers the whole call.
+
+While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the poller stops calling that API until it
+resets and keeps polling the other; it pauses entirely only when both are spent. A wait that needs the spent API keeps
+waiting, since asking GitHub directly would fail too and every fallback would only dig the hole deeper; a plain read
+says when to retry. A wait gives up on the cache (exit 2) once its record has gone unrefreshed for its queue's turns
+plus three completed polls while the poller keeps writing.
+
+Exits: 0 when the PR or run is found (or the wait is met); 1 when a wait ends the other way (red while waiting for
+green, a run that didn't succeed); 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record
+older than three polls, a wait whose record goes unrefreshed as above, such as under a poller left running from older
+code, or a plain read while the API it needs is spent); 124 at the deadline.
 """
 import argparse
 import fcntl
@@ -208,7 +216,9 @@ def poll(paths, previous):
     previous = previous or {}
     old_prs = previous.get("prs", {})
     old_runs = previous.get("runs", {})
-    status = {"repo": paths.repo, "fetched_at": now, "errors": [], "failed": []}
+    status = {"repo": paths.repo, "fetched_at": now, "errors": [], "failed": [], "poll": previous.get("poll", 0) + 1}
+    limited = {api: until for api, until in previous.get("limited", {}).items() if until > now}
+    status["limited"] = limited
     tried = {key: at for key, at in previous.get("tried", {}).items() if now - at < WATCH_FOR}
     status["tried"] = tried
     status["prs"] = {key: value for key, value in old_prs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
@@ -217,6 +227,8 @@ def poll(paths, previous):
     for number in detailed:
         tried[f"pr-{number}"] = now
     try:
+        if "graphql" in limited:
+            raise RuntimeError("GitHub's GraphQL limit is spent; paused until it resets")
         data = gh("api", "graphql", "-f", f"query={query(paths.repo, detailed)}")["data"]
         status["graphql_cost"] = data["rateLimit"]["cost"]
         for node in data["recent"]["nodes"]:
@@ -230,6 +242,8 @@ def poll(paths, previous):
         status["errors"].append(f"graphql: {error}")
         status["failed"].append("graphql")
     try:
+        if "core" in limited:
+            raise RuntimeError("GitHub's REST limit is spent; paused until it resets")
         for run in gh("api", f"repos/{paths.repo}/actions/runs?per_page=50")["workflow_runs"]:
             status["runs"][str(run["id"])] = run_entry(run, now)
         older = [run_id for run_id in watched(paths, "run") if status["runs"].get(str(run_id), {}).get("fetched_at") != now]
@@ -246,7 +260,28 @@ def poll(paths, previous):
     except Exception as error:
         status["errors"].append(f"runs: {error}")
         status["failed"].append("runs")
+    limited.update(spent_limits(status["errors"], limited))
     return status
+
+
+def spent_limits(errors, already):
+    hit = {
+        kind
+        for kind, prefixes in (("graphql", ("graphql:",)), ("core", ("runs:", "run ")))
+        if any(error.startswith(prefixes) and "rate limit" in error.lower() for error in errors)
+    }
+    hit -= set(already)
+    if not hit:
+        return {}
+    try:
+        resources = gh("api", "rate_limit", timeout=20)["resources"]
+    except Exception:
+        resources = {}
+    found = {}
+    for api in hit:
+        budget = resources.get(api) or {}
+        found[api] = float(budget["reset"]) if budget.get("remaining") == 0 and budget.get("reset") else time.time() + 120
+    return found
 
 
 def serve(paths):
@@ -262,14 +297,18 @@ def serve(paths):
         if not os.path.isdir(paths.dir):
             return 0
         started = time.time()
-        write_status(paths, poll(paths, read_status(paths)))
+        status = poll(paths, read_status(paths))
+        write_status(paths, status)
         if os.environ.get("AC_CI_ONCE"):
             return 0
         try:
             idle_deadline = os.path.getmtime(paths.last_read) + IDLE_EXIT
         except OSError:
             return 0
-        time.sleep(max(1.0, POLL - (time.time() - started)))
+        pause = POLL - (time.time() - started)
+        if {"graphql", "core"} <= set(status["limited"]):
+            pause = min(max(pause, min(status["limited"].values()) - time.time() + 5), 1200.0)
+        time.sleep(max(1.0, pause))
     return 0
 
 
@@ -380,17 +419,28 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     interval = min(15.0, max(1.0, POLL / 4))
     started = time.time()
     writing_by = started + max(20.0, POLL + 15)
+    refreshed_poll = None
+    refreshed_at = None
+    counter_kind = None
     record = None
+    needs = "core" if watch_name.startswith("run-") else "graphql"
     while time.time() <= deadline_at + 0.5:
         now = time.time()
         touch(os.path.join(paths.watch, watch_name))
         touch(paths.last_read)
         ensure_poller(paths)
         status = read_status(paths)
-        current = bool(status) and now - status.get("fetched_at", 0) < STALE_AFTER
+        both_spent = bool(status) and {"graphql", "core"} <= {api for api, until in status.get("limited", {}).items() if until > now}
+        current = bool(status) and (now - status.get("fetched_at", 0) < STALE_AFTER or both_spent)
         if current:
             writing_by = now + STALE_AFTER
         record = pick(status) if status else None
+        kind = "poll" if status and "poll" in status else "time"
+        poll_number = status["poll"] if kind == "poll" else int(now / max(POLL, 1.0))
+        if status and (refreshed_poll is None or kind != counter_kind or (record and record.get("fetched_at") != refreshed_at)):
+            refreshed_poll = poll_number
+            refreshed_at = (record or {}).get("fetched_at")
+            counter_kind = kind
         if fresh(record, now):
             if not waiting:
                 return record, 0
@@ -401,12 +451,21 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
                 return record, 0
             if state != "pending":
                 return record, 1
+        elif current and status.get("limited", {}).get(needs, 0) > now:
+            refreshed_poll = poll_number
+            if not waiting:
+                reset = time.strftime("%H:%M", time.localtime(status["limited"][needs]))
+                print(f"ci-status: GitHub's API limit is spent until {reset}; asking GitHub directly would fail too", file=sys.stderr)
+                return status, 2
         elif current and lookup_failed(status, watch_name):
             return status, no_answer(status, what)
         elif not current and now >= writing_by:
             return status, no_answer(status, what)
         elif current and not waiting and now >= started + queue_polls(paths, watch_name) * POLL + 15:
             print(f"ci-status: {what} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
+            return None, 2
+        elif current and waiting and refreshed_poll is not None and poll_number - refreshed_poll >= queue_polls(paths, watch_name) + 2:
+            print(f"ci-status: the poller kept writing but never refreshed {what}; ask GitHub instead", file=sys.stderr)
             return None, 2
         if now >= deadline_at:
             return record, 124
