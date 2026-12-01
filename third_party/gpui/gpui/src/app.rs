@@ -903,6 +903,9 @@ enum PlatformOwnedDragState {
     RestoredInSourceWindow,
 }
 
+#[allow(missing_docs)]
+pub type FrameDemandListener = Rc<RefCell<Option<Rc<dyn Fn(AnyWindowHandle)>>>>;
+
 /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
 /// Other [Context] derefs to this type.
 /// You need a reference to an `App` to access the state of a [Entity].
@@ -964,6 +967,7 @@ pub struct App {
     pub(crate) element_arena: Rc<RefCell<Arena>>,
     /// Per-App event arena.
     pub(crate) event_arena: Arena,
+    pub(crate) frame_demand_listener: FrameDemandListener,
 
     // Drop globals last. We need to ensure all tasks owned by entities and
     // callbacks are marked cancelled at this point as this will also shutdown
@@ -1127,6 +1131,7 @@ impl App {
                 #[cfg(any(test, feature = "test-support", debug_assertions))]
                 name: None,
                 element_arena: Rc::new(RefCell::new(Arena::new(1024 * 1024))),
+                frame_demand_listener: FrameDemandListener::default(),
                 event_arena: Arena::new(1024 * 1024),
 
                 #[cfg(any(test, gpui_leak_detection))]
@@ -2825,6 +2830,11 @@ impl App {
         value: NewEntityListener,
     ) -> Subscription {
         self.new_entity_observers.insert(key, value)
+    }
+
+    #[allow(missing_docs)]
+    pub fn on_frame_demand(&mut self, listener: impl Fn(AnyWindowHandle) + 'static) {
+        *self.frame_demand_listener.borrow_mut() = Some(Rc::new(listener));
     }
 
     /// Arrange for the given function to be invoked whenever a view of the specified type is created.

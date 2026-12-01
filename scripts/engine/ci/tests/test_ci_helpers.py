@@ -3,6 +3,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -354,6 +355,71 @@ class PublishMarkTest(Scratch):
             r = self.run_mark(assets)
             self.assertNotIn("uploaded:", r.stderr, name)
             self.assertNotEqual(r.returncode, 0, name)
+
+
+class WindowsPinTest(Scratch):
+    HEX = {"x64": "1", "arm64": "2"}
+
+    def setUp(self):
+        super().setUp()
+        self.repo = CI.parents[2]
+        self.source = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.key = subprocess.run([str(self.repo / "engine/engine-key.sh"), "--platform", "win", self.source],
+                                  capture_output=True, text=True).stdout.strip()
+        self.tag = f"windows-engine-{self.key[:12]}"
+
+    def pin(self, cpus=("x64", "arm64"), markers=None, source=None, prerelease=True, size=9,
+            companions=(".sha256", ".published.json")):
+        assets = []
+        for cpu in cpus:
+            name = f"ardia-chromium-win-{cpu}.zip"
+            assets.append({"name": name, "state": "uploaded", "size": size, "digest": "sha256:" + self.HEX[cpu] * 64})
+            assets += [{"name": f"{name}{suffix}", "state": "uploaded", "size": 9} for suffix in companions]
+        release = self.tmp / "release.json"
+        release.write_text(json.dumps({"prerelease": prerelease, "draft": False, "assets": assets}))
+        for cpu in ("x64", "arm64"):
+            sha = (markers or {}).get(cpu, self.HEX[cpu] * 64)
+            (self.tmp / f"release.json.{cpu}").write_text(json.dumps({"sha256": sha}))
+        out = self.tmp / "prebuilt.json"
+        r = run(CI / "windows_pin.py", "--key", self.key, "--tag", self.tag, "--release-json", release,
+                "--source", source or self.source, "--repo", self.repo, "--out", out)
+        return r.stdout, out
+
+    def test_both_finished_engines_make_the_pin(self):
+        stdout, out = self.pin()
+        self.assertIn("written=true", stdout)
+        pin = json.loads(out.read_text())
+        self.assertEqual((pin["release"], pin["source"], pin["key"]), (self.tag, self.source, self.key))
+        self.assertEqual(pin["x64"], {"asset": "ardia-chromium-win-x64.zip", "sha256": "1" * 64})
+        self.assertEqual(pin["arm64"]["sha256"], "2" * 64)
+        self.assertRegex(pin["chromium"], r"^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$")
+
+    def test_the_chromium_version_comes_from_the_source_commit_not_the_checkout(self):
+        clone = self.tmp / "clone"
+        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(self.repo), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "checkout", "-q", self.source], check=True)
+        pins = clone / "scripts/windows/engine/helium-pins.ini"
+        seeded = re.search(r"^version\s*=\s*(\S+)", pins.read_text(), re.M).group(1)
+        pins.write_text(pins.read_text().replace(f"version = {seeded}", "version = 999.0.0.1", 1))
+        self.repo = clone
+        stdout, out = self.pin()
+        self.assertIn("written=true", stdout)
+        self.assertEqual(json.loads(out.read_text())["chromium"], seeded)
+
+    def test_a_missing_or_unfinished_engine_or_another_source_waits(self):
+        for name, kwargs in {
+            "arm64 missing": {"cpus": ("x64",)},
+            "marker for other bytes": {"markers": {"arm64": "c" * 64}},
+            "not a prerelease": {"prerelease": False},
+            "source of another key": {"source": "0" * 40},
+            "a tree for a source": {"source": subprocess.run(["git", "-C", str(self.repo), "rev-parse", f"{self.source}^{{tree}}"],
+                                                             capture_output=True, text=True).stdout.strip()},
+            "negative size": {"size": -1},
+            "no checksum": {"companions": (".published.json",)},
+        }.items():
+            stdout, out = self.pin(**kwargs)
+            self.assertIn("written=false", stdout, name)
+            self.assertFalse(out.exists(), name)
 
 
 class SnapshotIndexTest(Scratch):

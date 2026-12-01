@@ -1550,6 +1550,7 @@ impl MacWindow {
     fn draw_scene(&self, scene: &gpui::Scene) -> bool {
         if self.0.lock().keeps_drawables_parked() {
             let mut this = self.0.lock();
+            this.unpresented_frames = 0;
             let places_every_view = !this.deferred_presents.is_empty();
             let native_view_layout =
                 native_views::plan_layout(&this, scene, places_every_view, &[]);

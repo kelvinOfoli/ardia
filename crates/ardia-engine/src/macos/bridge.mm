@@ -2763,6 +2763,31 @@ extern "C" ArdiaBridgeStatus ardia_bridge_page_view(void *view, uint32_t query, 
   });
 }
 
+extern "C" ArdiaBridgeStatus ardia_bridge_page_frame(void *view, uint64_t *out_mark, bool *out_widget_hidden) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!out_mark || !out_widget_hidden) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    *out_mark = 0;
+    *out_widget_hidden = false;
+    Class pageView = PageViewClass();
+    if (!pageView) return ARDIA_BRIDGE_NOT_LOADED;
+    if (!view) return ARDIA_BRIDGE_OK;
+    NSView *target = (__bridge NSView *)view;
+    if (![target isKindOfClass:NSView.class]) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    NSView *widget = RenderViewIn(pageView, target);
+    if (!widget) return ARDIA_BRIDGE_OK;
+    *out_widget_hidden = widget.hidden;
+    uint64_t mark = 1469598103934665603ULL;
+    auto mix = [&mark](const void *pointer) { mark = (mark ^ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pointer))) * 1099511628211ULL; };
+    for (CALayer *tree in widget.layer.sublayers)
+      for (CALayer *content in tree.sublayers) {
+        mix((__bridge const void *)content);
+        mix((__bridge const void *)content.contents);
+      }
+    *out_mark = mark;
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
 extern "C" ArdiaBridgeStatus ardia_bridge_set_scroll_observer(bool enabled) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     gScrollObserverWanted = enabled;

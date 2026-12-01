@@ -2,20 +2,21 @@
 # Publishes the engine a main build packed, with the publishers the builders use, and prints the table row for
 # commit-tables.sh as row-<platform>=<row> (for $GITHUB_OUTPUT). Runs only in the engine-publish environment, from main.
 #
-#   publish.sh --platform mac-arm64|linux-x64|win-x64 --root <tree root> --dest <dir>
+#   publish.sh --platform mac-arm64|linux-x64|win-x64|win-arm64 --root <tree root> --dest <dir>
 #
 #   mac-arm64  scripts/publish-engine.sh: the engine-<key:12> prerelease, its symbols and source, and the
 #              prebuilt-engines.tsv row
 #   linux-x64  scripts/linux/publish-engine.sh --upload: the same prerelease's Linux assets and the
 #              prebuilt-engines-linux.tsv row
-#   win-x64    the windows-engine-x64-<key:12> prerelease with ardia-chromium-win-x64.zip and its SHA-256. prebuilt.json
-#              pins x64 and arm64 together and arm64 isn't built in CI yet, so its row only names the release for the
-#              tables pull request to mention
+#   win-x64    the windows-engine-<key:12> prerelease with ardia-chromium-win-x64.zip and its SHA-256
+#   win-arm64  the same prerelease's ardia-chromium-win-arm64.zip; commit-tables.sh pins prebuilt.json once both are
+#              there
 #
 # A key whose row is already in its table publishes nothing and prints no row. A key whose release already holds its
 # archive, every companion and the <archive>.published.json this script uploads last (naming the archive's SHA-256)
 # uploads nothing and prints the row from that asset's digest, so a rerun never replaces an asset a pending table row
-# names; any other state of an existing release stops the publish for a maintainer to look at. Only the row goes to stdout; every publisher's own output goes to stderr.
+# names; any other state of an existing release stops the publish for a maintainer to look at. Only the row goes to
+# stdout; every publisher's own output goes to stderr.
 set -euo pipefail
 platform="" root="" dest=""
 while [ $# -gt 0 ]; do
@@ -83,6 +84,16 @@ published_row() {
   exit 0
 }
 
+tag_has_key() {
+  local tag=$1 key=$2 tagged tagged_key
+  tagged=$(gh api "repos/$gh_repo/commits/refs/tags/$tag" --jq .sha)
+  git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null || git -C "$repo" fetch -q origin main
+  git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null ||
+    { echo "publish: $tag points at ${tagged:0:12}, which isn't a commit on main; check the tag by hand" >&2; exit 1; }
+  tagged_key=$("$repo/engine/engine-key.sh" --platform win "$tagged")
+  [ "$tagged_key" = "$key" ] || { echo "publish: $tag points at ${tagged:0:12}, whose Windows key isn't ${key:0:12}; check the tag by hand" >&2; exit 1; }
+}
+
 mark_published() {
   local tag=$1 asset=$2 sha=$3 release name marker
   shift 3
@@ -123,20 +134,24 @@ case "$platform" in
     row=$(tail -1 "$dest/publish.log")
     git -C "$repo" checkout -- "$table"
     ;;
-  win-x64)
+  win-x64 | win-arm64)
+    cpu=${platform#win-}
     key=$("$repo/engine/engine-key.sh" --platform win)
     [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["key"])' "$repo/scripts/windows/engine/prebuilt.json")" != "$key" ] || exit 0
-    zip=$dest/ardia-chromium-win-x64.zip
+    zip=$dest/ardia-chromium-win-$cpu.zip
     [ -f "$zip" ] || { echo "publish: no $zip (tree.sh package first)" >&2; exit 1; }
-    tag="windows-engine-x64-${key:0:12}" asset=$(basename "$zip")
+    tag="windows-engine-${key:0:12}" asset=$(basename "$zip")
     companions=("$asset.sha256")
+    ! gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 || tag_has_key "$tag" "$key"
     published_row "$key" "$tag" "$asset" "${companions[@]}" || true
-    sha=$(sha256sum "$zip" | awk '{ print $1 }')
-    echo "$sha  $(basename "$zip")" >"$zip.sha256"
+    sha=$(shasum -a 256 "$zip" | awk '{ print $1 }')
+    echo "$sha  $asset" >"$zip.sha256"
     gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 ||
       gh release create "$tag" -R "$gh_repo" --prerelease --latest=false --target "$(git -C "$repo" rev-parse HEAD)" \
-        --title "Windows x64 engine ${key:0:12}" \
-        --notes "Windows x64 engine for engine key $key (engine/engine-key.sh --platform win), built by Engine CI. prebuilt.json still needs the arm64 engine of the same key. Not an app release." >&2
+        --title "Windows engine ${key:0:12}" \
+        --notes "Windows x64 and arm64 engines for engine key $key (engine/engine-key.sh --platform win), built by Engine CI from $(git -C "$repo" rev-parse HEAD). scripts/windows/engine/prebuilt.json pins both once both are here. Not an app release." >&2 ||
+      gh release view "$tag" -R "$gh_repo" >/dev/null
+    tag_has_key "$tag" "$key"
     gh release upload "$tag" -R "$gh_repo" "$zip" "$zip.sha256" >&2
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     ;;

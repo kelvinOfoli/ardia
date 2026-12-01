@@ -1033,15 +1033,74 @@ impl AppCoordinator {
         self.boot_session();
     }
 
+    fn space_sharing_engine_profile(
+        &self,
+        owner: ProfileId,
+        engine_profile: Option<EngineProfileId>,
+        opener: Option<&TabId>,
+        window: &WindowId,
+    ) -> ProfileId {
+        let state = self.store.snapshot();
+        let candidates = opener
+            .and_then(|tab| state.tab(tab.as_str()))
+            .map(|tab| tab.profile_id.clone())
+            .into_iter()
+            .chain(state.window(window.as_str()).map(|w| w.profile_id.clone()));
+        let bridge = self.bridge.lock();
+        let shares = |profile: &ProfileId| {
+            *profile == owner
+                || engine_profile.is_some_and(|id| bridge.profiles.engine_of(profile) == Some(id))
+        };
+        let chosen = candidates.into_iter().find(|profile| shares(profile));
+        drop(bridge);
+        match chosen {
+            Some(chosen) => {
+                if chosen != owner {
+                    ardia_telemetry::counts::count("page_tabs_kept_in_their_space");
+                }
+                chosen
+            }
+            None => owner,
+        }
+    }
+
     fn open_window_for(
         &self,
         kind: WindowKind,
         known: Option<&Owner>,
         engine_profile: Option<EngineProfileId>,
     ) -> Option<(WindowId, Option<TabId>)> {
+        let profile = known.map(|known| match &known.owner {
+            ProfileOwner::Regular(owner) => {
+                let state = self.store.snapshot();
+                let focused = state
+                    .focus_order
+                    .first()
+                    .and_then(|window| state.window(window.as_str()))
+                    .map(|window| window.profile_id.clone());
+                let bridge = self.bridge.lock();
+                let front = focused
+                    .into_iter()
+                    .chain(std::iter::once(state.last_active_profile()))
+                    .find(|profile| {
+                        profile == owner
+                            || (engine_profile.is_some()
+                                && bridge.profiles.engine_of(profile) == engine_profile)
+                    });
+                drop(bridge);
+                match front {
+                    Some(front) if front != *owner => {
+                        ardia_telemetry::counts::count("page_windows_kept_in_their_space");
+                        front
+                    }
+                    _ => owner.clone(),
+                }
+            }
+            private => private.original().clone(),
+        });
         let outcome = match self.store.dispatch(Action::OpenWindow {
             kind,
-            profile: known.map(|known| known.owner.original().clone()),
+            profile,
             url: None,
             frame: None,
         }) {
@@ -1310,12 +1369,19 @@ impl AppCoordinator {
                 placeholder
             }
             _ => {
-                let profile = match owner {
-                    Some(ProfileOwner::Regular(profile)) => Some(profile),
-                    _ => None,
-                };
                 let opener_engine = opener;
                 let opener = opener.and_then(|opener| self.state_tab(opener));
+                let profile = match owner {
+                    Some(ProfileOwner::Regular(profile)) => {
+                        Some(self.space_sharing_engine_profile(
+                            profile,
+                            info.profile,
+                            opener.as_ref(),
+                            &state_window,
+                        ))
+                    }
+                    _ => None,
+                };
                 if let Some(opener) = opener.clone().filter(|_| link_opening_gated(disposition)) {
                     let pending = PendingLink {
                         window: state_window.clone(),

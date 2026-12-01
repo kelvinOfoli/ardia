@@ -691,6 +691,15 @@ impl TestAppContext {
         test_window(&self.app, window)
     }
 
+    #[allow(missing_docs)]
+    pub fn simulate_display_frame(&self, window: AnyWindowHandle) {
+        self.test_window(window)
+            .simulate_frame_request(crate::RequestFrameOptions {
+                require_presentation: true,
+                ..crate::RequestFrameOptions::default()
+            });
+    }
+
     /// Returns the native view that mouse input at `position` in `window` reaches, if any.
     pub fn hit_test_native_view(
         &self,

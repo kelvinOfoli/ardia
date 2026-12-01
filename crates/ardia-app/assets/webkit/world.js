@@ -191,14 +191,15 @@
     pipVideo = on ? video : null;
     post("pip", { active: on });
   };
-  document.addEventListener("enterpictureinpicture", (e) => pip(e.target, true), true);
-  document.addEventListener("leavepictureinpicture", (e) => pip(e.target, false), true);
+  document.addEventListener("enterpictureinpicture", (e) => e.isTrusted && pip(e.target, true), true);
+  document.addEventListener("leavepictureinpicture", (e) => e.isTrusted && pip(e.target, false), true);
   document.addEventListener(
     "webkitpresentationmodechanged",
-    (e) => e.target instanceof HTMLVideoElement && pip(e.target, e.target.webkitPresentationMode === "picture-in-picture"),
+    (e) => e.isTrusted && e.target instanceof HTMLVideoElement && pip(e.target, e.target.webkitPresentationMode === "picture-in-picture"),
     true,
   );
-  addEventListener("pagehide", () => {
+  addEventListener("pagehide", (e) => {
+    if (!e.isTrusted) return;
     if (pipVideo) {
       pipVideo = null;
       post("pip", { active: false, unloaded: true });
@@ -207,7 +208,7 @@
     post("media", { playing: false, muted });
     post("nowPlaying", null);
   });
-  addEventListener("pageshow", (e) => e.persisted && schedule());
+  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && schedule());
 
   let hovered = "";
   document.addEventListener(

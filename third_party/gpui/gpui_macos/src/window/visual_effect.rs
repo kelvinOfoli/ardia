@@ -793,6 +793,7 @@ mod tests {
                 intensity: 0.3,
                 seed: 7,
             }),
+            display_p3: true,
         }
     }
 
@@ -909,6 +910,42 @@ mod tests {
             assert!(!color_of(&stack.base).is_null());
             let frame: NSRect = msg_send![&*stack.grain, frame];
             assert_eq!(frame.size, NSSize::new(50., 30.));
+        }
+    }
+
+    fn gradient_space(harness: &Harness) -> String {
+        let stack = harness.view.layers.borrow();
+        let stack = stack.as_ref().expect("a layer stack");
+        let colors: Option<Retained<NSArray<AnyObject>>> =
+            unsafe { msg_send![&*stack.gradient, colors] };
+        let first = colors
+            .and_then(|colors| colors.firstObject())
+            .expect("the base gradient has colours");
+        let color: *const CGColor = Retained::as_ptr(&first).cast();
+        let space = CGColor::color_space(unsafe { color.as_ref() }).expect("a colour space");
+        objc2_core_graphics::CGColorSpace::name(Some(&space))
+            .expect("a named colour space")
+            .to_string()
+    }
+
+    #[test]
+    fn effect_layers_paint_their_gradients_in_the_colour_space_they_were_given() {
+        for (display_p3, space) in [
+            (false, "kCGColorSpaceExtendedSRGB"),
+            (true, "kCGColorSpaceExtendedDisplayP3"),
+        ] {
+            let mut harness = Harness::new();
+            let mut placement = panel(VisualEffectMaterial::Raw(29));
+            placement.layers = Some(Arc::new(VisualEffectLayers {
+                display_p3,
+                ..panel_layers()
+            }));
+            harness.apply(placement);
+            assert_eq!(
+                gradient_space(&harness),
+                space,
+                "a custom theme's sRGB colours stay sRGB in the hover sidebar"
+            );
         }
     }
 

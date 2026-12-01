@@ -101,7 +101,7 @@ if [ "$mac_app" = gpui ] && [ "$phase" != sign ]; then
   fi
   [ -n "${ARDIACORE_FRAMEWORK_ENGINE:-}" ] || die "the GPUI app is built against a prebuilt engine: set ARDIACORE_FRAMEWORK_ENGINE with ARDIACORE_FRAMEWORK, or neither"
   bundler_help="$("$gpui_tree/scripts/build-gpui-macos.sh" --help 2>&1 || true)"
-  for flag in --release --framework --out --skip-build --print-framework; do
+  for flag in --release --brand --framework --out --skip-build --print-framework; do
     grep -q -- "$flag" <<<"$bundler_help" || die "the port's scripts/build-gpui-macos.sh has no $flag: $gpui_tree isn't a port this release path can build"
   done
 fi

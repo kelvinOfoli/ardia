@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-import difflib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import difflib, fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+
+os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+os.environ["GIT_GRAFT_FILE"] = os.devnull
 
 PRE_PUSH = sys.argv[1:2] == ["--pre-push"]
+CHANGE_BASE = sys.argv[1:2] == ["--change-base"]
 if PRE_PUSH:
     command = "git push " + " ".join(sys.argv[2:3])
+    cwd = os.getcwd()
+elif CHANGE_BASE:
+    command = ""
     cwd = os.getcwd()
 else:
     try:
@@ -422,7 +429,7 @@ def blocked_names():
     return names
 
 
-for name in ([] if PRE_PUSH else blocked_names()[:1]):
+for name in ([] if PRE_PUSH or CHANGE_BASE else blocked_names()[:1]):
     print(
         f"Blocked: {name} in the shared checkout wipes other agents' uncommitted work. "
         "Undo your own hunks by editing the file; read an old version with `git show <rev>:<path>`; "
@@ -487,7 +494,7 @@ def old_agent_scripts():
     return found
 
 
-for top, relative in ([] if PRE_PUSH else old_agent_scripts()[:1]):
+for top, relative in ([] if PRE_PUSH or CHANGE_BASE else old_agent_scripts()[:1]):
     print(
         f"Blocked: {top}/{relative} is an old copy of an agent script. origin/main has a newer one, and an old copy "
         "misses the rules added since (cargo slots, the CI fallback, push records). Bring this worktree up to date "
@@ -536,10 +543,15 @@ def verified_commit(directory, name):
     return output_of(directory, "rev-parse", "--verify", "-q", f"{name}^{{commit}}")
 
 
+def branch_of(directory, source):
+    name = output_of(directory, "rev-parse", "--symbolic-full-name", source) or ""
+    return name[len("refs/heads/") :] if name.startswith("refs/heads/") else None
+
+
 def pushed_commits(directory, refspecs):
     if not refspecs:
         commit = verified_commit(directory, "HEAD")
-        return [commit] if commit else []
+        return [(commit, branch_of(directory, "HEAD"))] if commit else []
     commits = []
     for refspec in refspecs:
         source, _, destination = refspec.lstrip("+").partition(":")
@@ -547,7 +559,7 @@ def pushed_commits(directory, refspecs):
             continue
         commit = verified_commit(directory, source)
         if commit:
-            commits.append(commit)
+            commits.append((commit, branch_of(directory, source)))
     return commits
 
 
@@ -562,8 +574,8 @@ def merge_base(directory, commit):
     return output_of(directory, "merge-base", "origin/main", commit) or EMPTY_TREE
 
 
-def own_changes(directory, commit, inputs):
-    base = merge_base(directory, commit)
+def own_changes(directory, commit, inputs, base=None):
+    base = base or merge_base(directory, commit)
     found = git_in(directory, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, commit, "--", *inputs)
     if found.returncode != 0:
         lines = [line for line in found.stderr.split("\n") if line.strip()]
@@ -662,7 +674,7 @@ def checked_marker(directory):
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
-CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_-]|\\?,)+)*)$")
+CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_=-]|\\?,)+)*)$")
 
 
 CI_RUNS_CACHE = "gpui-checks-ci-runs.json"
@@ -802,7 +814,31 @@ def write_run_cache(path, runs):
         pass
 
 
-def ci_checked(top, inputs):
+CI_STEPS = ("fmt", "clippy", "test", "schema", "bundle")
+
+
+def ci_run_scope(words):
+    crates = "all"
+    index = 0
+    while index < len(words) and words[index].startswith("-"):
+        if words[index] == "--crates" and index + 1 < len(words):
+            crates = words[index + 1]
+            index += 2
+        elif words[index].startswith("--crates="):
+            crates = words[index][len("--crates=") :]
+            index += 1
+        elif words[index] == "--touched":
+            crates = None
+            index += 1
+        else:
+            return None
+    steps = words[index:]
+    if any(step not in CI_STEPS for step in steps):
+        return None
+    return crates, steps or list(CI_STEPS)
+
+
+def ci_checked(top, offline=False):
     git_dir = output_of(top, "rev-parse", "--path-format=absolute", "--git-dir")
     try:
         with open(os.path.join(git_dir, "gpui-checks-ci")) as record:
@@ -815,7 +851,7 @@ def ci_checked(top, inputs):
     runs = {run_id: cached[run_id] for run_id in ids if run_id in cached}
     shared = shared_ci_runs(top)
     runs.update({run_id: shared[run_id] for run_id in ids if run_id not in runs and run_id in shared})
-    missing = [run_id for run_id in ids if run_id not in runs]
+    missing = [] if offline else [run_id for run_id in ids if run_id not in runs]
     limited = False
     LOOKUP_PROBLEMS.clear()
     if missing:
@@ -838,21 +874,17 @@ def ci_checked(top, inputs):
         if not title:
             continue
         sha, words = title.group(1), title.group(2).replace("\\,", ",").split()
-        if "--record" in words:
+        scope = ci_run_scope(words)
+        if scope is None:
             continue
-        steps = [word for word in words if word in ("fmt", "clippy", "test", "schema", "bundle")]
-        if steps and not ("fmt" in steps and "clippy" in steps):
+        crates, steps = scope
+        if not ("fmt" in steps and "clippy" in steps):
             continue
         tested = set()
-        if not steps or "test" in steps:
-            crates = words[words.index("--crates") + 1] if "--crates" in words[:-1] else "all"
-            tested = {"all"} if crates == "all" else set() if crates == "none" else set(crates.split(","))
-        try:
-            changes = own_changes(top, sha, inputs)
-        except RuntimeError:
-            continue
-        found.append((tested, changes, sha))
-    unanswered = [run_id for run_id in ids if run_id not in runs]
+        if "test" in steps:
+            tested = {"all"} if crates == "all" else set() if crates in ("none", None) else set(crates.split(","))
+        found.append((tested, sha))
+    unanswered = [] if offline else [run_id for run_id in ids if run_id not in runs]
     unreachable = [detail for problem, detail in LOOKUP_PROBLEMS if problem == "unreachable"] if unanswered else []
     return found, limited and len(found) < len(ids), unreachable[-1] if unreachable else None
 
@@ -896,46 +928,188 @@ def log_skip(directory):
         pass
 
 
-def judge_commit(top, commit, inputs):
-    pushed = own_changes(top, commit, inputs)
-    touched = changed_paths(pushed)
-    if not touched:
+STACKED_BASE_KEY = "ardiaBase"
+VERIFIED_RECORD = "gpui-checks-verified"
+VERIFIED_KEEP = 1000
+VERIFIED_LINE = re.compile(r"^verified ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{16})$")
+
+
+def inputs_digest(inputs):
+    return hashlib.sha256("\0".join(sorted(inputs)).encode()).hexdigest()[:16]
+
+
+def is_ancestor(directory, older, newer):
+    return git_in(directory, "merge-base", "--is-ancestor", older, newer).returncode == 0
+
+
+def verified_record_path(directory):
+    common = output_of(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return os.path.join(common, VERIFIED_RECORD) if common else None
+
+
+def verified_commits(directory, inputs):
+    digest = inputs_digest(inputs)
+    try:
+        with open(verified_record_path(directory), encoding="utf-8", errors="replace") as record:
+            lines = record.read().split("\n")
+    except (OSError, TypeError):
+        return set()
+    return {found.group(1) for found in map(VERIFIED_LINE.match, lines) if found and found.group(2) == digest}
+
+
+def remember_verified(directory, commit, inputs):
+    path = verified_record_path(directory)
+    if not path:
+        return
+    try:
+        with open(f"{path}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with open(path, "a") as record:
+                record.write(f"verified {commit} {inputs_digest(inputs)}\n")
+            with open(path, encoding="utf-8", errors="replace") as record:
+                lines = record.readlines()
+            if len(lines) > 2 * VERIFIED_KEEP:
+                scratch = f"{path}.{os.getpid()}"
+                with open(scratch, "w") as trimmed:
+                    trimmed.writelines(lines[-VERIFIED_KEEP:])
+                os.replace(scratch, path)
+    except OSError:
+        pass
+
+
+def main_measure(top, commit, inputs):
+    base = merge_base(top, commit)
+    return (lambda sha: merge_base(top, sha)), base, own_changes(top, commit, inputs, base)
+
+
+def contains_base(top, commit, recorded_base):
+    return recorded_base == EMPTY_TREE or is_ancestor(top, recorded_base, commit)
+
+
+def records_cover(top, inputs, commit, measures, offline=False):
+    marker = checked_marker(top)
+    if marker is not None:
+        tested, changes, recorded_base = marker
+        for _, base, pushed in measures:
+            if (
+                not untested(tested, changed_paths(pushed))
+                and contains_base(top, commit, recorded_base)
+                and same_own_changes(top, changes, recorded_base, pushed, base)
+            ):
+                return True, False, None
+    ci_runs, rate_limited, unreachable = ci_checked(top, offline)
+    for tested, sha in ci_runs:
+        for base_of, base, pushed in measures:
+            if untested(tested, changed_paths(pushed)):
+                continue
+            run_base = base_of(sha)
+            if not run_base or not contains_base(top, commit, run_base):
+                continue
+            try:
+                changes = own_changes(top, sha, inputs, run_base)
+            except RuntimeError:
+                continue
+            if same_own_changes(top, changes, run_base, pushed, base):
+                return True, False, None
+    return False, rate_limited, unreachable
+
+
+def base_checked(top, meeting, inputs):
+    if meeting in verified_commits(top, inputs) or is_ancestor(top, meeting, "origin/main"):
+        return True
+    measure = main_measure(top, meeting, inputs)
+    if not measure[2]:
+        return True
+    if records_cover(top, inputs, meeting, [measure], offline=True)[0]:
+        remember_verified(top, meeting, inputs)
+        return True
+    return False
+
+
+def configured_base(top, branch):
+    if not branch:
+        return None
+    found = git_in(top, "config", "--get", f"branch.{branch}.{STACKED_BASE_KEY}")
+    return found.stdout[:-1] if found.returncode == 0 and found.stdout.endswith("\n") else found.stdout or None
+
+
+def remote_branch_tip(top, name):
+    found = git_in(top, "show-ref", "--verify", "--hash", f"refs/remotes/origin/{name}")
+    return verified_commit(top, found.stdout.strip()) if found.returncode == 0 and found.stdout.strip() else None
+
+
+def stacked_base(top, branch, commit, inputs):
+    name = configured_base(top, branch)
+    if not name:
+        return None, None
+    said = f"branch.{branch}.{STACKED_BASE_KEY} names {name}, but"
+    if name.startswith("-") or git_in(top, "check-ref-format", f"refs/remotes/origin/{name}").returncode != 0:
+        return None, f"{said} that is not a branch name"
+    tip = remote_branch_tip(top, name)
+    if tip is None:
+        return None, f"{said} origin/{name} does not exist here (run `git fetch origin {shlex.quote(name)}`, or unset it once that branch has merged)"
+    meeting = output_of(top, "merge-base", tip, commit)
+    if not meeting:
+        return None, f"{said} this commit shares no history with origin/{name}"
+    if not base_checked(top, meeting, inputs):
+        return None, (
+            f"{said} origin/{name} at {meeting[:10]}, where this commit meets it, has no passing gpui-checks run this Mac "
+            f"can confirm. In an agent session here, record a run on a checkout of origin/{name}'s tip and push that "
+            f"branch (the guard records it even when origin already has it), then merge origin/{name} into this branch"
+        )
+    return {"name": name, "tip": tip, "base": meeting}, None
+
+
+def stacked_measure(top, stack, commit, inputs):
+    tip = stack["tip"]
+    return (lambda sha: output_of(top, "merge-base", tip, sha)), stack["base"], own_changes(top, commit, inputs, stack["base"])
+
+
+def judge_commit(top, commit, inputs, branch=None):
+    measures = [main_measure(top, commit, inputs)]
+    if not measures[0][2]:
         return None
     if os.environ.get(SKIP_VARIABLE) == "1":
         log_skip(top)
         return None
+    stack, unstacked = stacked_base(top, branch, commit, inputs)
+    if stack:
+        measures.insert(0, stacked_measure(top, stack, commit, inputs))
+        if not measures[0][2]:
+            remember_verified(top, commit, inputs)
+            return None
+    covered, rate_limited, unreachable = records_cover(top, inputs, commit, measures)
+    if covered:
+        remember_verified(top, commit, inputs)
+        return None
+    _, pushed_base, pushed = measures[0]
+    touched = changed_paths(pushed)
+    against = {"stack": stack, "unstacked": unstacked, "branch": branch}
+    if rate_limited:
+        return touched, against, (
+            "GitHub's API rate limit is spent, so the guard couldn't confirm the CI runs recorded in gpui-checks-ci "
+            "(it asks GraphQL first, then REST, and remembers every confirmed run, so this only hits a run it hasn't "
+            "seen yet). Push again after the hourly reset (`gh api rate_limit` shows when), or record a local run"
+        )
+    if unreachable:
+        return touched, against, (
+            "the guard couldn't reach GitHub to confirm the CI runs recorded in gpui-checks-ci, even after one retry "
+            f"({unreachable}), and no local record covers this push. Push again once GitHub answers (`gh api "
+            "rate_limit` is a quick check), or record a local run"
+        )
     marker = checked_marker(top)
-    pushed_base = merge_base(top, commit)
-    local_matches = marker is not None and same_own_changes(top, marker[1], marker[2], pushed, pushed_base)
-    if not local_matches or untested(marker[0], touched):
-        ci_runs, rate_limited, unreachable = ci_checked(top, inputs)
-        for tested, changes, sha in ci_runs:
-            if untested(tested, touched):
-                continue
-            if same_own_changes(top, changes, merge_base(top, sha), pushed, pushed_base):
-                return None
-        if rate_limited:
-            return touched, (
-                "GitHub's API rate limit is spent, so the guard couldn't confirm the CI runs recorded in gpui-checks-ci "
-                "(it asks GraphQL first, then REST, and remembers every confirmed run, so this only hits a run it hasn't "
-                "seen yet). Push again after the hourly reset (`gh api rate_limit` shows when), or record a local run"
-            )
-        if unreachable:
-            return touched, (
-                "the guard couldn't reach GitHub to confirm the CI runs recorded in gpui-checks-ci, even after one retry "
-                f"({unreachable}), and no local record covers this push. Push again once GitHub answers (`gh api "
-                "rate_limit` is a quick check), or record a local run"
-            )
     if marker is None:
-        return touched, "no passing gpui-checks run is recorded in this checkout"
-    tested = marker[0]
-    if not local_matches:
-        return touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
-    missing_tests = untested(tested, touched)
-    if missing_tests:
-        names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
-        return touched, f"the last passing gpui-checks run did not run the tests of {names}"
-    return None
+        return touched, against, "no passing gpui-checks run is recorded in this checkout"
+    if not contains_base(top, commit, marker[2]):
+        return touched, against, (
+            f"the last passing gpui-checks run was made on top of {marker[2][:10]}, which the pushed commit does not contain, "
+            "so its Rust changes were checked against code this push lacks"
+        )
+    if not same_own_changes(top, marker[1], marker[2], pushed, pushed_base):
+        return touched, against, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
+    missing_tests = untested(marker[0], touched)
+    names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
+    return touched, against, f"the last passing gpui-checks run did not run the tests of {names}"
 
 
 def stale_checks_hint(top):
@@ -1028,7 +1202,7 @@ def last_line(text):
 
 
 def copy_verdict(copy):
-    def verdict(top, commit, pushed):
+    def verdict(top, commit, pushed, branch=None):
         touched = shown_paths(changed_paths(pushed))
         module = missing_module(top, copy)
         if module:
@@ -1110,7 +1284,7 @@ def touches(paths, entries):
     return any(path == entry or (entry.endswith("/") and path.startswith(entry)) for path in paths for entry in entries)
 
 
-def conventions_verdict(top, commit, pushed):
+def conventions_verdict(top, commit, pushed, branch=None):
     paths = changed_paths(pushed)
     full = len(paths) > CONVENTIONS_MAX_SCOPED_PATHS or touches(paths, CONVENTIONS_FULL_SCAN) or any(VENDORED_MARKER.search(path) for path in paths)
     own_checker = touches(paths, CONVENTIONS_CHECKER_FILES)
@@ -1151,9 +1325,24 @@ def conventions_verdict(top, commit, pushed):
     return f"Blocked: the pushed commit {commit[:10]} breaks the house conventions: {what}, commit, then push again. `node {CONVENTIONS['checker']} --report` prints every finding.{borrowed}"
 
 
-def rust_message(top, touched, reason):
+def stacking_note(against):
+    stack, unstacked, branch = against["stack"], against["unstacked"], against["branch"]
+    if stack:
+        return ""
+    if unstacked:
+        return f"It is measured against origin/main because {unstacked}. "
+    setting = shlex.quote(f"branch.{branch}.{STACKED_BASE_KEY}") if branch else f"branch.<branch>.{STACKED_BASE_KEY}"
     return (
-        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown_paths(touched)}) and {reason}. "
+        f"On a stacked PR, run `git config {setting} <base branch>` once: commits the base branch already brought, "
+        "with its tip's passing run recorded on this Mac, then need no new run. "
+    )
+
+
+def rust_message(top, touched, against, reason):
+    stack = against["stack"]
+    measured = f"origin/{stack['name']} (this branch's stacked base)" if stack else "origin/main"
+    return (
+        f"Blocked: this push carries Rust changes against its merge base with {measured} ({shown_paths(touched)}) and {reason}. "
         f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
         "then push again. It takes a free cargo slot on this Mac, or runs on CI (the Agent check workflow) when every "
         "slot is busy, and either passing run counts. If a test fails only because of this Mac (load, FSEvents), run "
@@ -1162,6 +1351,7 @@ def rust_message(top, touched, reason):
         "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
         "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
         "a commit or edit of your own Rust changes after the run does. "
+        f"{stacking_note(against)}"
         f"{stale_checks_hint(top)}"
         f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored."
     )
@@ -1173,7 +1363,7 @@ def rust_check(top):
     except Exception as error:
         failure = f"{type(error).__name__}: {error}"
 
-        def unrunnable(top, commit, pushed):
+        def unrunnable(top, commit, pushed, branch=None):
             return (
                 f"Blocked: the Rust check could not run in {top} ({failure}), and the pushed commit {commit[:10]} changes {shown_paths(changed_paths(pushed))}. "
                 "Run `chmod +x scripts/gpui-checks.sh` if it lost its executable bit, or merge origin/main, then push again."
@@ -1181,8 +1371,8 @@ def rust_check(top):
 
         return "Rust", list(FALLBACK_INPUTS), RUST_REQUIRES, unrunnable
 
-    def verdict(top, commit, pushed):
-        found = judge_commit(top, commit, inputs)
+    def verdict(top, commit, pushed, branch=None):
+        found = judge_commit(top, commit, inputs, branch)
         return rust_message(top, *found) if found else None
 
     return "Rust", inputs, RUST_REQUIRES, verdict
@@ -1222,7 +1412,7 @@ def judge_push(top, commits):
     except Exception as error:
         return unrunnable_guard(f"a push from {top}", error)
     for name, inputs, required, verdict in checks:
-        for commit in commits:
+        for commit, branch in commits:
             try:
                 pushed = own_changes(top, commit, inputs)
                 if not pushed:
@@ -1239,7 +1429,7 @@ def judge_push(top, commits):
                         f"while it changes that check's inputs ({shown_paths(changed_paths(pushed))}). Restore it, or remove the check from "
                         "GENERATED_COPIES in scripts/agent/guard-git in its own reviewed change, then push again."
                     )
-                message = verdict(top, commit, pushed)
+                message = verdict(top, commit, pushed, branch)
             except Exception as error:
                 return unrunnable_guard(f"the {name} check on {commit[:10]}", error)
             if message:
@@ -1291,7 +1481,7 @@ def unchecked_push():
         except UnresolvedCheckout as unresolved:
             return unresolved_message(unresolved)
         head = verified_commit(top, "HEAD") if top else None
-        return judge_push(top, [head]) if head else unrunnable_guard("this push command", error)
+        return judge_push(top, [(head, branch_of(top, "HEAD"))]) if head else unrunnable_guard("this push command", error)
     for subcommand, args, directories in commands:
         if subcommand != "push":
             continue
@@ -1325,9 +1515,30 @@ def unchecked_pre_push(lines):
         fields = line.split()
         if len(fields) != 4 or set(fields[1]) == {"0"} or snapshot_ref(fields[2]):
             continue
-        commits.append(fields[1])
+        commits.append((fields[1], branch_of(top, fields[0])))
     return judge_push(top, commits) if commits else None
 
+
+def print_change_base():
+    try:
+        top = checkout_of(cwd)
+        commit = verified_commit(top, "HEAD") if top else None
+        if commit is None:
+            return 0
+        stack, unstacked = stacked_base(top, branch_of(top, "HEAD"), commit, rust_inputs(top))
+    except Exception as error:
+        print(f"gpui-checks: measuring against origin/main: the stacked base could not be read ({error})", file=sys.stderr)
+        return 0
+    if stack:
+        print(f"==> measuring against origin/{stack['name']} at {stack['base'][:10]} (this branch's stacked base)", file=sys.stderr)
+        print(stack["base"])
+    elif unstacked:
+        print(f"gpui-checks: measuring against origin/main: {unstacked}", file=sys.stderr)
+    return 0
+
+
+if CHANGE_BASE:
+    sys.exit(print_change_base())
 
 try:
     blocked_push = unchecked_pre_push(sys.stdin.read().split("\n")) if PRE_PUSH else unchecked_push()

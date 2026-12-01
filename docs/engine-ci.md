@@ -9,7 +9,7 @@ the same jobs publish the prebuilt engine, so neither releases nor updates wait 
 | Linux x64 | `blacksmith-32vcpu-ubuntu-2404` | Blacksmith sticky disk `engine-tree-linux-x64-<generation>` at `/home/runner/cb` |
 | Windows x64 (cross-built) | `blacksmith-32vcpu-ubuntu-2404` | sticky disk `engine-tree-win-x64-<generation>` |
 | macOS arm64 | `blacksmith-12vcpu-macos-27` | Actions artifacts `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks, and their Actions cache is GitHub's own 10 GB one, too small for a Mac tree) |
-| Windows arm64 | not in CI yet | `mini` (`docs/engine-build-windows.md`); `prebuilt.json` waits for it |
+| Windows arm64 | `blacksmith-12vcpu-macos-27` (an arm64 host builds V8's arm64 snapshot natively) | Actions artifacts `engine-win-arm64-<generation>-<xcode build>-<sdk>-*` |
 
 Each platform's **generation** is the Chromium version plus a digest of everything its seed reads that a build doesn't
 sync again (`scripts/engine/ci/plan.py --generation-only --only <platform>`): both `helium-pins.ini` files, step 1, step
@@ -135,8 +135,9 @@ records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this ch
   interrupted main build.
 - **Main publishes.** For macOS and Linux, main publishes to the `engine-<key12>` prerelease as `scripts/publish-engine.sh`
   and `scripts/linux/publish-engine.sh` do, and the `tables` job opens one pull request, with its issue, that adds the
-  rows to `prebuilt-engines*.tsv`. Windows x64 goes to `windows-engine-x64-<key12>`; `prebuilt.json` waits for the
-  arm64 engine of the same key.
+  rows to `prebuilt-engines*.tsv`. Windows x64 (`main-tree`) and arm64 (`main-mac`, on a Mac runner) both go to
+  `windows-engine-<key12>`, and once that release holds both finished engines, `tables` rewrites
+  `scripts/windows/engine/prebuilt.json` to pin them (`windows_pin.py`).
   - That PR is opened with `GITHUB_TOKEN`, so its checks don't start by themselves: close and reopen it, or push to it.
   - Main's builds and publishing run on their own when the repository variable `ENGINE_MAIN_PUBLISH` is `true`, without
     waiting for the private engines repo, the App or the age key (which only PR engines need). `ENGINE_CI_ENABLED` turns

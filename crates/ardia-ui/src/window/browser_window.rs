@@ -139,6 +139,7 @@ pub struct BrowserWindowView {
     applied_revision: u64,
     gpui_window: gpui::WindowId,
     focus_watch: HashMap<usize, Subscription>,
+    switch_hold: Option<crate::window::switch_hold::SwitchHold>,
     last_bar: Option<CommandBarState>,
     find_tab: Option<TabId>,
     replace_drafts: crate::content::find_bar::ReplaceDrafts,
@@ -360,6 +361,7 @@ impl BrowserWindowView {
             applied_revision,
             gpui_window: window.window_handle().window_id(),
             focus_watch: HashMap::new(),
+            switch_hold: None,
             last_bar: None,
             find_tab: None,
             replace_drafts: Default::default(),
@@ -622,9 +624,13 @@ impl BrowserWindowView {
         let shown_before = changed.then(|| self.shown_page_ids());
         self.state = next;
         self.applied_revision = self.applied_revision.max(revision);
-        if shown_before.is_some_and(|before| before != self.shown_page_ids()) {
-            ardia_telemetry::counts::count("window_pages_shown_this_turn");
-            window.draw_this_turn();
+        if let Some(before) = shown_before {
+            let shown_now = self.shown_page_ids();
+            if before != shown_now {
+                ardia_telemetry::counts::count("window_pages_shown_this_turn");
+                window.draw_this_turn();
+                self.switch_hold = self.begin_switch_hold(before, &shown_now, cx);
+            }
         }
         crate::scale::sync(&self.state, cx);
         self.sync_app_appearance(cx);
@@ -3061,6 +3067,84 @@ impl BrowserWindowView {
         computed
     }
 
+    fn begin_switch_hold(
+        &self,
+        before: Vec<TabId>,
+        shown_now: &[TabId],
+        cx: &App,
+    ) -> Option<crate::window::switch_hold::SwitchHold> {
+        let before = match &self.switch_hold {
+            Some(hold) if before.as_slice() == [hold.incoming.clone()] => {
+                vec![hold.outgoing.clone()]
+            }
+            _ => before,
+        };
+        if self.full_screen_page().is_some()
+            || self.state.shown_peek(self.window_id.as_str()).is_some()
+        {
+            return None;
+        }
+        let native_page = |tab: &TabId| {
+            self.state.tab(tab.as_str()).is_some_and(|tab| {
+                crate::pages::InternalPage::of(&tab.url).is_none()
+                    && !crate::plugins::overlays::shows_plugin_page(&self.host, &tab.url)
+                    && !is_new_tab_page(Some(tab))
+            })
+        };
+        if !before.iter().chain(shown_now).all(native_page) {
+            return None;
+        }
+        let outgoing_has_page = before
+            .first()
+            .is_some_and(|tab| self.natives.view_of(tab, self.gpui_window, cx).is_some());
+        let incoming_frame = shown_now.first().and_then(|tab| self.host.page_frame(tab));
+        let hold = crate::window::switch_hold::begin(
+            &before,
+            shown_now,
+            outgoing_has_page,
+            incoming_frame,
+            crate::sidebar::motion_clock::now(),
+        )?;
+        ardia_telemetry::counts::count("tab_switch_pages_held");
+        Some(hold)
+    }
+
+    fn settle_switch_hold(&mut self, window: &mut Window) -> Option<(TabId, TabId)> {
+        use crate::window::switch_hold::Settled;
+        let hold = self.switch_hold.as_ref()?;
+        if self.shown_page_ids().as_slice() != [hold.incoming.clone()] {
+            self.switch_hold = None;
+            return None;
+        }
+        let now = crate::sidebar::motion_clock::now();
+        let settled = hold.settle(self.host.page_frame(&hold.incoming), now);
+        if settled != Settled::Holding {
+            log::debug!(
+                "tab switch hold ended {settled:?} after {} ms",
+                hold.held_for(now).as_millis()
+            );
+        }
+        match settled {
+            Settled::Holding => {
+                window.request_animation_frame();
+                return Some((hold.outgoing.clone(), hold.incoming.clone()));
+            }
+            Settled::Drawn => {
+                ardia_telemetry::counts::count("tab_switch_pages_held_until_drawn");
+                ardia_telemetry::perf::sample(
+                    "tab_switch_page_first_frame",
+                    hold.held_for(now).as_secs_f64() * 1000.0,
+                );
+            }
+            Settled::TimedOut => {
+                ardia_telemetry::counts::count("tab_switch_page_holds_timed_out");
+            }
+            Settled::Gone => {}
+        }
+        self.switch_hold = None;
+        None
+    }
+
     fn shown_page_ids(&self) -> Vec<TabId> {
         self.visible_tabs()
             .iter()
@@ -3094,6 +3178,7 @@ impl BrowserWindowView {
         for pointer in self.natives.release_retired(self.gpui_window, cx) {
             self.focus_watch.remove(&pointer);
         }
+        let held = self.settle_switch_hold(window);
         let mut out = HashMap::new();
         let background = self.look.p.card;
         let radius = layout.frame.radius;
@@ -3169,6 +3254,14 @@ impl BrowserWindowView {
                 .attach(&tab.id, true, devtools, background, window, cx);
             if page.is_some() {
                 self.natives.round(&tab.id, false, shape, window, cx);
+            }
+            if let Some((outgoing, _)) = held.as_ref().filter(|(_, incoming)| *incoming == tab.id)
+                && let Some(view) = self.natives.view_of(outgoing, self.gpui_window, cx)
+            {
+                out.insert(
+                    crate::window::switch_hold::held_slot(&tab.id),
+                    (Some(view), None),
+                );
             }
             out.insert(tab.id.clone(), (page, devtools));
         }
@@ -3260,6 +3353,16 @@ impl BrowserWindowView {
                     web_slot(chrome, tab, page_view, devtools, corners),
                     web_slot(chrome, tab, Some(old), None, corners),
                     above,
+                );
+            }
+            if let Some(old) = natives
+                .get(&crate::window::switch_hold::held_slot(&tab.id))
+                .and_then(|(view, _)| view.clone())
+            {
+                return crate::window::switch_hold::held_swap(
+                    web_slot(chrome, tab, page_view, devtools, corners),
+                    web_slot(chrome, tab, Some(old), None, corners),
+                    &tab.id,
                 );
             }
             web_slot(chrome, tab, page_view, devtools, corners)
@@ -3547,6 +3650,7 @@ impl BrowserWindowView {
             && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
         let overlay_motion = self.overlays.sync(
             OverlayInput {
+                tab: active_id.as_ref(),
                 overlay: &pane_overlay,
                 loading: pill_room
                     && state

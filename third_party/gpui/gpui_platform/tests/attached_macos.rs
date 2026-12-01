@@ -130,6 +130,7 @@ mod macos {
         own_window_fades_a_material_and_its_content_as_one_layer();
         a_frame_without_the_fade_hides_its_layer_while_a_later_fade_waits();
         own_window_keeps_material_changes_for_the_frame_that_presents_them();
+        a_parked_window_awaits_no_presentation();
         own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu();
         a_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
         a_natively_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
@@ -804,6 +805,7 @@ mod macos {
                     intensity: 0.2,
                     seed: gpui::DEFAULT_GRAIN_SEED,
                 }),
+                display_p3: true,
             })),
             alpha,
         }
@@ -3340,6 +3342,7 @@ mod macos {
                 tint: Some(gpui::rgba(0x2a4a7aff)),
                 gradients: BackdropGradients::default(),
                 grain: None,
+                display_p3: true,
             })),
             corner_radii: gpui::Corners::all(ScaledPixels(0.)),
             ..material_region(bounds, alpha)
@@ -3911,6 +3914,45 @@ mod macos {
                 )
             },
         }
+    }
+
+    fn a_parked_window_awaits_no_presentation() {
+        let platform = MacPlatform::new_attached();
+        let handle = WindowHandle::<Blank>::new(WindowId::from(68)).into();
+        let window = platform
+            .open_window(handle, window_params(None))
+            .expect("a GPUI window of its own");
+        let ns_window = gpui_ns_window(&*window);
+        let mut failing = Scene::default();
+        failing.insert_primitive(undrawable_surface(scaled(600., 300., 16., 16.)));
+        failing.finish();
+        assert!(
+            !window.draw(&failing),
+            "a frame with an undrawable surface fails"
+        );
+        assert!(
+            window.awaits_presentation(),
+            "a failed frame waits to be presented"
+        );
+        unsafe {
+            let _: () = msg_send![ns_window, orderOut: ptr::null_mut::<AnyObject>()];
+            let delegate: *mut AnyObject = msg_send![ns_window, delegate];
+            let _: () = msg_send![
+                delegate,
+                windowDidChangeOcclusionState: ptr::null_mut::<AnyObject>()
+            ];
+        }
+        run_main_queue(0.2);
+        let mut empty = Scene::default();
+        empty.finish();
+        assert!(!window.draw(&empty), "a parked window draws nothing");
+        assert!(
+            !window.awaits_presentation(),
+            "a parked window waits for no presentation, so nothing keeps asking it for frames: {}",
+            window.debug_state()
+        );
+        drop(window);
+        run_main_queue(0.2);
     }
 
     fn own_window_keeps_material_changes_for_the_frame_that_presents_them() {

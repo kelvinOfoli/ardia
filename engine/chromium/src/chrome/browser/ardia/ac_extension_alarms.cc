@@ -81,7 +81,9 @@ bool SamePeriod(const extensions::Alarm* existing,
                 const alarms::AlarmCreateInfo& info) {
   return existing && existing->js_alarm && info.period_in_minutes &&
          !info.when && !info.delay_in_minutes &&
-         existing->js_alarm->period_in_minutes == info.period_in_minutes;
+         existing->js_alarm->period_in_minutes == info.period_in_minutes &&
+         existing->js_alarm->persist_across_sessions ==
+             info.persist_across_sessions.value_or(true);
 }
 
 struct Alarms {

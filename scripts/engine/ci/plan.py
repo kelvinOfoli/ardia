@@ -7,7 +7,8 @@
                                                seeded from)
   plan.py --event push|schedule|workflow_dispatch [--only <platform>]
                                                every Linux-runner tree to mount, the ones whose key isn't published
-                                               yet to build; with --only, needed=true|false for one platform
+                                               yet to build, macrunner= the Mac-runner platforms (mac-arm64, win-arm64)
+                                               to build; with --only, needed=true|false for one platform
   plan.py --generation-only --only <platform>  value=<chromium version>-<digest of the pins and the seed-only inputs>
 
 A tree's generation covers everything its seed reads that a build doesn't sync again: the Helium pins, step 1 and
@@ -32,7 +33,8 @@ import series_base  # noqa: E402
 
 KEY = ROOT / "engine" / "engine-key.sh"
 TREE_PLATFORMS = {"linux-x64": "linux", "win-x64": "win"}
-PLATFORMS = [("mac-arm64", "macos"), ("linux-x64", "linux"), ("win-x64", "win")]
+PLATFORMS = [("mac-arm64", "macos"), ("linux-x64", "linux"), ("win-x64", "win"), ("win-arm64", "win")]
+MAC_RUNNER_PLATFORMS = ["mac-arm64", "win-arm64"]
 PINS = ["engine/patches/build/helium-pins.ini", "scripts/windows/engine/helium-pins.ini"]
 STEP3 = [f"engine/patches/build/{name}" for name in series_base.STEP3_FILES] + ["engine/patches/build/01-sync.sh"]
 WIN_STEP3 = [f"scripts/windows/engine/{name}" for name in
@@ -142,6 +144,7 @@ def main():
     print(f"tree={json.dumps(tree)}")
     print(f"build={json.dumps(build)}")
     print(f"mac={'true' if wanted.get('mac-arm64') else 'false'}")
+    print(f"macrunner={json.dumps([n for n in MAC_RUNNER_PLATFORMS if wanted.get(n) and not pr])}")
     for name, _ in PLATFORMS:
         print(f"generation-{name}={gens[name]}")
     print(f"reseed={json.dumps(reseed)}")

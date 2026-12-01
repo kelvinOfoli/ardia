@@ -100,9 +100,11 @@ jobs:
       tree: ${{ steps.plan.outputs.tree }}
       build: ${{ steps.plan.outputs.build }}
       mac: ${{ steps.plan.outputs.mac }}
+      macrunner: ${{ steps.plan.outputs.macrunner }}
       generation-linux-x64: ${{ steps.plan.outputs.generation-linux-x64 }}
       generation-win-x64: ${{ steps.plan.outputs.generation-win-x64 }}
       generation-mac-arm64: ${{ steps.plan.outputs.generation-mac-arm64 }}
+      generation-win-arm64: ${{ steps.plan.outputs.generation-win-arm64 }}
       sha: ${{ steps.plan.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -390,18 +392,23 @@ jobs:
 
   main-mac:
     needs: plan
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.macrunner != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.plan.outputs.macrunner) }}
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 300
     environment: engine-publish
     concurrency:
-      group: engine-main-mac-arm64
+      group: engine-main-${{ matrix.platform }}
       cancel-in-progress: false
     permissions:
       contents: write
       actions: read
     outputs:
       row-mac-arm64: ${{ steps.publish.outputs.row-mac-arm64 }}
+      row-win-arm64: ${{ steps.publish.outputs.row-win-arm64 }}
     env:
       TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
     steps:
@@ -413,7 +420,7 @@ jobs:
       - name: zstd before any cache step, so saves and restores agree on the cache version
         run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
-        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
+        run: scripts/engine/ci/mac_tree.sh prefix --platform "${{ matrix.platform }}" --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}" >> "$GITHUB_OUTPUT"
       - id: restore
         env:
           GH_TOKEN: ${{ github.token }}
@@ -421,16 +428,16 @@ jobs:
         run: |
           found=$(python3 -I scripts/engine/ci/artifact_store.py fetch-index --prefix "$PREFIX" --kind index --dest "$MAC_INDEX")
           echo "$found"
-          echo "$found" | grep -qx 'found=true' || { echo "::error::no Mac tree for $PREFIX: a maintainer runs the Engine seed workflow"; exit 1; }
+          echo "$found" | grep -qx 'found=true' || { echo "::error::no tree for $PREFIX: a maintainer runs the Engine seed workflow"; exit 1; }
           mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
           python3 -I scripts/engine/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json" --prefix "$PREFIX"
-          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" | grep -qx 'complete=true' || { echo "::error::the Mac tree's seed hasn't finished"; exit 1; }
+          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" | grep -qx 'complete=true' || { echo "::error::the tree's seed hasn't finished"; exit 1; }
           python3 -I scripts/engine/ci/artifact_store.py fetch-parts --index "$MAC_PARTS/index.json" --parts "$MAC_PARTS"
-      - run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
+      - run: scripts/engine/ci/mac_tree.sh unpack --platform "${{ matrix.platform }}" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
       - id: build
         run: |
           code=0
-          scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 240 || code=$?
+          scripts/engine/ci/tree.sh build --platform "${{ matrix.platform }}" --root "$TREE_ROOT_MAC" --budget-minutes 240 || code=$?
           case "$code" in
             0) echo "result=built" >> "$GITHUB_OUTPUT" ;;
             3) echo "result=stopped" >> "$GITHUB_OUTPUT" ;;
@@ -439,17 +446,17 @@ jobs:
       - id: package
         if: steps.build.outputs.result == 'built'
         continue-on-error: true
-        run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
+        run: scripts/engine/ci/tree.sh package --platform "${{ matrix.platform }}" --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
       - id: publish
         if: steps.package.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/engine/ci/publish.sh --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
+        run: scripts/engine/ci/publish.sh --platform "${{ matrix.platform }}" --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
       - id: pack
         if: ${{ !cancelled() && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
         run: |
-          scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" --run "${{ github.run_id }}-${{ github.run_attempt }}" --commit "$(git rev-parse HEAD)" --complete
+          scripts/engine/ci/mac_tree.sh pack --platform "${{ matrix.platform }}" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" --run "${{ github.run_id }}-${{ github.run_attempt }}" --commit "$(git rev-parse HEAD)" --complete
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
       - id: upload-overlay
@@ -477,7 +484,7 @@ jobs:
 
   tables:
     needs: [main-tree, main-mac]
-    if: ${{ always() && github.event_name != 'pull_request' && (needs.main-tree.result == 'success' || needs.main-mac.result == 'success') }}
+    if: ${{ always() && github.event_name != 'pull_request' && contains(toJSON(needs.*.outputs), '"row-') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     environment: engine-publish

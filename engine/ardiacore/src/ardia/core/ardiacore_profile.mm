@@ -17,6 +17,7 @@
 #include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/ardia/ac_storage_clears.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
@@ -291,6 +292,9 @@ bool IsProfileDeleting(const Profile* profile) {
       completion();
     }
     return;
+  }
+  if (mask & content::BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE) {
+    ardia::StateFor<ardia::StorageClears>(_profile.get()).ClearedEverySite();
   }
   content::BrowsingDataRemover* remover = _profile->GetBrowsingDataRemover();
   const base::Time begin =

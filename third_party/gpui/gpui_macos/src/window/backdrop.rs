@@ -96,7 +96,7 @@ impl LayerContent {
                 },
                 ..grain
             },
-            display_p3: true,
+            display_p3: layers.display_p3,
         }
     }
 }

@@ -52,7 +52,7 @@ if missing:
 PY
 
 echo "==> Build the GPUI app (release)"
-build_args=(--release --framework "$framework" --out "$work/out")
+build_args=(--release --brand release --framework "$framework" --out "$work/out")
 [ "${GPUI_SKIP_BUILD:-0}" = 1 ] && build_args+=(--skip-build)
 (cd "$gpui" && ARDIA_RELEASE_VERSION="$version" CARGO_TARGET_DIR="$target" CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
   CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed "$gpui/scripts/build-gpui-macos.sh" "${build_args[@]}") > "$dist/gpui-build.log" 2>&1 \

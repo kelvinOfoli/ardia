@@ -68,6 +68,7 @@ pub struct LiveHub {
     shared_fetches: Mutex<HashMap<FetchKey, (u64, Fetched)>>,
     main: Mutex<Option<MainRunner>>,
     last_saved: Mutex<Option<Value>>,
+    google_redirects: Mutex<HashMap<ardia_state::TabId, std::sync::mpsc::Sender<String>>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +120,7 @@ impl LiveHub {
             shared_fetches: Mutex::new(HashMap::new()),
             main: Mutex::new(None),
             last_saved: Mutex::new(None),
+            google_redirects: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1130,6 +1132,7 @@ impl crate::coordinator::AppCoordinator {
             }
         }));
         let hub = install(created);
+        self.bridge.lock().live_hub = Some(Arc::downgrade(hub));
         hub.start();
         self.start_calendar(Arc::clone(hub));
         self.start_report();

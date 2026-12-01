@@ -197,6 +197,7 @@ pub struct Bridge {
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
+    pub(crate) live_hub: Option<std::sync::Weak<crate::live::LiveHub>>,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub engine_active: HashMap<WindowId, EngineTabId>,
@@ -286,6 +287,8 @@ pub(crate) struct EngineSide {
     spawner: Option<Spawner>,
     parked: Vec<LocalTask>,
 }
+
+pub const PLUGIN_START_MS: &str = "plugin_start_ms";
 
 pub struct AppCoordinator {
     me: Weak<AppCoordinator>,
@@ -516,7 +519,12 @@ impl AppCoordinator {
     }
 
     pub fn start_plugins(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
+        let started = std::time::Instant::now();
         let service = crate::plugins::start(self, data_dir, scratch);
+        ardia_telemetry::counts::add(
+            PLUGIN_START_MS,
+            started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
+        );
         let config_dir = service.folders().config_dir.clone();
         *self.plugins.lock() = Some(service);
         crate::config_problems::start(self);
@@ -825,7 +833,38 @@ impl AppCoordinator {
         report
     }
 
+    fn hand_sign_in_redirect_over(&self, action: Action) -> Option<Action> {
+        if let Action::RecordVisit { url, .. } = &action
+            && crate::live::oauth::is_google_redirect(url)
+        {
+            return None;
+        }
+        let Action::UpdatePage { tab, mut update } = action else {
+            return Some(action);
+        };
+        let redirect = update
+            .url
+            .as_deref()
+            .filter(|url| crate::live::oauth::is_google_redirect(url));
+        if let Some(url) = redirect {
+            let hub = self
+                .bridge
+                .lock()
+                .live_hub
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade);
+            if hub.is_some_and(|hub| hub.takes_google_redirect(&tab, url)) {
+                update.url = None;
+                if update == PageUpdate::default() {
+                    return None;
+                }
+            }
+        }
+        Some(Action::UpdatePage { tab, update })
+    }
+
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
+        let action = self.hand_sign_in_redirect_over(action)?;
         let name = action_name(&action);
         match self.store.dispatch(action) {
             Ok(outcome) => {
@@ -868,6 +907,9 @@ impl AppCoordinator {
     }
 
     pub fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
+        let Some(action) = self.hand_sign_in_redirect_over(action) else {
+            return Ok(Outcome::default());
+        };
         if let Action::ActivateTab { tab } = &action
             && self.hands_off_pin(tab)
         {
@@ -3028,6 +3070,18 @@ impl UiHost for AppCoordinator {
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
         self.tab_views(&tab_id)
+    }
+
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        if self.backend != EngineBackend::Mac {
+            return None;
+        }
+        let engine_tab = self.engine_tab(tab_id)?;
+        let side = self.side.get()?;
+        let engine = self.engine()?;
+        let side = side.borrow();
+        let view = side.views.get(&engine_tab)?;
+        engine.page_frame(view).ok()
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {

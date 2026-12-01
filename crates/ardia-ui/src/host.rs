@@ -436,6 +436,11 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = (tab_id, cover, fade);
     }
 
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        let _ = tab_id;
+        None
+    }
+
     fn page_draw_state(
         &self,
         tab_id: TabId,

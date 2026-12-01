@@ -621,6 +621,7 @@ pub fn neighbour_tab(order: &[TabId], active: Option<&TabId>, delta: i32) -> Opt
 
 #[derive(Clone, Debug, Default)]
 struct StatusPresence {
+    tab: Option<TabId>,
     text: Option<String>,
     at_top: bool,
     appear: Option<Motion>,
@@ -628,7 +629,22 @@ struct StatusPresence {
 }
 
 impl StatusPresence {
-    fn sync(&mut self, status: Option<&str>, at_top: bool, now: Instant) -> bool {
+    fn sync(
+        &mut self,
+        tab: Option<&TabId>,
+        status: Option<&str>,
+        at_top: bool,
+        now: Instant,
+    ) -> bool {
+        if self.tab.as_ref() != tab {
+            if self.text.is_some() {
+                ardia_telemetry::counts::count("status_bubbles_dropped_on_tab_switch");
+            }
+            *self = StatusPresence {
+                tab: tab.cloned(),
+                ..StatusPresence::default()
+            };
+        }
         let appear = self.appear.get_or_insert(Motion::rest(0.0));
         match status.filter(|text| !text.is_empty()) {
             Some(text) => {
@@ -933,6 +949,7 @@ pub fn shows_empty_card(state: &BrowserState, tab: &ardia_state::tabs::Tab) -> b
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverlayInput<'a> {
+    pub tab: Option<&'a TabId>,
     pub overlay: &'a PageOverlay,
     pub loading: bool,
     pub reduce_motion: bool,
@@ -958,6 +975,7 @@ pub fn shown_notice(
 impl PaneOverlays {
     pub fn sync(&mut self, input: OverlayInput<'_>, now: Instant) -> bool {
         let status = self.status.sync(
+            input.tab,
             input.overlay.status.as_deref(),
             input.overlay.status_at_top,
             now,
@@ -1909,17 +1927,17 @@ mod tests {
     fn status_appears_fast_and_lingers_before_fading() {
         let start = Instant::now();
         let mut status = StatusPresence::default();
-        assert!(status.sync(Some("https://a.test/"), false, start));
+        assert!(status.sync(None, Some("https://a.test/"), false, start));
         assert_eq!(status.opacity(start + STATUS_SHOW), 1.0);
         let gone = start + Duration::from_secs(1);
-        assert!(status.sync(None, false, gone));
+        assert!(status.sync(None, None, false, gone));
         assert_eq!(status.opacity(gone), 1.0);
         let fading = gone + STATUS_HIDE_DELAY;
-        status.sync(None, false, fading);
+        status.sync(None, None, false, fading);
         assert!(status.opacity(fading + STATUS_HIDE / 2) < 1.0);
         let done = fading + STATUS_HIDE;
-        status.sync(None, false, done);
-        assert!(!status.sync(None, false, done + Duration::from_millis(1)));
+        status.sync(None, None, false, done);
+        assert!(!status.sync(None, None, false, done + Duration::from_millis(1)));
         assert!(status.text.is_none());
     }
 
@@ -1955,9 +1973,9 @@ mod tests {
             pill.sync(true, false, start + Duration::from_millis(at));
         }
         let mut status = StatusPresence::default();
-        status.sync(Some("https://a.test/"), true, start);
-        status.sync(Some("https://a.test/"), true, start);
-        status.sync(Some("https://b.test/"), false, start);
+        status.sync(None, Some("https://a.test/"), true, start);
+        status.sync(None, Some("https://a.test/"), true, start);
+        status.sync(None, Some("https://b.test/"), false, start);
         let counts = ardia_telemetry::counts::take(on.as_ref());
         let field = |name: &str| {
             counts

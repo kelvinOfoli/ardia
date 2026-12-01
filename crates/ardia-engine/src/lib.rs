@@ -234,6 +234,10 @@ pub trait BrowserEngine {
     ) -> Reply<SecretValue>;
 
     fn page_view(&self, view: &NativeView, query: PageViewQuery) -> EngineResult<bool>;
+    fn page_frame(&self, view: &NativeView) -> EngineResult<PageFrame> {
+        let _ = view;
+        Ok(PageFrame::default())
+    }
     fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()>;
 
     fn services<'a>(&'a self, profile_dir: &'a str) -> Services<'a, Self>
