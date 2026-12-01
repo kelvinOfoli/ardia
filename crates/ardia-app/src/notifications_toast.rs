@@ -24,16 +24,24 @@ pub fn shown_body(note: &RichNotification) -> String {
     cut(&body, MAX_BODY_BYTES)
 }
 
+pub fn toast_sound(silent: bool) -> Option<&'static str> {
+    (!silent).then_some("Default")
+}
+
 #[derive(Default)]
 pub struct DesktopNotifications;
 
 impl DesktopNotifications {
     fn show(&self, note: &RichNotification) -> bool {
-        let shown = notify_rust::Notification::new()
+        let mut toast = notify_rust::Notification::new();
+        toast
             .app_id(APP_ID)
             .summary(&cut(&note.title, MAX_TITLE_BYTES))
-            .body(&shown_body(note))
-            .show();
+            .body(&shown_body(note));
+        if let Some(sound) = toast_sound(note.silent) {
+            toast.sound_name(sound);
+        }
+        let shown = toast.show();
         if let Err(problem) = &shown {
             log::warn!("[notifications] a toast wasn't shown: {problem}");
         }
@@ -67,5 +75,24 @@ impl Notifier for DesktopNotifications {
 
     fn app_active(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_note_asks_for_no_sound_and_others_for_the_default_one() {
+        assert_eq!(toast_sound(true), None);
+        assert_eq!(toast_sound(false), Some("Default"));
+        let note = RichNotification {
+            title: "t".repeat(MAX_TITLE_BYTES + 5),
+            body: "b".into(),
+            subtitle: Some("s".into()),
+            ..RichNotification::default()
+        };
+        assert_eq!(shown_body(&note), "s\nb");
+        assert_eq!(cut(&note.title, MAX_TITLE_BYTES).len(), MAX_TITLE_BYTES);
     }
 }
