@@ -40,6 +40,8 @@ pub struct LaunchConfig {
     pub scratch: bool,
     pub engine: EngineChoice,
     pub background: bool,
+    pub allow_audio: bool,
+    pub allow_occlusion: bool,
     pub remote_debugging_port: Option<u16>,
     pub open_urls: Vec<String>,
     pub switches: Vec<String>,
@@ -295,6 +297,10 @@ pub fn parse(
         .as_deref()
         .is_some_and(|named| !same_folder(named, &installed));
     let data_dir = named.unwrap_or(installed);
+    let instance = env(ardia_engine::launch::INSTANCE_ENV);
+    let allow_audio = ardia_engine::launch::instance_flag(instance.as_deref(), "allowAudio");
+    let allow_occlusion =
+        ardia_engine::launch::instance_flag(instance.as_deref(), "allowOcclusion");
     CliOutcome::Run(Box::new(LaunchConfig {
         program,
         data_dir,
@@ -305,6 +311,8 @@ pub fn parse(
             EngineChoice::Auto
         },
         background,
+        allow_audio,
+        allow_occlusion,
         remote_debugging_port,
         open_urls,
         switches,
@@ -337,6 +345,8 @@ impl LaunchConfig {
         options.scratch_data_dir = self.scratch;
         options.mock_keychain = self.scratch || !team_signed();
         options.background = self.background;
+        options.allow_audio = self.allow_audio;
+        options.allow_occlusion = self.allow_occlusion;
         options.remote_debugging_port = self.remote_debugging_port;
         options.extra_switches = self.switches.clone();
         options.page_full_screen_without_key_window = crate::adopt::TEST_BUILD
@@ -447,6 +457,34 @@ mod tests {
         let args = options.to_args();
         assert!(args.contains(&"--remote-debugging-port=9333".to_owned()));
         assert!(args.contains(&"--use-mock-keychain".to_owned()));
+        assert!(args.contains(&"--mute-audio".to_owned()));
+    }
+
+    #[test]
+    fn a_hidden_instance_keeps_sound_and_occlusion_when_its_instance_list_allows_them() {
+        let allowed = config(
+            &[],
+            &[
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_BACKGROUND", "1"),
+                (
+                    "ARDIA_INSTANCE",
+                    "downloadsDir=/tmp/d,allowAudio,allowOcclusion",
+                ),
+            ],
+        );
+        assert!(allowed.allow_audio && allowed.allow_occlusion);
+        let args = allowed.launch_options().to_args();
+        assert!(args.contains(&"--ardia-background".to_owned()));
+        assert!(!args.contains(&"--mute-audio".to_owned()));
+        assert!(!args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
+        let plain = config(
+            &[],
+            &[("ARDIA_DATA_DIR", "/tmp/a"), ("ARDIA_BACKGROUND", "1")],
+        );
+        let args = plain.launch_options().to_args();
+        assert!(args.contains(&"--mute-audio".to_owned()));
+        assert!(args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
     }
 
     #[test]

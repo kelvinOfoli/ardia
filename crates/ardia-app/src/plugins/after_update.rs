@@ -383,14 +383,16 @@ fn started_at(pid: i32) -> Option<u64> {
 }
 
 fn claim_is_live(claim: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(claim) else {
+    let crate::opened_file::Opened::File(file, meta) =
+        crate::opened_file::open(claim, crate::opened_file::Links::Refuse)
+    else {
         return false;
     };
-    if !meta.file_type().is_file() {
+    if !meta.is_file() {
         return false;
     }
-    let Some(pid) = std::fs::read_to_string(claim)
-        .ok()
+    let Some(pid) = crate::opened_file::read_limited(file, 64)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|text| text.trim().parse::<i32>().ok())
         .filter(|pid| *pid > 0)
     else {

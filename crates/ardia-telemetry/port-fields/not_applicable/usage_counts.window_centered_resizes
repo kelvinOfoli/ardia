@@ -1,0 +1,1 @@
+CenteredResize.swift patched Chromium's ViewsNSWindowDelegate so Option-resize centred; GPUI windows are GPUI's own NSWindow class, where AppKit does this natively.

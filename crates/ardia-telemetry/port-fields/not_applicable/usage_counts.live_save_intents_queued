@@ -1,0 +1,1 @@
+Always zero in the old app: platform/livePersistence.ts never calls onSave with the intent kind.

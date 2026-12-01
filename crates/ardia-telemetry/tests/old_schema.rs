@@ -79,11 +79,11 @@ fn every_old_event_and_field_is_sent_not_applicable_or_listed_as_not_yet() {
     }
     assert!(
         unaccounted.is_empty(),
-        "the old app sends these but nothing in crates/ names them; send them under the old name, or list them in crates/ardia-telemetry/port-fields.json: {unaccounted:?}"
+        "the old app sends these but nothing in crates/ names them; send them under the old name, or add a file for each under crates/ardia-telemetry/port-fields/not_applicable/ (holding the reason) or not_yet/: {unaccounted:?}"
     );
     assert!(
         now_sent.is_empty(),
-        "these are named in crates/ now; take them off port-fields.json's not_yet list: {now_sent:?}"
+        "these are named in crates/ now; delete their files from crates/ardia-telemetry/port-fields/not_yet/: {now_sent:?}"
     );
 }
 

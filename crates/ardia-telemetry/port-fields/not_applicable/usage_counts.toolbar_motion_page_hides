@@ -1,0 +1,1 @@
+Linux only: apps/desktop/src/shellEntry.tsx is the only caller.

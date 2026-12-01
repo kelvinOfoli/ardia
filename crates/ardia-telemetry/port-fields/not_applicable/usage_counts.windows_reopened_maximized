@@ -1,0 +1,1 @@
+Linux and Windows only: maximized comes from apps/desktop host events; packages/shell/ios has no emitter.

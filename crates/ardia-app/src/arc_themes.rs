@@ -35,13 +35,7 @@ pub fn sidebar_path(home: &Path) -> PathBuf {
 
 pub fn read_spaces(home: &Path) -> Vec<ArcThemeSpace> {
     let path = sidebar_path(home);
-    let fits = std::fs::metadata(&path)
-        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SIDEBAR_BYTES);
-    if !fits {
-        return Vec::new();
-    }
-    std::fs::read(&path)
-        .ok()
+    crate::opened_file::read_regular(&path, MAX_SIDEBAR_BYTES, crate::opened_file::Links::Follow)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .map(|sidebar| themed_spaces(&sidebar))
         .unwrap_or_default()

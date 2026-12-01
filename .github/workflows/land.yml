@@ -1,0 +1,109 @@
+name: Land
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+  workflow_run:
+    types: [requested, in_progress, completed]
+    workflows:
+      - Android
+      - Checks
+      - CLA
+      - Conventions
+      - Engine CI
+      - Engine series
+      - GPUI
+      - iOS
+      - Linked issue
+      - Linux
+      - Mac
+      - Rust
+      - Stale pull requests
+      - Vouch
+      - Windows
+      - Windows engine inputs
+  check_run:
+    types: [created, rerequested, completed]
+  schedule:
+    - cron: "4-59/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Gate this head only (the sweep dispatches one run per head whose verdict changed); empty runs the sweep
+        type: string
+        default: ""
+      numbers:
+        description: The open PRs the sweep saw on that head, comma-separated (fork PRs aren't found from the commit)
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  evaluate:
+    name: evaluate
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      checks: write
+      pull-requests: read
+      statuses: read
+      contents: read
+    if: >-
+      (github.event_name != 'schedule') &&
+      (github.event_name != 'workflow_dispatch' || inputs.sha != '') &&
+      (github.event_name != 'pull_request_target' ||
+       (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+       contains(fromJSON('["land","hold","greptile-waived","vouch:trusted","vouch:unvouched","vouch:denounced"]'), github.event.label.name)) &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_target')) &&
+      (github.event_name != 'check_run' ||
+       (github.event.check_run.app.slug != 'github-actions' && github.event.check_run.head_sha != ''))
+    concurrency:
+      group: >-
+        land-${{ inputs.sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha ||
+        github.event.check_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/land
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          LAND_SHA: ${{ inputs.sha }}
+          LAND_NUMBERS: ${{ inputs.numbers }}
+        with:
+          retries: 3
+          script: |
+            const gate = require(`${process.env.GITHUB_WORKSPACE}/.github/land/gate.cjs`);
+            await gate.run({ github, context, core, sha: process.env.LAND_SHA, numbers: process.env.LAND_NUMBERS });
+
+  sweep:
+    name: sweep
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      issues: write
+      pull-requests: read
+      statuses: read
+      contents: read
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sha == '') }}
+    concurrency:
+      group: land-sweep
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/land
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          retries: 3
+          script: |
+            const gate = require(`${process.env.GITHUB_WORKSPACE}/.github/land/gate.cjs`);
+            await gate.run({ github, context, core });

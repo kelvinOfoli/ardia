@@ -247,7 +247,6 @@ pub fn save_image(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -
 }
 
 fn move_into(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -> Option<PathBuf> {
-    use std::os::unix::fs::OpenOptionsExt;
     if !private_dir(own) {
         return None;
     }
@@ -257,22 +256,64 @@ fn move_into(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -> Opt
         return None;
     }
     let file = folder.join(image_name(source, mime));
-    let moved = std::fs::rename(staged, &file).is_ok() || {
-        let copied = std::fs::File::open(staged).and_then(|mut from| {
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&file)?;
-            std::io::copy(&mut from, &mut out)
-        });
-        copied.is_ok()
-    };
-    if !moved {
+    if !copy_staged(staged, &file, LARGEST_SHARED_IMAGE as u64) {
         remove_share_folder(&folder);
         return None;
     }
     Some(file)
+}
+
+fn copy_staged(staged: &Path, file: &Path, limit: u64) -> bool {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let crate::opened_file::Opened::File(from, meta) =
+        crate::opened_file::open(staged, crate::opened_file::Links::Refuse)
+    else {
+        return false;
+    };
+    let mine = meta.uid() == unsafe { libc::getuid() } && meta.mode() & 0o077 == 0;
+    if !meta.is_file() || !mine || meta.len() == 0 || meta.len() > limit {
+        return false;
+    }
+    if let Some(cloned) = clone_checked(&from, file, limit) {
+        return cloned;
+    }
+    let Ok(mut out) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(file)
+    else {
+        return false;
+    };
+    std::io::copy(
+        &mut std::io::Read::take(from, limit.saturating_add(1)),
+        &mut out,
+    )
+    .is_ok_and(|copied| copied > 0 && copied <= limit)
+}
+
+#[cfg(target_os = "macos")]
+fn clone_checked(from: &std::fs::File, file: &Path, limit: u64) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+    let folder = std::fs::File::open(file.parent()?).ok()?;
+    let name = std::ffi::CString::new(file.file_name()?.as_bytes()).ok()?;
+    let cloned =
+        unsafe { libc::fclonefileat(from.as_raw_fd(), folder.as_raw_fd(), name.as_ptr(), 0) };
+    if cloned != 0 {
+        return None;
+    }
+    let fits = std::fs::symlink_metadata(file)
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0 && meta.len() <= limit);
+    if !fits {
+        let _ = std::fs::remove_file(file);
+    }
+    Some(fits)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_checked(_: &std::fs::File, _: &Path, _: u64) -> Option<bool> {
+    None
 }
 
 fn remove_shared_file(file: &Path) {
@@ -726,6 +767,43 @@ mod tests {
         );
         assert!(!other.exists());
         assert!(keep.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_staged_image_is_cloned_from_the_checked_file_not_copied() {
+        let root = tempfile::tempdir().expect("a scratch dir");
+        let staged = stage(&[7; 4096]);
+        let from = std::fs::File::open(&staged).unwrap();
+        let file = root.path().join("shared.png");
+        assert_eq!(clone_checked(&from, &file, 1 << 20), Some(true));
+        assert_eq!(std::fs::read(&file).unwrap(), vec![7; 4096]);
+        let too_small = root.path().join("over.png");
+        assert_eq!(clone_checked(&from, &too_small, 16), Some(false));
+        assert!(!too_small.exists(), "a clone past the limit is removed");
+        let _ = std::fs::remove_file(&staged);
+    }
+
+    #[test]
+    fn a_staged_image_that_changed_after_it_was_checked_is_never_shared() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("a scratch dir");
+        let own = root.path().join("own");
+        let opened_up = stage(&[1, 2, 3]);
+        std::fs::set_permissions(&opened_up, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(save_image(&own, &opened_up, "image/png", None), None);
+        let emptied = stage(&[1, 2, 3]);
+        std::fs::write(&emptied, b"").unwrap();
+        assert_eq!(save_image(&own, &emptied, "image/png", None), None);
+        let linked = stage(&[1, 2, 3]);
+        std::fs::remove_file(&linked).unwrap();
+        std::os::unix::fs::symlink(root.path(), &linked).unwrap();
+        assert_eq!(save_image(&own, &linked, "image/png", None), None);
+        let _ = std::fs::remove_file(&linked);
+        assert!(
+            share_folders(&own).is_empty(),
+            "no share folder is left behind"
+        );
     }
 
     #[test]

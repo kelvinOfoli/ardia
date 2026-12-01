@@ -13,6 +13,7 @@ mod close_tab_entry;
 mod command_routes;
 mod config_matrix;
 mod download_files;
+mod downloads_press;
 mod drag_autohide;
 mod drag_rows;
 mod drop_cases;

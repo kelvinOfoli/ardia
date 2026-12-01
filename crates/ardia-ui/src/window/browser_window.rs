@@ -3841,18 +3841,12 @@ impl BrowserWindowView {
             || popup.is_some()
             || matches!(
                 popover,
-                Some(
-                    Popover::Downloads
-                        | Popover::SiteControls
-                        | Popover::Extensions
-                        | Popover::Cast
-                )
+                Some(Popover::SiteControls | Popover::Extensions | Popover::Cast)
             )
             || popover.as_ref().is_some_and(|popover| {
                 crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
             });
         let catcher_emit = self.emit.clone();
-        let catcher_closes_downloads = matches!(popover, Some(Popover::Downloads));
         let catcher_closes_popover = self.ui.menu.is_none()
             && !self.overlays.history_open()
             && !command_bar_open
@@ -4198,9 +4192,6 @@ impl BrowserWindowView {
                                 })
                             })
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                if catcher_closes_downloads {
-                                    ardia_telemetry::counts::count("downloads_panel_press_closes");
-                                }
                                 if catcher_closes_popover {
                                     ardia_telemetry::counts::count("popover_press_closes");
                                 }

@@ -21,12 +21,22 @@ pub fn file(home: &Path) -> Option<PathBuf> {
 
 pub fn load(home: &Path, now_ms: f64) -> Result<Vec<Cookie>, String> {
     let path = file(home).ok_or("No Safari cookies")?;
-    let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-    if size > MAX_FILE_SIZE {
+    let (file, meta) = match crate::opened_file::open(&path, crate::opened_file::Links::Follow) {
+        crate::opened_file::Opened::File(file, meta) => (file, meta),
+        crate::opened_file::Opened::Missing => return Err("No Safari cookies".into()),
+        crate::opened_file::Opened::Failed(e) => {
+            return Err(format!("Couldn't read Cookies.binarycookies: {e}"));
+        }
+    };
+    if !meta.is_file() {
+        return Err("No Safari cookies".into());
+    }
+    if meta.len() > MAX_FILE_SIZE {
         return Err("Cookies.binarycookies is too large".into());
     }
     let bytes = Zeroizing::new(
-        std::fs::read(&path).map_err(|e| format!("Couldn't read Cookies.binarycookies: {e}"))?,
+        crate::opened_file::read_limited(file, MAX_FILE_SIZE)
+            .ok_or("Couldn't read Cookies.binarycookies whole")?,
     );
     parse(&bytes, now_ms)
 }

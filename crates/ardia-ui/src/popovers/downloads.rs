@@ -6,12 +6,13 @@ use crate::primitives::a11y::Accessible;
 use crate::primitives::tokens::Curve;
 use crate::scale::px;
 use ardia_engine::DownloadCommand;
-use ardia_state::Action;
 use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::windows::Popover;
+use ardia_state::{Action, WindowId};
 use ardia_theme::layout::panel;
 use gpui::{
-    AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
+    AnyElement, FontWeight, IntoElement, ParentElement, Pixels, Point, SharedString, Styled, div,
+    prelude::*,
 };
 use gpui::{Hsla, PathBuilder, canvas};
 
@@ -36,6 +37,58 @@ const TEXT_BUTTON_PAD: f32 = 8.0;
 const INK_INSET: f32 = panel::INSET + 1.0;
 const PAD_TOP: f32 = INK_INSET - 7.5;
 const PAD_BOTTOM: f32 = INK_INSET - 12.0;
+
+thread_local! {
+    static PRESSED_AWAY: std::cell::RefCell<Option<(WindowId, Point<Pixels>)>> =
+        const { std::cell::RefCell::new(None) };
+    static CLICK_CLOSED_PANEL: std::cell::RefCell<Option<WindowId>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn note_pressed_away(window: &WindowId, event: &gpui::MouseDownEvent) {
+    let pressed =
+        (event.button == gpui::MouseButton::Left).then(|| (window.clone(), event.position));
+    PRESSED_AWAY.with(|cell| *cell.borrow_mut() = pressed);
+}
+
+pub fn note_button_press(window: &WindowId, event: &gpui::MouseDownEvent) {
+    let closed_here = PRESSED_AWAY.with(|cell| {
+        cell.borrow_mut().take().is_some_and(|(closed, pressed)| {
+            event.button == gpui::MouseButton::Left
+                && &closed == window
+                && pressed == event.position
+        })
+    });
+    CLICK_CLOSED_PANEL.with(|cell| *cell.borrow_mut() = closed_here.then(|| window.clone()));
+}
+
+pub fn click_closed_panel(window: &WindowId) -> bool {
+    CLICK_CLOSED_PANEL.with(|cell| {
+        cell.borrow_mut()
+            .take()
+            .is_some_and(|closed| &closed == window)
+    })
+}
+
+fn closes_on_press_away(c: &Chrome, panel: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    if !matches!(c.window.chrome.popover, Some(Popover::Downloads)) {
+        return panel;
+    }
+    let emit = c.emit.clone();
+    let window_id = c.window.id.clone();
+    panel.on_mouse_down_out(move |event, window, cx| {
+        note_pressed_away(&window_id, event);
+        emit.send(Msg::Count("downloads_panel_press_closes"), window, cx);
+        emit.send(
+            Msg::Store(Action::SetPopover {
+                window: window_id.clone(),
+                popover: None,
+            }),
+            window,
+            cx,
+        );
+    })
+}
 
 pub fn human_bytes(bytes: f64) -> String {
     if !bytes.is_finite() || bytes < 0.0 {
@@ -795,7 +848,11 @@ pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
         ),
         (placed.width, height),
     );
-    popover("downloads-popover", c.look.glass, placed.width, p)
+    let panel = closes_on_press_away(
+        c,
+        popover("downloads-popover", c.look.glass, placed.width, p),
+    );
+    panel
         .debug_selector(|| "downloads-popover".into())
         .absolute()
         .left(px(placed.left + dx))

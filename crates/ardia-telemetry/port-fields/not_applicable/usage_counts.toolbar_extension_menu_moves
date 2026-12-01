@@ -1,0 +1,1 @@
+Always zero in the old app: its only caller (ToolbarExtensions.tsx) passes the drag kind.

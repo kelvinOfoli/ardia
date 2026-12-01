@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -18,20 +17,18 @@ pub struct ArcSidebar {
 
 pub fn bounded_read(file: &Path, within: &Path, limit: u64) -> Option<Vec<u8>> {
     let root = within.canonicalize().ok()?;
-    let meta = std::fs::symlink_metadata(file).ok()?;
-    if !meta.file_type().is_file() || meta.len() > limit {
+    let crate::opened_file::Opened::File(opened, meta) =
+        crate::opened_file::open(file, crate::opened_file::Links::Refuse)
+    else {
+        return None;
+    };
+    if !meta.is_file() || meta.len() > limit {
         return None;
     }
-    if !file.canonicalize().ok()?.starts_with(&root) {
+    if !crate::opened_file::opened_path(&opened)?.starts_with(&root) {
         return None;
     }
-    let mut out = Vec::new();
-    std::fs::File::open(file)
-        .ok()?
-        .take(limit + 1)
-        .read_to_end(&mut out)
-        .ok()?;
-    (out.len() as u64 <= limit).then_some(out)
+    crate::opened_file::read_limited(opened, limit)
 }
 
 pub fn load(arc_folder: &Path) -> Option<ArcSidebar> {
