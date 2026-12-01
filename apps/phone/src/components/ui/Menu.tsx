@@ -20,7 +20,7 @@ import { Symbol } from "./Symbol";
 import type { SymbolName } from "./symbolPaths";
 import { useTheme } from "./theme";
 import { drawnMenuInk as menuInk, drawnMenuLook as menuLook } from "./menuTokens";
-import { font, ink, smoothCorners, startLayout } from "./tokens";
+import { concentricRadius, font, ink, smoothCorners, startLayout } from "./tokens";
 
 export type MenuAction = { label: string; icon?: SymbolName; systemImage?: string; destructive?: boolean; checked?: boolean; disabled?: boolean; dot?: boolean; onPress: () => void };
 
@@ -416,7 +416,7 @@ function ClassicMenu({ items, place, placer, onDismiss, dimmed = false, origin =
         accessibilityViewIsModal
         style={[styles.panel, { boxShadow: menuLook.shadow, borderColor: glassFace ? ink.clear : paint.rim, transformOrigin: spot.origin }, spot.place, spot.maxHeight === undefined ? null : { maxHeight: spot.maxHeight }, revealed ? null : styles.unseen, grow]}
       >
-        <MenuMaterial source={source} glass={glassFace} privately={privately} dark={menuDark} fill={paint.fill} solid={paint.solid} radius={menuLook.radius} style={[styles.material, spot.maxHeight === undefined ? null : { maxHeight: spot.maxHeight - 2 * menuLook.rim }]}>
+        <MenuMaterial source={source} glass={glassFace} privately={privately} dark={menuDark} fill={paint.fill} solid={paint.solid} radius={concentricRadius(menuLook.radius, menuLook.rim)} style={[styles.material, spot.maxHeight === undefined ? null : { maxHeight: spot.maxHeight - 2 * menuLook.rim }]}>
           {MATERIAL || glassFace ? null : <View pointerEvents="none" style={[styles.specular, { backgroundColor: paint.specular }]} />}
           <ScrollView testID="drawnMenuRows" keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={styles.rows} bounces={false} overScrollMode="never" onContentSizeChange={(_width, height) => setContent(height + 2 * menuLook.rim)}>
           <Animated.View style={rowsFade}>

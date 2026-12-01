@@ -2725,6 +2725,25 @@ staying under the rising tray) differ.
 - Still different, by surface: Settings is SwiftUI on iPhone and hand-built on Android, whose bar buttons are plain
   text and a chevron where iPhone has glass capsules; the page menu is SwiftUI on iPhone; text is Roboto on Android.
 
+### Nested corners (the owner, 2026-11-30)
+
+A rounded shape inside another takes the outer corner less the distance between them (inner radius + padding = outer
+radius), on iPhone and Android alike. Derive it, never type it: `concentricRadius(outer, inset)` in `ui/tokens.ts`,
+`Radius.concentric(outer, inset)` in Swift (`ArdiaDesign/Tokens.swift`) and Kotlin (`com.ardia.design.Radius`), and
+`ContainerRelativeShape` inside a home-screen widget, whose corner the system picks. When the two insets differ, pass
+the larger one. A full pill or circle that does not reach the corner keeps its own shape. Where it held a literal:
+
+- the page menu's top card in the iPhone sheet and Android's floating sheet (38 less 12, 26); the floating sheet's
+  bottom (the screen's corner less its 8 pt inset, `FLOATING_BOTTOM_RADIUS` in `Sheet.tsx`, was a fixed 50);
+- the drawn menu's press pill (30.5 less 10 on Android, 16 less 6 on iPhone) and the menus' and confirmation card's
+  frost inside their 0.5 and 0.33 pt rims; the confirmation card takes its own 31 corner, and its buttons 31 less
+  17.6 (the larger of their 16.3 side and 17.6 bottom insets, so the gap never dips under either); the toast's tile (16 less 12); the search panel's last row and its scrub highlight when the panel rounds all
+  four corners, on iPad and in the command bar (its radius less the 8 pt rows inset);
+- the deck's From Your Mac badge (each card's corner less 10: 3 in the grid, 6 on the pile and Material cards, 10 on
+  the arc); the Spaces banner wraps its Fix button (12 + 12, 24); the sync sketch's phone screen (22 less 4);
+- the Search widget's field and mic (`ContainerRelativeShape` on iPhone; 26 less 16, 10 dp, on Android); the share
+  sheet's action tiles (20 less 16, 4).
+
 ### Material You, a switch in Android Settings (the owner, 2026-11-20)
 
 The Material You switch turns the whole Android app, Settings included, to the Material You design and back

@@ -179,7 +179,7 @@ fn a_setting_beside_a_bulk_change_over_the_read_cap_survives_quit_and_relaunch()
 
 #[test]
 fn a_setting_whose_own_step_is_refused_is_never_shown_as_applied() {
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_shared(true);
     refused_counted();
     let (data, _folder, fs, on) = set_up(SMALL_CAP);
     fs.lower_to(64);
