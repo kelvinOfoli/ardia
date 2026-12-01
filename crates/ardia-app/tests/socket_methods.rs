@@ -1205,8 +1205,7 @@ fn a_refused_request_never_closes_the_hidden_window_another_request_is_moving_in
     owns_from_shown_slots(&r);
     r.engine
         .force_adoption(refused_page, Some(ardia_engine::Adoption::Refused));
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = asked.clone();
+    let seen = std::sync::atomic::AtomicUsize::new(0);
     r.engine.gate().hold(move |kind| {
         let ardia_engine::mock_gate::HeldKind::Service { name, args, .. } = kind else {
             return false;
