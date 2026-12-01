@@ -3,6 +3,15 @@ import type { LanguageModel } from "ai";
 import { CodexAuthManager } from "./codexAuth.js";
 import type { BotConfig } from "./config.js";
 
+export type ModelFactory = (canSendContext?: () => Promise<boolean>) => LanguageModel;
+
+function guardModelFetch(canSendContext?: () => Promise<boolean>, baseFetch: typeof fetch = fetch): typeof fetch {
+  return async (input, init) => {
+    if (canSendContext && !await canSendContext()) throw new Error("Discord context permissions changed");
+    return baseFetch(input, init);
+  };
+}
+
 function normalizeCodexRequestBody(
   body: RequestInit["body"],
   fallbackInstructions: string,
@@ -24,7 +33,9 @@ export function createCodexFetch(
   auth: CodexAuthManager,
   fallbackInstructions: string,
   baseFetch: typeof fetch = fetch,
+  canSendContext?: () => Promise<boolean>,
 ): typeof fetch {
+  const send = guardModelFetch(canSendContext, baseFetch);
   return async (input, init) => {
     const normalizedBody = normalizeCodexRequestBody(init?.body, fallbackInstructions);
 
@@ -37,7 +48,7 @@ export function createCodexFetch(
       if (creds.accountId) {
         headers.set("chatgpt-account-id", creds.accountId);
       }
-      return baseFetch(input, {
+      return send(input, {
         ...init,
         headers,
         body: normalizedBody,
@@ -56,20 +67,19 @@ export function createCodexFetch(
   };
 }
 
-export function createBotModel(config: BotConfig, fallbackInstructions: string): LanguageModel {
+export function createBotModel(config: BotConfig, fallbackInstructions: string): ModelFactory {
   if (config.inferenceMode === "vibeproxy") {
-    const provider = createOpenAI({
+    return (canSendContext) => createOpenAI({
       baseURL: config.vibeproxyBaseUrl,
       apiKey: config.vibeproxyApiKey,
-    });
-    return provider.responses(config.modelId);
+      fetch: guardModelFetch(canSendContext),
+    }).responses(config.modelId);
   }
 
   const auth = new CodexAuthManager(config);
-  const provider = createOpenAI({
+  return (canSendContext) => createOpenAI({
     baseURL: config.codexBaseUrl,
     apiKey: "codex-oauth",
-    fetch: createCodexFetch(auth, fallbackInstructions),
-  });
-  return provider.responses(config.modelId);
+    fetch: createCodexFetch(auth, fallbackInstructions, fetch, canSendContext),
+  }).responses(config.modelId);
 }

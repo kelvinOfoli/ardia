@@ -1,7 +1,8 @@
 import { SpanStatusCode } from "@opentelemetry/api";
-import { stepCountIs, streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
+import { stepCountIs, streamText, type ModelMessage, type ToolSet } from "ai";
 import type { BotConfig } from "./config.js";
 import { createGitHubTools } from "./github.js";
+import type { ModelFactory } from "./model.js";
 import { RepositoryCache } from "./repository.js";
 import { getBotTracer, recordAnswerAnalytics } from "./telemetry.js";
 
@@ -44,13 +45,11 @@ export interface SupportAnswerResult {
 }
 
 export class SupportAssistant {
-  private readonly config: BotConfig;
-  private readonly model: LanguageModel;
-
-  constructor(config: BotConfig, model: LanguageModel, private readonly repository: RepositoryCache) {
-    this.config = config;
-    this.model = model;
-  }
+  constructor(
+    private readonly config: BotConfig,
+    private readonly createModel: ModelFactory,
+    private readonly repository: RepositoryCache,
+  ) {}
 
   async answer(ctx: SupportRequestContext): Promise<SupportAnswerResult> {
     const started = Date.now();
@@ -81,12 +80,11 @@ export class SupportAssistant {
           ...(ctx.allowGitHubSearch ? { search_github } : {}),
         };
         const result = streamText({
-          model: this.model,
+          model: this.createModel(ctx.canUseDiscordContext),
           system: SYSTEM_PROMPT,
           messages,
           tools,
-          prepareStep: async ({ steps }) => {
-            if (ctx.canUseDiscordContext && !await ctx.canUseDiscordContext()) throw new Error("Discord context permissions changed");
+          prepareStep: ({ steps }) => {
             if (ctx.allowGitHubSearch && steps.some((step) => step.toolCalls.some((call) => call.toolName === "search_discord"))) {
               return { activeTools: Object.keys(tools).filter((name) => name !== "search_github") };
             }

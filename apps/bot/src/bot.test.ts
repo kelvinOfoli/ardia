@@ -127,6 +127,30 @@ test("createCodexFetch injects codex headers, enforces store=false, and refreshe
   assert.equal(seenRequests[0]?.body.instructions, "fallback instructions");
 });
 
+test("Codex transport rechecks Discord permissions before attempts and credential resends", async () => {
+  let maySendContext = true;
+  let networkCalls = 0;
+  const auth = new CodexAuthManager(loadConfig({
+    NODE_ENV: "production",
+    CODEX_TOKEN: makeFakeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+    CODEX_REFRESH_TOKEN: "local-fixture",
+  }), async () => {
+    maySendContext = false;
+    return Response.json({
+      access_token: makeFakeJwt({ exp: Math.floor(Date.now() / 1000) + 7200 }),
+      expires_in: 3600,
+    });
+  });
+  const codexFetch = createCodexFetch(auth, "instructions", async () => {
+    networkCalls += 1;
+    return new Response("unauthorized", { status: 401 });
+  }, async () => maySendContext);
+  const endpoint = "https://chatgpt.com/backend-api/codex/responses";
+  assert.equal((await codexFetch(endpoint)).status, 401);
+  await assert.rejects(codexFetch(endpoint), /Discord context permissions changed/);
+  assert.equal(networkCalls, 1);
+});
+
 test("stripBotMention and splitDiscordMessage handle mentions and long replies", () => {
   assert.equal(stripBotMention("<@12345> is there spell checking?", "12345"), "is there spell checking?");
   assert.equal(stripBotMention("<@!12345>   help", "12345"), "help");
@@ -225,7 +249,7 @@ test("private questions omit GitHub keyword search before the first model reques
       }),
     }),
   });
-  const assistant = new SupportAssistant(loadConfig({}), model, new RepositoryCache());
+  const assistant = new SupportAssistant(loadConfig({}), () => model, new RepositoryCache());
   const request = {
     channelId: "channel",
     channelType: "guild_text",
@@ -239,9 +263,4 @@ test("private questions omit GitHub keyword search before the first model reques
   assert.ok(privateTools?.includes("read_github"));
   assert.ok(!privateTools?.includes("search_github"));
   assert.ok(publicTools?.includes("search_github"));
-  await assert.rejects(
-    assistant.answer({ ...request, allowGitHubSearch: false, canUseDiscordContext: async () => false }),
-    /No output generated/,
-  );
-  assert.equal(model.doStreamCalls.length, 2);
 });
