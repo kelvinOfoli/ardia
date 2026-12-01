@@ -9,7 +9,9 @@ test("Discord search sends and returns only audience-safe channels, then recheck
   const publicId = "123456789012345678";
   const privateId = "123456789012345679";
   const everyone = {};
-  const member = {};
+  const member = { id: "member" };
+  let restrictAfterSearch = false;
+  let refreshedChannel: GuildBasedChannel | undefined;
   const source = (id: string, deny = 0n, nsfw = false, voice = false) => ({
     id,
     isTextBased: () => true,
@@ -32,13 +34,20 @@ test("Discord search sends and returns only audience-safe channels, then recheck
       id: "123456789012345681",
       channels: {
         cache: channels,
-        fetch: async (id?: string) => id ? channels.get(id) : channels,
+        fetch: async (id?: string) => {
+          if (refreshedChannel) {
+            channels.set(publicId, refreshedChannel);
+            refreshedChannel = undefined;
+          }
+          return id ? channels.get(id) : channels;
+        },
         fetchActiveThreads: async () => ({ threads: new Collection() }),
       },
       roles: { fetch: async () => {} },
       members: { fetch: async () => member, fetchMe: async () => member },
     },
     id: "123456789012345682",
+    channelId: publicId,
     author: { id: "123456789012345683" },
     channel: channels.get(publicId),
     client: {
@@ -46,6 +55,7 @@ test("Discord search sends and returns only audience-safe channels, then recheck
         get: async (path: string, { query }: { query: URLSearchParams }) => {
           assert.equal(path, "/guilds/123456789012345681/messages/search");
           assert.deepEqual(query.getAll("channel_id"), [publicId]);
+          if (restrictAfterSearch) refreshedChannel = source(publicId, PermissionFlagsBits.ViewChannel);
           return {
             messages: [[
               { id: "123456789012345684", content: "public result", channel_id: publicId },
@@ -57,8 +67,10 @@ test("Discord search sends and returns only audience-safe channels, then recheck
       },
     },
   } as unknown as Message;
-  const { tools, canShare } = createDiscordSearchTools(message);
-  const result = await tools.search_discord.execute!({ query: "result" }, { toolCallId: "test", messages: [] });
+  const { tools, canShare, conversationAccess, trackHistory } = createDiscordSearchTools(message);
+  assert.deepEqual(await conversationAccess(), { includeHistory: true, publicQuestion: true });
+  const search = () => tools.search_discord.execute!({ query: "result" }, { toolCallId: "test", messages: [] });
+  const result = await search();
   assert.deepEqual(result, {
     matches: [{
       text: "public result",
@@ -68,7 +80,28 @@ test("Discord search sends and returns only audience-safe channels, then recheck
     incomplete: false,
   });
   assert.equal(await canShare(), true);
-  channels.set(publicId, source(publicId, PermissionFlagsBits.ViewChannel));
+  restrictAfterSearch = true;
+  assert.deepEqual(await search(), { matches: [], incomplete: true });
   assert.equal(await canShare(), false);
-  assert.deepEqual(createDiscordSearchTools({ guild: null } as Message).tools, {});
+  assert.deepEqual(await conversationAccess(), { includeHistory: true, publicQuestion: false });
+  const sameChannel = createDiscordSearchTools(message);
+  sameChannel.trackHistory();
+  assert.equal(await sameChannel.canShare(), true);
+  const dm = createDiscordSearchTools({ guild: null } as Message);
+  assert.deepEqual(dm.tools, {});
+  assert.deepEqual(await dm.conversationAccess(), { includeHistory: true, publicQuestion: false });
+
+  let isThreadMember = true;
+  channels.set(publicId, {
+    ...source(publicId),
+    type: ChannelType.PrivateThread,
+    isThread: () => true,
+    parent: source(privateId),
+    members: { fetch: async () => isThreadMember ? member : Promise.reject(new Error("Not a member")) },
+  } as unknown as GuildBasedChannel);
+  assert.deepEqual(await conversationAccess(), { includeHistory: true, publicQuestion: false });
+  trackHistory();
+  isThreadMember = false;
+  assert.deepEqual(await conversationAccess(), { includeHistory: false, publicQuestion: false });
+  assert.equal(await canShare(), false);
 });

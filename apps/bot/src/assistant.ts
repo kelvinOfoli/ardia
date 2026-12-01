@@ -29,7 +29,7 @@ export interface SupportRequestContext {
   question: string;
   history?: ModelMessage[];
   tools?: ToolSet;
-  hasDiscordHistory?: boolean;
+  allowGitHubSearch: boolean;
 }
 
 export interface SupportAnswerResult {
@@ -72,14 +72,20 @@ export class SupportAssistant {
       });
 
       try {
-        const tools = { ...this.repository.tools(), ...createGitHubTools(), ...ctx.tools };
+        const { search_github, ...githubTools } = createGitHubTools();
+        const tools: ToolSet = {
+          ...this.repository.tools(),
+          ...githubTools,
+          ...ctx.tools,
+          ...(ctx.allowGitHubSearch ? { search_github } : {}),
+        };
         const result = streamText({
           model: this.model,
           system: SYSTEM_PROMPT,
           messages,
           tools,
-          prepareStep: ({ steps }) => ctx.hasDiscordHistory || steps.some((step) => step.toolCalls.some((call) => call.toolName === "search_discord"))
-            ? { activeTools: Object.keys(tools).filter((name) => ["search_discord", "search_source", "read_source", "read_github"].includes(name)) }
+          prepareStep: ({ steps }) => ctx.allowGitHubSearch && steps.some((step) => step.toolCalls.some((call) => call.toolName === "search_discord"))
+            ? { activeTools: Object.keys(tools).filter((name) => name !== "search_github") }
             : undefined,
           stopWhen: stepCountIs(this.config.maxToolSteps),
           onError: ({ error }) => {

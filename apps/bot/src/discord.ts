@@ -5,7 +5,6 @@ import {
   Events,
   GatewayIntentBits,
   Partials,
-  PermissionFlagsBits,
   type Message,
 } from "discord.js";
 import type { SupportAssistant } from "./assistant.js";
@@ -72,9 +71,6 @@ async function buildConversationHistory(
   maxMessages: number,
 ): Promise<{ history: ModelMessage[]; referencedQuestion?: string }> {
   const history: ModelMessage[] = [];
-  if (message.inGuild() && (!message.member || !message.channel.permissionsFor(message.member)?.has(
-    PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory,
-  ))) return { history };
   let referencedQuestion: string | undefined;
 
   if (message.reference?.messageId) {
@@ -159,7 +155,8 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
 
     const cleanedPrompt = stripBotMention(message.content, client.user.id);
     const search = createDiscordSearchTools(message);
-    const { history, referencedQuestion } = search.includeHistory() ? await buildConversationHistory(
+    const { includeHistory, publicQuestion } = await search.conversationAccess();
+    const { history, referencedQuestion } = includeHistory ? await buildConversationHistory(
       message,
       client.user.id,
       config.maxContextMessages,
@@ -194,7 +191,7 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
         question,
         history: cleanedPrompt ? history : history.slice(0, -1),
         tools: search.tools,
-        hasDiscordHistory: Boolean(history.length || referencedQuestion),
+        allowGitHubSearch: publicQuestion && !history.length && !referencedQuestion,
       });
 
       const text = await search.canShare() ? answer.text : "Discord search permissions changed while I was looking that up. Please try again.";

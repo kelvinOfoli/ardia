@@ -13,19 +13,54 @@ import { lookup } from "./lookup.js";
 
 const HISTORY = PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory;
 
+function historyPermissions(source: GuildBasedChannel) {
+  return source.isVoiceBased() ? HISTORY | PermissionFlagsBits.Connect : HISTORY;
+}
+
+function canReadHistory(source: GuildBasedChannel, requester: GuildMember, bot: GuildMember): boolean {
+  const required = historyPermissions(source);
+  return Boolean(source.permissionsFor(requester)?.has(required) && source.permissionsFor(bot)?.has(required));
+}
+
+async function canReadConversation(source: GuildBasedChannel, requester: GuildMember, bot: GuildMember): Promise<boolean> {
+  if (!canReadHistory(source, requester, bot)) return false;
+  if (!source.isThread() || source.type !== ChannelType.PrivateThread) return true;
+  const members = await Promise.all([requester, bot].map((member) =>
+    source.members.fetch({ member: member.id, force: true }).catch(() => null),
+  ));
+  return members.every(Boolean);
+}
+
 export function canSearchChannel(source: GuildBasedChannel, requester: GuildMember, bot: GuildMember): boolean {
-  const required = source.isVoiceBased() ? HISTORY | PermissionFlagsBits.Connect : HISTORY;
-  if (!source.permissionsFor(requester)?.has(required) || !source.permissionsFor(bot)?.has(required)) return false;
+  if (!canReadHistory(source, requester, bot)) return false;
+  const required = historyPermissions(source);
   const channel = source.isThread() ? source.parent : source;
   if (source.type === ChannelType.PrivateThread || !channel || !("nsfw" in channel) || channel.nsfw) return false;
   return channel.permissionsFor(channel.guild.roles.everyone, false).has(required, false) &&
     !channel.permissionOverwrites.cache.some((overwrite) => overwrite.deny.any(required, false));
 }
 
-export function createDiscordSearchTools(message: Message): { tools: ToolSet; canShare: () => Promise<boolean>; includeHistory: () => boolean; trackHistory: () => void } {
+export function createDiscordSearchTools(message: Message) {
   const { guild } = message;
-  if (!guild) return { tools: {}, canShare: async () => true, includeHistory: () => true, trackHistory: () => {} };
+  if (!guild) return {
+    tools: {} as ToolSet,
+    canShare: async () => true,
+    conversationAccess: async () => ({ includeHistory: true, publicQuestion: false }),
+    trackHistory: () => {},
+  };
   const shared = new Set<string>();
+  let usedHistory = false;
+  const refreshPermissions = async () => {
+    const [channels, requester, bot] = await Promise.all([
+      guild.channels.fetch(),
+      guild.members.fetch({ user: message.author.id, force: true }),
+      guild.members.fetchMe({ force: true }),
+      guild.roles.fetch(),
+    ]);
+    const channel = async (id: string) =>
+      channels.get(id) ?? await guild.channels.fetch(id, { force: true }).catch(() => null);
+    return { channels, requester, bot, channel };
+  };
   const tools: ToolSet = {
     search_discord: tool({
       description: "Search Discord messages in channels anyone in the current server can read. Try distinctive keywords and cite message links.",
@@ -34,15 +69,10 @@ export function createDiscordSearchTools(message: Message): { tools: ToolSet; ca
         channel: z.string().regex(/^\d{17,20}$/).optional().describe("Optional Discord channel ID"),
       }),
       execute: ({ query, channel }) => lookup("search_discord", async () => {
-        const [channels, requester, bot] = await Promise.all([
-          guild.channels.fetch(),
-          guild.members.fetch({ user: message.author.id, force: true }),
-          guild.members.fetchMe({ force: true }),
-          guild.roles.fetch(),
-        ]);
+        const { channels, requester, bot, channel: fetchChannel } = await refreshPermissions();
         const target = channel ?? (message.channel.isThread() ? message.channelId : undefined);
         const [current, active] = await Promise.all([
-          target ? guild.channels.fetch(target, { force: true }).catch(() => null) : channels.get(message.channelId),
+          target ? fetchChannel(target) : channels.get(message.channelId),
           !channel ? guild.channels.fetchActiveThreads().catch(() => undefined) : undefined,
         ]);
         const parents = [...channels.values()].flatMap((source) =>
@@ -68,11 +98,19 @@ export function createDiscordSearchTools(message: Message): { tools: ToolSet; ca
           signal: AbortSignal.timeout(10_000),
         }) as RESTGetAPIGuildMessagesSearchResult;
         if (!("messages" in result)) return { error: "Discord is still indexing this server. Try again later." };
-        const permitted = new Set(ids.filter((id) => {
-          const source = guild.channels.cache.get(id);
-          return source && canSearchChannel(source, requester, bot);
-        }));
-        const hits = result.messages.flat().filter((hit) => permitted.has(hit.channel_id) && hit.content && hit.id !== message.id).slice(0, 8);
+        const queried = new Set(ids);
+        const candidates = result.messages.flat().filter((hit) =>
+          queried.has(hit.channel_id) && hit.content && hit.id !== message.id,
+        );
+        const incomplete = allowed.size > ids.length || (!channel && parents.length > archives.length) ||
+          archives.some((page) => !page || page.hasMore) || result.doing_deep_historical_index || result.total_results > 8;
+        if (!candidates.length) return { matches: [], incomplete };
+        const fresh = await refreshPermissions();
+        const permitted = new Set(await Promise.all([...new Set(candidates.map((hit) => hit.channel_id))].map(async (id) => {
+          const source = await fresh.channel(id);
+          return source && canSearchChannel(source, fresh.requester, fresh.bot) ? id : null;
+        })));
+        const hits = candidates.filter((hit) => permitted.has(hit.channel_id)).slice(0, 8);
         for (const hit of hits) shared.add(hit.channel_id);
         return {
           matches: hits.map((hit) => ({
@@ -80,31 +118,37 @@ export function createDiscordSearchTools(message: Message): { tools: ToolSet; ca
             timestamp: hit.timestamp,
             url: `https://discord.com/channels/${guild.id}/${hit.channel_id}/${hit.id}`,
           })),
-          incomplete: allowed.size > ids.length || (!channel && parents.length > archives.length) ||
-            archives.some((page) => !page || page.hasMore) || result.doing_deep_historical_index || result.total_results > 8,
+          incomplete: incomplete || candidates.some((hit) => !permitted.has(hit.channel_id)),
         };
       }),
     }),
   };
   return {
     tools,
-    includeHistory: () => {
-      const { member, channel } = message;
-      const bot = guild.members.me;
-      return Boolean(member && bot && "guild" in channel && canSearchChannel(channel, member, bot));
-    },
-    trackHistory: () => shared.add(message.channelId),
-    canShare: async () => {
-      if (!shared.size) return true;
+    conversationAccess: async () => {
       try {
-        const [, requester, bot] = await Promise.all([
-          guild.channels.fetch(),
-          guild.members.fetch({ user: message.author.id, force: true }),
-          guild.members.fetchMe({ force: true }),
-          guild.roles.fetch(),
-        ]);
-        const channels = await Promise.all([...shared].map((id) => guild.channels.fetch(id, { force: true })));
-        return channels.every((channel) => channel && canSearchChannel(channel, requester, bot));
+        const { requester, bot, channel } = await refreshPermissions();
+        const source = await channel(message.channelId);
+        if (source) return {
+          includeHistory: await canReadConversation(source, requester, bot),
+          publicQuestion: canSearchChannel(source, requester, bot),
+        };
+      } catch {
+        return { includeHistory: false, publicQuestion: false };
+      }
+      return { includeHistory: false, publicQuestion: false };
+    },
+    trackHistory: () => { usedHistory = true; },
+    canShare: async () => {
+      if (!shared.size && !usedHistory) return true;
+      try {
+        const { requester, bot, channel } = await refreshPermissions();
+        if (usedHistory) {
+          const source = await channel(message.channelId);
+          if (!source || !await canReadConversation(source, requester, bot)) return false;
+        }
+        const channels = await Promise.all([...shared].map(channel));
+        return channels.every((source) => source && canSearchChannel(source, requester, bot));
       } catch {
         return false;
       }

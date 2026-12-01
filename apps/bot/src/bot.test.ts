@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
+import { simulateReadableStream } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { SupportAssistant } from "./assistant.js";
 import { CodexAuthManager, parseCodexAuthPayload } from "./codexAuth.js";
 import { loadConfig } from "./config.js";
 import { splitDiscordMessage, stripBotMention } from "./discord.js";
 import { createCodexFetch } from "./model.js";
+import { RepositoryCache } from "./repository.js";
 import { getBotTracer, recordAnswerAnalytics, shutdownTelemetry, startTelemetry } from "./telemetry.js";
 
 function makeFakeJwt(payload: Record<string, unknown>): string {
@@ -199,4 +203,40 @@ test("startTelemetry exports traces, metrics, and analytics logs to OTLP HTTP", 
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("private questions omit GitHub keyword search before the first model request", async () => {
+  const model = new MockLanguageModelV4({
+    doStream: async () => ({
+      stream: simulateReadableStream({
+        chunks: [
+          { type: "text-start", id: "reply" },
+          { type: "text-delta", id: "reply", delta: "Answer" },
+          { type: "text-end", id: "reply" },
+          {
+            type: "finish",
+            finishReason: { unified: "stop", raw: undefined },
+            usage: {
+              inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 1, text: 1, reasoning: 0 },
+            },
+          },
+        ],
+      }),
+    }),
+  });
+  const assistant = new SupportAssistant(loadConfig({}), model, new RepositoryCache());
+  const request = {
+    channelId: "channel",
+    channelType: "guild_text",
+    userId: "member",
+    messageId: "message",
+    question: "How do I open a new tab?",
+  };
+  await assistant.answer({ ...request, allowGitHubSearch: false });
+  await assistant.answer({ ...request, allowGitHubSearch: true });
+  const [privateTools, publicTools] = model.doStreamCalls.map(({ tools }) => tools?.map(({ name }) => name));
+  assert.ok(privateTools?.includes("read_github"));
+  assert.ok(!privateTools?.includes("search_github"));
+  assert.ok(publicTools?.includes("search_github"));
 });
