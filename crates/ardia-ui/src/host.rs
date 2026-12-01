@@ -737,6 +737,16 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
+    fn tab_picture(&self, _tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        None
+    }
+
+    fn remember_tab_picture(&self, _tab_id: &TabId) {}
+
+    fn switcher_keys_held(&self) -> bool {
+        true
+    }
+
     fn video_tour(&self) -> bool {
         false
     }

@@ -579,10 +579,13 @@ writeFileSync(
     "#!/bin/sh",
     'echo "$*" >> "$FAKE_GH_DIR/calls.log"',
     'if [ "$1 $2" = "api graphql" ]; then',
+    '  [ -n "${FAKE_GH_DOWN:-}${FAKE_GH_GRAPHQL_DOWN:-}" ] && { echo "Post \\"https://api.github.com/graphql\\": dial tcp: i/o timeout" >&2; exit 1; }',
+    '  if [ -n "${FAKE_GH_FLAKY:-}" ] && [ ! -f "$FAKE_GH_DIR/flaked" ]; then touch "$FAKE_GH_DIR/flaked"; echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1; fi',
     '  [ -n "${FAKE_GH_GRAPHQL_LIMIT:-}" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; }',
     '  [ -n "${FAKE_GH_GRAPHQL:-}" ] && { cat "$FAKE_GH_DIR/graphql.json"; exit 0; }',
     "  exit 1",
     "fi",
+    '[ -n "${FAKE_GH_DOWN:-}" ] && { echo \'{"message":"Bad Gateway"}\'; echo "HTTP 502: Bad Gateway (https://api.github.com/repos/x/y)" >&2; exit 1; }',
     '[ -n "${FAKE_GH_REST_LIMIT:-}" ] && { echo \'{"message":"API rate limit exceeded for user ID 1."}\'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }',
     'case "$2" in */actions/runs/*) run="${2##*/actions/runs/}"; [ -f "$FAKE_GH_DIR/$run.json" ] && cat "$FAKE_GH_DIR/$run.json" && exit 0 ;; esac',
     "exit 1",
@@ -696,6 +699,44 @@ test("polling GitHub's CI status in a loop is allowed with a pointer to scripts/
     assert.match(hint, /scripts\/agent\/ci-status --wait <pr> --until green/, command);
   }
   for (const command of ["gh pr checks 5410", "gh run view 46505095613 --log-failed", "while true; do make; sleep 5; done", "gh pr create --fill"]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.equal(hint, "", command);
+  }
+});
+
+test("cargo run outside the cargo slots is allowed with a pointer to scripts/agent/run", () => {
+  for (const command of [
+    "cargo test -p ardia-app --lib",
+    "cd /tmp/x && CARGO_TARGET_DIR=/tmp/t cargo check --target x86_64-unknown-linux-gnu -p gpui_platform",
+    "cargo clippy --all-targets -- -D warnings",
+    "for c in a b; do cargo build -p $c; done",
+    "scripts/agent/run -- cargo check && cargo test",
+    "scripts/agent/run -- cargo check; cargo test -p ardia-ui",
+    "FILTER='foo|bar' cargo test",
+    "bash -c 'cargo build -p ardia-app'",
+    "bash -lc 'cargo test -p ardia-ui'",
+    "cargo --quiet check -p ardia-app",
+    "cargo +1.100.0 --color never clippy --all-targets",
+    "echo $(cargo build -p ardia-app)",
+    "scripts/agent/deadline --timeout 600 -- cargo test",
+  ]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.match(hint, /scripts\/agent\/run -- cargo/, command);
+  }
+  for (const command of [
+    "scripts/agent/run -- cargo test -p ardia-app",
+    "scripts/agent/run --check -- cargo clippy --all-targets",
+    "scripts/agent/locked cargo -- cargo build -p ardia-app",
+    "cargo fmt --all",
+    "cargo --version",
+    "bash scripts/build.sh cargo test",
+    "rg 'cargo test' docs",
+    "rg 'cargo check|cargo test' .",
+    "scripts/agent/locked cargo -- bash -c 'cargo check && cargo test'",
+    "echo 'run cargo test; then cargo build'",
+  ]) {
     const { status, hint } = guardOutput(command);
     assert.equal(status, 0, command);
     assert.equal(hint, "", command);
@@ -1371,4 +1412,127 @@ test("an old copy is recognised when its version only ever existed as a merge re
   assert.equal(verdict("scripts/gpui-checks.sh fmt", onResolution), "blocked");
   const refused = spawnSync(join(onResolution, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: onResolution, encoding: "utf8", env: quietEnv() });
   assert.equal(refused.status, 65, refused.stderr);
+});
+
+const sharedLines = Array.from({ length: 30 }, (_, index) => `line ${String(index + 1).padStart(2, "0")}`);
+
+function sharedFileFixture() {
+  const fixture = rustFixture();
+  const { tree } = fixture;
+  rustGit(tree, "switch", "-q", "main");
+  write(tree, "crates/ardia-ui/fields.txt", `${sharedLines.join("\n")}\n`);
+  rustGit(tree, "add", "crates/ardia-ui/fields.txt");
+  rustGit(tree, "commit", "-q", "-m", "shared fields");
+  rustGit(tree, "push", "-q", "origin", "main");
+  rustGit(tree, "switch", "-q", "topic");
+  rustGit(tree, "merge", "-q", "--ff-only", "main");
+  return fixture;
+}
+
+function editLine(directory, number, text) {
+  const file = join(directory, "crates", "ardia-ui", "fields.txt");
+  const lines = readFileSync(file, "utf8").split("\n");
+  lines[number - 1] = text;
+  writeFileSync(file, lines.join("\n"));
+}
+
+function mainEditsSharedLine(fixture, number, text) {
+  if (!existsSync(fixture.other)) execFileSync("git", ["clone", "-q", fixture.origin, fixture.other], { env: quietEnv() });
+  rustGit(fixture.other, "pull", "-q", "--ff-only");
+  editLine(fixture.other, number, text);
+  rustGit(fixture.other, "commit", "-q", "-am", `main edits line ${number}`);
+  rustGit(fixture.other, "push", "-q", "origin", "HEAD:main");
+  rustGit(fixture.tree, "fetch", "-q", "origin");
+}
+
+test("merging a main that edited elsewhere in a file the branch changed keeps the record", () => {
+  const fixture = sharedFileFixture();
+  const { tree } = fixture;
+  editLine(tree, 3, "line 03 changed on the branch");
+  rustGit(tree, "commit", "-q", "-am", "branch edits line 3");
+  passingChecks(tree);
+  mainEditsSharedLine(fixture, 25, "line 25 changed on main");
+  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(tree), "allowed");
+  rustGit(tree, "reset", "-q", "--hard", "HEAD~1");
+  rustGit(tree, "rebase", "-q", "origin/main");
+  assert.equal(push(tree), "allowed");
+});
+
+test("only the checked edit replayed onto main counts: a moved or whitespace edit, or main in its context, needs a new run", () => {
+  const branchEditsLine3 = () => {
+    const fixture = sharedFileFixture();
+    editLine(fixture.tree, 3, "line 03 changed on the branch");
+    rustGit(fixture.tree, "commit", "-q", "-am", "branch edits line 3");
+    passingChecks(fixture.tree);
+    return fixture;
+  };
+
+  const nearby = branchEditsLine3();
+  mainEditsSharedLine(nearby, 5, "line 05 changed on main");
+  rustGit(nearby.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(nearby.tree), "blocked", "main's edit inside the checked edit's three lines of context");
+
+  const outside = branchEditsLine3();
+  mainEditsSharedLine(outside, 8, "line 08 changed on main");
+  rustGit(outside.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(outside.tree), "allowed", "main's edit outside the checked edit's context replays");
+
+  const whitespace = branchEditsLine3();
+  editLine(whitespace.tree, 3, "line 03  changed on the branch");
+  rustGit(whitespace.tree, "commit", "-q", "-am", "only whitespace changes");
+  assert.equal(push(whitespace.tree), "blocked", "a whitespace-only edit of the checked line");
+
+  const moved = branchEditsLine3();
+  editLine(moved.tree, 3, "line 03");
+  editLine(moved.tree, 20, "line 03 changed on the branch");
+  rustGit(moved.tree, "commit", "-q", "-am", "the same edit, somewhere else");
+  assert.equal(push(moved.tree), "blocked", "the same edit moved, with main standing still");
+
+  const movedAfterMerge = branchEditsLine3();
+  mainEditsSharedLine(movedAfterMerge, 25, "line 25 changed on main");
+  rustGit(movedAfterMerge.tree, "merge", "-q", "--no-edit", "origin/main");
+  editLine(movedAfterMerge.tree, 3, "line 03");
+  editLine(movedAfterMerge.tree, 10, "line 03 changed on the branch");
+  rustGit(movedAfterMerge.tree, "commit", "-q", "-am", "the same edit, moved after the merge");
+  assert.equal(push(movedAfterMerge.tree), "blocked", "the same edit moved, with main moved too");
+  assert.match(blockMessage(movedAfterMerge.tree), /different set of Rust changes/);
+});
+
+test("a CI lookup GitHub drops once is retried, and one it keeps dropping says so", () => {
+  const flaky = githubFixtureWithCiRun();
+  assert.equal(pushWithGh(flaky, { FAKE_GH_GRAPHQL: "1", FAKE_GH_FLAKY: "1" }), "allowed");
+  assert.equal(ghCalls(flaky).split("\n").filter((line) => line.startsWith("api graphql")).length, 2);
+
+  const down = githubFixtureWithCiRun();
+  assert.equal(pushWithGh(down, { FAKE_GH_DOWN: "1" }), "blocked");
+  const message = blockMessageWithGh(down, { FAKE_GH_DOWN: "1" });
+  assert.match(message, /couldn't reach GitHub to confirm the CI runs recorded in gpui-checks-ci, even after one retry \(HTTP 502: Bad Gateway/);
+  assert.doesNotMatch(message, /no passing gpui-checks run is recorded/);
+});
+
+test("a dropped lookup is reported only while it leaves the push uncovered, and only for this check", () => {
+  const stale = githubFixtureWithCiRun();
+  passingChecks(stale.tree);
+  commitFile(stale.tree, "crates/ardia-ui/src/lib.rs", "pub fn after_the_local_run() {}\n");
+  const message = blockMessageWithGh(stale, { FAKE_GH_DOWN: "1" });
+  assert.match(message, /couldn't reach GitHub .* even after one retry \(HTTP 502: Bad Gateway/);
+
+  const answeredByRest = githubFixtureWithCiRun({ conclusion: "failure" });
+  const answered = blockMessageWithGh(answeredByRest, { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.doesNotMatch(answered, /couldn't reach GitHub/);
+  assert.match(answered, /no passing gpui-checks run is recorded/);
+});
+
+test("a deletion never stands in for a checked empty file, or the other way round", () => {
+  const fixture = sharedFileFixture();
+  const { tree } = fixture;
+  writeFileSync(join(tree, "crates", "ardia-ui", "fields.txt"), "");
+  rustGit(tree, "commit", "-q", "-am", "branch empties the shared file");
+  passingChecks(tree);
+  rustGit(tree, "rm", "-q", "crates/ardia-ui/fields.txt");
+  rustGit(tree, "commit", "-q", "-m", "branch deletes it instead");
+  mainMovesOn(fixture, "deletion_main");
+  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(tree), "blocked");
 });

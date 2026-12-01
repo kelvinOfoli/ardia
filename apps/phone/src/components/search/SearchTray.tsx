@@ -1637,10 +1637,14 @@ function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentH
       });
     },
   );
-  const highlightStyle = useAnimatedStyle(() => {
+  const highlightRect = useAnimatedStyle(() => {
     const frame = drawn.value >= 0 ? frames.value[drawn.value] : null;
-    if (!frame) return { opacity: 0 };
-    return { opacity: alpha.value, top: frame.top, left: frame.left, width: frame.right - frame.left, height: frame.bottom - frame.top };
+    if (!frame) return {};
+    return { top: frame.top, left: frame.left, width: frame.right - frame.left, height: frame.bottom - frame.top };
+  });
+  const highlightFade = useAnimatedStyle(() => {
+    const shown = drawn.value >= 0 && Boolean(frames.value[drawn.value]);
+    return { opacity: shown ? alpha.value : 0 };
   });
 
   const lastFrame = measured.current[rows.length - 1];
@@ -1658,7 +1662,7 @@ function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentH
         style={[styles.rowsContent, { height: budget > 0 ? budget : undefined, overflow: "hidden" }]}
         collapsable={false}
       >
-        <Animated.View pointerEvents="none" style={[styles.highlight, { backgroundColor: theme.rowHighlight }, highlightStyle]} />
+        <Animated.View pointerEvents="none" style={[styles.highlight, { backgroundColor: theme.rowHighlight }, highlightRect, highlightFade]} />
         {rows.map((row, index) => (
           <View
             key={index}

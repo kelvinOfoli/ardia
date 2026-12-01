@@ -1,4 +1,5 @@
-import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { labTrace } from "./platform/lab";
 import { MiniPlayer } from "./components/media/MiniPlayer";
 import { FrameProbe, touchProbe } from "./components/perf/FrameProbe";
 import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "./state/app/interactionPerf";
@@ -191,6 +192,7 @@ export function Surfaces() {
   const voiceSeen = useLatch(voice);
   const onboardingSeen = useLatch(onboarding);
   const sheetProgress = useSharedValue(0);
+  const settingsWarm = useWarmAfterLaunch();
   const libraryOpen = useLibrary((s) => s.open);
   const libraryCovers = material && libraryOpen;
   const systemSheet = SYSTEM_SHEETS && (settingsOpen || libraryOpen || sheet === "archive" || sheet === "spaces");
@@ -217,8 +219,13 @@ export function Surfaces() {
   const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId);
   const keepsBar = tabSwitchCuts() && pageOverDeck && surface === "deck";
   const [frontPage, setFrontPage] = useState<string | null>(null);
-  const nowFront = surface === "browsing" && !duo ? tabId : surface === "deck" && frontPage === tabId ? frontPage : null;
+  const nowFront = duo ? null : surface === "browsing" ? tabId : surface === "deck" && frontPage === tabId ? frontPage : null;
   if (nowFront !== frontPage) setFrontPage(nowFront);
+  const keptBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (keptBefore.current && frontPage === null) labTrace(`PAGELAB front page released ${keptBefore.current}${duo ? " for the wide or split layout" : ""}`);
+    keptBefore.current = frontPage;
+  }, [frontPage, duo]);
   const keepsPage = pageOverDeck && surface === "deck" && tabId !== null && tabId === frontPage;
   const keptOnly = keepsPage && !keepsBar && !pageUnderDeck;
   const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar || keepsPage) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
@@ -250,7 +257,7 @@ export function Surfaces() {
         </SheetBackground>
       </DesignProvider>
       <Layer covered={onboarding || voice}>
-        <FullSheet sheet={front} fullScreenSheet="settings" dragEnabled={settings !== "filters"} progress={sheetProgress} onDismiss={front === "settings" ? closeSettings : front === "library" ? closeLibrary : closeArchive}>
+        <FullSheet sheet={front} fullScreenSheet="settings" warm={settingsWarm && !SYSTEM_SHEETS && !material ? "settings" : null} dragEnabled={settings !== "filters"} progress={sheetProgress} onDismiss={front === "settings" ? closeSettings : front === "library" ? closeLibrary : closeArchive}>
           {(shown) => (shown === "settings" ? <SettingsView /> : shown === "library" ? <LibraryView /> : shown === "archive" ? <ArchiveView /> : <SpacesView />)}
         </FullSheet>
       </Layer>
@@ -322,6 +329,15 @@ function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string |
     }, tabsMotion.deckStandby, tabsMotion.deckStandbyIdle);
   }, [pageSettled, pageId, standby]);
   return surface !== "start" && (standby || surface === "deck");
+}
+
+const SETTINGS_WARM_AFTER_MS = 1500;
+const SETTINGS_WARM_IDLE_MS = 3000;
+
+function useWarmAfterLaunch() {
+  const [warm, setWarm] = useState(false);
+  useEffect(() => whenIdle(() => startTransition(() => setWarm(true)), SETTINGS_WARM_AFTER_MS, SETTINGS_WARM_IDLE_MS), []);
+  return warm;
 }
 
 function LayerInk({ light }: { light: boolean }) {

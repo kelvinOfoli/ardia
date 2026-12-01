@@ -19,6 +19,9 @@ mod mac {
     const STEADY_DRAWS: usize = 40;
     const SWIPE_SETTLES_WITHIN: usize = 60;
     const TABLE_BUILDS_PER_INTERACTION: u64 = 4;
+    const SLOWED_FRAME: Duration = Duration::from_millis(40);
+    const SLOWED: &str = " (slowed frames)";
+    const SLOWED_FRAMES_DIFFER_BY: usize = 1;
     const GROUP_EDIT_SETTLES_WITHIN: usize = 60;
     const TAB_SWITCH_SETTLES_WITHIN: usize = 40;
     const SIDEBAR_TOGGLE_SETTLES_WITHIN: usize = 90;
@@ -193,6 +196,13 @@ mod mac {
         host: Arc<MockUiHost>,
         window: WindowId,
         handle: AnyWindowHandle,
+        slow: Duration,
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            ardia_ui::sidebar::motion_clock::run_freely();
+        }
     }
 
     #[derive(Debug, Default)]
@@ -284,6 +294,7 @@ mod mac {
                 ardia_state::ids::IdGen::with_launch("scale"),
             ));
             let host = MockUiHost::new(store);
+            ardia_ui::sidebar::motion_clock::step_by_hand();
             let platform = gpui_platform::current_platform(true);
             let mut cx =
                 HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || {
@@ -309,7 +320,13 @@ mod mac {
                 host,
                 window,
                 handle,
+                slow: Duration::ZERO,
             }
+        }
+
+        fn tick(&mut self) {
+            self.cx.advance_clock(FRAME);
+            ardia_ui::sidebar::motion_clock::advance(FRAME);
         }
 
         fn demand(&mut self) -> PendingFrameDemand {
@@ -329,7 +346,7 @@ mod mac {
                 if !demand.wants_frame() {
                     break;
                 }
-                self.cx.advance_clock(FRAME);
+                self.tick();
                 let started = Instant::now();
                 self.cx.simulate_display_frame(self.handle);
                 let took = started.elapsed();
@@ -340,7 +357,7 @@ mod mac {
                     frames.max_layout_nodes.max(after.layout_nodes_last_frame);
                 frames.note_sites();
                 if pace {
-                    std::thread::sleep(FRAME.saturating_sub(took));
+                    std::thread::sleep(FRAME.saturating_sub(took) + self.slow);
                 }
             }
             frames
@@ -422,7 +439,7 @@ mod mac {
             let mut lingered = Duration::ZERO;
             while lingered < linger && !self.demand().wants_frame() {
                 std::thread::sleep(FRAME);
-                self.cx.advance_clock(FRAME);
+                self.tick();
                 self.cx.run_until_parked();
                 lingered += FRAME;
             }
@@ -589,6 +606,43 @@ mod mac {
                 );
             }
         }
+        run.slow = SLOWED_FRAME;
+        for (n, profile) in profiles.iter().skip(1).chain(profiles.first()).enumerate() {
+            let window = run.window.clone();
+            interact(
+                &mut run,
+                &mut interactions,
+                format!("profile swipe {n}{SLOWED}"),
+                SWIPE_SETTLES_WITHIN,
+                Action::SwitchProfile {
+                    window,
+                    profile: profile.clone(),
+                },
+            );
+        }
+        for n in 0..2 {
+            if auto_hide {
+                for (name, x) in [("sidebar reveal", 1.0), ("sidebar hide", 900.0)] {
+                    let frames = run.point_at(x, 0.5, Duration::from_secs(2));
+                    run.settle();
+                    interactions.push(Interaction {
+                        name: format!("{name} {n}{SLOWED}"),
+                        budget: SIDEBAR_TOGGLE_SETTLES_WITHIN,
+                        frames,
+                    });
+                }
+            } else {
+                let window = run.window.clone();
+                interact(
+                    &mut run,
+                    &mut interactions,
+                    format!("sidebar toggle {n}{SLOWED}"),
+                    SIDEBAR_TOGGLE_SETTLES_WITHIN,
+                    Action::ToggleSidebar { window },
+                );
+            }
+        }
+        run.slow = Duration::ZERO;
         let report = Report {
             label: label.to_owned(),
             settle,
@@ -694,6 +748,19 @@ mod mac {
                             report.label, interaction.name, interaction.frames.drawn
                         ));
                     }
+                }
+                if let Some(normal) = interaction.name.strip_suffix(SLOWED)
+                    && let Some(paced) = report.interactions.iter().find(|i| i.name == normal)
+                    && interaction.frames.drawn.abs_diff(paced.frames.drawn)
+                        > SLOWED_FRAMES_DIFFER_BY
+                {
+                    problems.push(format!(
+                        "{}: {normal} drew {} frames at the display's pace but {} when each frame took {} ms longer; motion must advance by the frame, never by wall time",
+                        report.label,
+                        paced.frames.drawn,
+                        interaction.frames.drawn,
+                        SLOWED_FRAME.as_millis()
+                    ));
                 }
                 if interaction.frames.drawn > interaction.budget {
                     problems.push(format!(

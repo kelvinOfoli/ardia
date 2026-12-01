@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The Mac engine tree between CI runs, carried as Actions artifacts (macOS runners have no sticky disks, and their Actions
+# A Mac runner's engine tree between CI runs (the Mac engine, or with --platform win-arm64 the Windows arm64 engine,
+# whose V8 snapshot an arm64 host builds natively), carried as Actions artifacts (macOS runners have no sticky disks, and their Actions
 # cache is GitHub's own 10 GB one; artifact_store.py moves the parts). The tree is packed into part directories under
 # <parts>, one artifact each, named by its key, as zstd'd pax tars that keep nanosecond mtimes and modes:
 #   base-1 … base-6  the tree as the seed's first job left it, out/ aside, split into 3 GiB pieces
@@ -11,6 +12,7 @@
 # restores the newest one, so a reader sees a whole saved set or the one before it.
 #
 #   mac_tree.sh prefix --generation <g>                         print prefix=engine-mac-<g>-<xcode build>-<sdk>
+#                                                               (engine-win-arm64-… with --platform win-arm64)
 #   mac_tree.sh keys --parts <dir>                              print each part's cache key from index.json
 #   mac_tree.sh unpack --root <dir> --parts <dir>               check every part, rebuild the tree, fix siso's mtimes;
 #                                                               with TRIPWIRE_KEY set (main and the seed), first refuse
@@ -22,7 +24,7 @@
 # Old parts aren't deleted here: base parts expire after 90 days and the others after 30.
 set -euo pipefail
 cmd=${1:-}; shift || true
-root="" parts="" prefix="" run="" commit="" generation="" new_base=0 complete=false
+root="" parts="" prefix="" run="" commit="" generation="" new_base=0 complete=false platform=mac-arm64
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) root=$2; shift 2 ;;
@@ -31,6 +33,7 @@ while [ $# -gt 0 ]; do
     --run) run=$2; shift 2 ;;
     --commit) commit=$2; shift 2 ;;
     --generation) generation=$2; shift 2 ;;
+    --platform) platform=$2; shift 2 ;;
     --base) new_base=1; shift ;;
     --complete) complete=true; shift ;;
     -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
@@ -38,7 +41,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 here=$(cd "$(dirname "$0")" && pwd)
-out_rel=chromium_git/chromium/src/out/Release_GN_arm64
+case "$platform" in
+  mac-arm64) out_rel=chromium_git/chromium/src/out/Release_GN_arm64 stem=engine-mac ;;
+  win-arm64) out_rel=chromium_git/chromium/src/out/Release_GN_win_arm64 stem=engine-win-arm64 ;;
+  *) echo "mac_tree: unknown platform $platform" >&2; exit 64 ;;
+esac
 slots=6
 piece=3g
 sha() { shasum -a 256 "$1" | awk '{ print $1 }'; }
@@ -50,7 +57,7 @@ case "$cmd" in
     [ -n "$generation" ] || { echo "mac_tree: --generation is required" >&2; exit 64; }
     xcode=$(xcodebuild -version | awk '/Build version/ { print $3 }')
     sdk=$(xcrun --sdk macosx --show-sdk-version)
-    echo "prefix=engine-mac-$generation-$xcode-$sdk"
+    echo "prefix=$stem-$generation-$xcode-$sdk"
     ;;
   keys)
     python3 -I "$here/snapshot_index.py" keys "$parts/index.json"

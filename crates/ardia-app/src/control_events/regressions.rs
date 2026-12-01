@@ -669,6 +669,15 @@ fn a_link_little_ardia_opens_in_place_skips_tab_opening_like_the_old_app() {
     f.pump();
     crate::peek_links::note_mouse_up(0, Instant::now());
     f.engine
+        .simulate_page_message(
+            engine_opener,
+            "newTabLink",
+            &json!({ "url": "https://ask.test/inplace" }).to_string(),
+            "",
+            true,
+        )
+        .expect("the page notes the clicked link");
+    f.engine
         .set_page(link, "https://ask.test/inplace", false)
         .expect("page");
     f.engine.emit(EngineEvent::UrlChanged {

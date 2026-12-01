@@ -2660,6 +2660,7 @@ mod tests {
                     ContextMenuTarget::Selection(text) => vec![ContextMenuItem {
                         id: "ask".into(),
                         title: format!("Ask about “{text}”"),
+                        replaces: None,
                     }],
                     ContextMenuTarget::Page(_) => Vec::new(),
                 }

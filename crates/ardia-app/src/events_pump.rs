@@ -116,6 +116,7 @@ impl EngineFeed {
 pub(crate) struct PendingLink {
     window: WindowId,
     opener: TabId,
+    opener_engine: Option<EngineTabId>,
     profile: Option<ProfileId>,
     disposition: String,
 }
@@ -135,6 +136,15 @@ fn link_opening_gated(disposition: &str) -> bool {
 
 fn opened_behind(disposition: &str) -> bool {
     matches!(disposition, "background_tab" | "background")
+}
+
+fn behind_if_blocked<'a>(disposition: &'a str, url: &str) -> &'a str {
+    if crate::content_blocker::opens_behind(disposition, url) {
+        ardia_telemetry::counts::count("content_blocker_pages_behind");
+        "background_tab"
+    } else {
+        disposition
+    }
 }
 
 fn security_state(level: SecurityLevel) -> SecurityState {
@@ -270,6 +280,7 @@ impl AppCoordinator {
             self.note_share_event(&event);
             self.note_translate_event(&event);
             self.note_blocker_event(&event);
+            self.shelve_blocked_link_peek(&event);
             self.note_engine_event(&event);
             self.note_telemetry_event(&event);
             self.note_pip_event(&event);
@@ -467,11 +478,7 @@ impl AppCoordinator {
                 disposition,
             } => self.on_tab_inserted(window, tab, opener, &disposition),
             EngineEvent::TabRemoved { .. } | EngineEvent::RendererGone { .. } => {}
-            EngineEvent::TabActivated { window, tab } => {
-                if let Some(window) = self.state_window(window) {
-                    self.bridge.lock().engine_active.insert(window, tab);
-                }
-            }
+            EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
                 if let Some(tab) = self.state_tab(tab) {
                     self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
@@ -816,6 +823,8 @@ impl AppCoordinator {
             }
             EngineEvent::PageMessage { tab, message } => {
                 if self.peek_page_message(tab, &message) {
+                } else if message.kind == "newTabLink" {
+                    self.note_link_click_message(tab, &message);
                 } else if matches!(message.kind.as_str(), "notification" | "notificationClose") {
                     self.chromium_page_notification(tab, &message);
                 } else if message.kind == "scroll" && message.main_frame {
@@ -867,6 +876,14 @@ impl AppCoordinator {
             EngineEvent::NotificationRefused { tab, frame_id, id } => {
                 self.refused_page_notification(tab, frame_id, id);
             }
+            EngineEvent::ContextMenuCommand {
+                tab,
+                item,
+                text,
+                modifiers,
+            } => {
+                self.context_menu_command(tab, &item, &text, &modifiers);
+            }
             EngineEvent::ShareFromContextMenu { tab, share } => {
                 self.share_from_context_menu(tab, &share);
             }
@@ -892,7 +909,6 @@ impl AppCoordinator {
             | EngineEvent::PipChanged { .. }
             | EngineEvent::PipActivity { .. }
             | EngineEvent::AutofillSuggestionsShown { .. }
-            | EngineEvent::ContextMenuCommand { .. }
             | EngineEvent::ContextMenuShown { .. }
             | EngineEvent::NavigationBecameDownload { .. }
             | EngineEvent::Responsive { .. } => {}
@@ -1070,6 +1086,90 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
+    pub(crate) fn note_shown_tab_closing(&self, tab: EngineTabId) {
+        let now = std::time::Instant::now();
+        let mut bridge = self.bridge.lock();
+        let windows: Vec<WindowId> = bridge
+            .engine_active
+            .iter()
+            .filter(|(_, active)| **active == tab)
+            .map(|(window, _)| window.clone())
+            .collect();
+        for window in windows {
+            bridge.strip_follow.shown_tab_closing(&window, now);
+        }
+    }
+
+    fn on_tab_activated(&self, engine_window: EngineWindowId, tab: EngineTabId) {
+        let Some(window) = self.state_window(engine_window) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let (chosen, left_closed, trigger) = {
+            let mut bridge = self.bridge.lock();
+            let previous = bridge.engine_active.insert(window.clone(), tab);
+            let inserted = bridge.strip_follow.take_inserted(tab, now);
+            if bridge.strip_follow.is_echo(&window, tab, now) || previous == Some(tab) {
+                return;
+            }
+            let Some(previous) = previous else {
+                return;
+            };
+            let left_closed = bridge.strip_follow.awaiting_echo(&window, now)
+                || bridge.strip_follow.closing_shown(&window, now)
+                || bridge.closing_tabs.contains(&previous)
+                || bridge.tabs.by_right(&previous).is_none();
+            let trigger = if inserted {
+                crate::strip_follow::Trigger::Insert
+            } else {
+                crate::strip_follow::Trigger::Activate
+            };
+            (bridge.tabs.by_right(&tab).cloned(), left_closed, trigger)
+        };
+        let state = self.store.snapshot();
+        let shown = state.active_tab(window.as_str()).map(|t| t.id.clone());
+        let follows = chosen.as_ref().filter(|chosen| {
+            !left_closed
+                && shown.as_ref() != Some(*chosen)
+                && state.window(window.as_str()).is_some_and(|w| {
+                    state.tab(chosen.as_str()).is_some_and(|t| {
+                        t.window_id == w.id && t.profile_id == w.profile_id && !t.live.peek
+                    })
+                })
+        });
+        let Some(chosen) = follows.cloned() else {
+            if left_closed || chosen.is_none() {
+                self.touch(window);
+                self.mark_dirty();
+            }
+            return;
+        };
+        if let Some(from) = shown {
+            let judged = {
+                let mut bridge = self.bridge.lock();
+                let media = &bridge.media.pip_kinds;
+                let open = media.contains_key(&chosen);
+                bridge
+                    .strip_follow
+                    .judge(&window, &from, &chosen, now, trigger, |_| open)
+            };
+            if let Some(bounce) = judged {
+                bounce.count();
+                let judged = bounce.judged;
+                log::warn!(
+                    "Chromium's tab strip selected {} right after a switch ({judged:?})",
+                    if matches!(judged, crate::strip_follow::Judged::Elsewhere) {
+                        "another tab"
+                    } else {
+                        "the tab the user had just left"
+                    }
+                );
+            }
+        }
+        self.dispatch_quietly(Action::ActivateTab { tab: chosen });
+        self.mark_dirty();
+    }
+
     fn on_tab_inserted(
         &self,
         window: EngineWindowId,
@@ -1077,6 +1177,10 @@ impl AppCoordinator {
         opener: Option<EngineTabId>,
         disposition: &str,
     ) {
+        self.bridge
+            .lock()
+            .strip_follow
+            .inserted(tab, std::time::Instant::now());
         if self.is_popup_tab(tab) {
             return;
         }
@@ -1129,6 +1233,28 @@ impl AppCoordinator {
         if disposition == "popup" && self.opens_popup_window(window, tab, opener) {
             return;
         }
+        let disposition = if opener.is_some() {
+            behind_if_blocked(disposition, &info.url)
+        } else {
+            disposition
+        };
+        if let Some(opener_engine) = opener.filter(|opener| {
+            crate::link_clicks::waits_for_click(disposition)
+                && !self.link_click_decided(tab)
+                && self.state_tab(*opener).is_some()
+        }) {
+            if is_blank_link(&info.url) {
+                self.note_blank_link_tab(opener_engine, tab);
+            } else {
+                let disposition = disposition.to_owned();
+                self.match_link_click(tab, opener_engine, info.url.clone(), false, 0, move |me| {
+                    if me.link_tab_waiting(tab) {
+                        me.on_tab_inserted(window, tab, Some(opener_engine), &disposition);
+                    }
+                });
+                return;
+            }
+        }
         let owner = known.map(|known| known.owner);
         let placeholder = self.bridge.lock().placeholders.remove(&state_window);
         let state_tab = match placeholder {
@@ -1140,11 +1266,13 @@ impl AppCoordinator {
                     Some(ProfileOwner::Regular(profile)) => Some(profile),
                     _ => None,
                 };
+                let opener_engine = opener;
                 let opener = opener.and_then(|opener| self.state_tab(opener));
                 if let Some(opener) = opener.clone().filter(|_| link_opening_gated(disposition)) {
                     let pending = PendingLink {
                         window: state_window.clone(),
                         opener,
+                        opener_engine,
                         profile: profile.clone(),
                         disposition: disposition.to_owned(),
                     };
@@ -1171,6 +1299,7 @@ impl AppCoordinator {
                     )
                 };
                 let routed = if self.opens_in_place(
+                    tab,
                     &state_window,
                     opener.as_ref(),
                     disposition,
@@ -1231,8 +1360,9 @@ impl AppCoordinator {
         }
     }
 
-    fn routes_link_in_place(&self, pending: &PendingLink, url: &str) -> bool {
+    fn routes_link_in_place(&self, tab: EngineTabId, pending: &PendingLink, url: &str) -> bool {
         self.opens_in_place(
+            tab,
             &pending.window,
             Some(&pending.opener),
             &pending.disposition,
@@ -1242,6 +1372,7 @@ impl AppCoordinator {
 
     fn opens_in_place(
         &self,
+        tab: EngineTabId,
         window: &WindowId,
         opener: Option<&TabId>,
         disposition: &str,
@@ -1251,7 +1382,8 @@ impl AppCoordinator {
             &crate::peek_links::last_mouse_up(),
             std::time::Instant::now(),
             crate::peek_links::peek_test_hooks(),
-        );
+        )
+        .filter(|_| self.opened_by_click(tab, disposition));
         crate::new_tab_links::route(
             &self.store.snapshot(),
             window,
@@ -1266,7 +1398,7 @@ impl AppCoordinator {
         if !crate::control_decide::is_gated_url(&info.url) {
             return self.list_link_tab(tab, pending, info, None);
         }
-        if self.routes_link_in_place(&pending, &info.url) {
+        if self.routes_link_in_place(tab, &pending, &info.url) {
             ardia_telemetry::counts::count("link_tabs_in_place_ungated");
             return crate::control_decide::passing_gate(|| {
                 self.list_link_tab(tab, pending, info, None)
@@ -1301,6 +1433,7 @@ impl AppCoordinator {
             EngineEvent::DocumentCommitted { tab } => (*tab, None),
             EngineEvent::TabWillClose { tab } | EngineEvent::TabRemoved { tab, .. } => {
                 self.bridge.lock().pending_links.remove(tab);
+                self.forget_link_notes(*tab);
                 self.forget_stray_rewrite(*tab);
                 self.forget_unbound_commits(*tab);
                 return;
@@ -1324,7 +1457,44 @@ impl AppCoordinator {
         let Some(pending) = self.bridge.lock().pending_links.remove(&tab) else {
             return;
         };
-        pending.run(|pending| self.gate_link_tab(tab, pending, info));
+        pending.run(|pending| self.gate_link_tab_after_click(tab, pending, info));
+    }
+
+    fn gate_link_tab_after_click(&self, tab: EngineTabId, pending: PendingLink, info: TabInfo) {
+        let opener = pending.opener_engine.filter(|_| {
+            crate::link_clicks::waits_for_click(&pending.disposition)
+                && !self.link_click_decided(tab)
+        });
+        match opener {
+            Some(opener) => {
+                let first = info.url.clone();
+                self.match_link_click(tab, opener, first, true, 0, move |me| {
+                    let info = me.refreshed_link_info(tab, info);
+                    me.gate_link_tab(tab, pending, info)
+                });
+            }
+            None => self.gate_link_tab(tab, pending, info),
+        }
+    }
+
+    fn refreshed_link_info(&self, tab: EngineTabId, first: TabInfo) -> TabInfo {
+        match self.engine().and_then(|engine| engine.tab_info(tab).ok()) {
+            Some(fresh) if !is_blank_link(&fresh.url) => fresh,
+            _ => first,
+        }
+    }
+
+    pub(crate) fn link_tab_waiting(&self, tab: EngineTabId) -> bool {
+        let closing = self.bridge.lock().closing_tabs.contains(&tab);
+        let open = !closing
+            && self.state_tab(tab).is_none()
+            && self
+                .engine()
+                .is_some_and(|engine| engine.tab_info(tab).is_ok());
+        if !open {
+            self.bridge.lock().link_clicks.remove(&tab);
+        }
+        open
     }
 
     fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {
@@ -1348,7 +1518,7 @@ impl AppCoordinator {
         };
         pending.run(|pending| {
             ardia_telemetry::counts::count("link_tabs_listed_blank");
-            self.gate_link_tab(tab, pending, info);
+            self.gate_link_tab_after_click(tab, pending, info);
         });
     }
 
@@ -1395,8 +1565,9 @@ impl AppCoordinator {
             opener,
             profile,
             disposition,
+            ..
         } = pending;
-        let (window, opener, disposition) = (&window, Some(opener), disposition.as_str());
+        let (window, opener) = (&window, Some(opener));
         let gone = self.store.snapshot().window(window.as_str()).is_none()
             || self.state_tab(tab).is_some()
             || self.bridge.lock().closing_tabs.contains(&tab)
@@ -1406,6 +1577,7 @@ impl AppCoordinator {
         if gone {
             return;
         }
+        let disposition = behind_if_blocked(disposition.as_str(), &info.url);
         let rewrite = match verdict {
             Some(crate::control_decide::Opening::Cancel) => {
                 self.bridge.lock().closing_tabs.insert(tab);
@@ -1480,6 +1652,7 @@ impl AppCoordinator {
     }
 
     fn on_tab_will_close(&self, tab: EngineTabId) {
+        self.note_shown_tab_closing(tab);
         self.forget_page_notes_of(tab);
         if self.is_popup_tab(tab) {
             self.popup_tab_gone(tab);
@@ -1567,6 +1740,7 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             bridge.engine_active.remove(&state_window);
+            bridge.strip_follow.forget(&state_window);
             bridge.shown.remove(&state_window);
             bridge.window_profiles.remove(&state_window);
             bridge.placeholders.remove(&state_window);

@@ -69,12 +69,8 @@ export function PressInPlace({ label, hint, value, longPressLabel, actions, onPr
   const { rowPressed } = useTheme();
   const { held, touch } = usePressTouch(`pressInPlace:${label}`, disabled);
   const dimsButton = dims === "button";
-  const look = useAnimatedStyle(() => {
-    if (!dimsButton) return {};
-    const lit = disabled ? 0 : held.value;
-    if (kind === "row") return { backgroundColor: lit ? rowPressed : ink.clear };
-    return { opacity: pressedOpacity(kind, lit) };
-  }, [disabled, dimsButton, kind, rowPressed]);
+  const rowLook = useAnimatedStyle(() => (dimsButton && kind === "row" ? { backgroundColor: !disabled && held.value ? rowPressed : ink.clear } : {}), [disabled, dimsButton, kind, rowPressed]);
+  const buttonLook = useAnimatedStyle(() => (dimsButton && kind !== "row" ? { opacity: pressedOpacity(kind, disabled ? 0 : held.value) } : {}), [disabled, dimsButton, kind]);
   const exposed = actions
     ? screenReaderActions([{ name: "activate", run: onPress }, ...(onLongPress ? [{ name: "longpress", label: longPressLabel, run: onLongPress }] : []), ...actions])
     : {};
@@ -94,7 +90,7 @@ export function PressInPlace({ label, hint, value, longPressLabel, actions, onPr
       onPressIn={onPressIn}
     >
       <GestureDetector gesture={touch}>
-        <Animated.View testID="pressInPlaceFace" collapsable={false} style={[style, look]}>
+        <Animated.View testID="pressInPlaceFace" collapsable={false} style={[style, rowLook, buttonLook]}>
           <HeldDown.Provider value={dimsButton ? null : held}>{children}</HeldDown.Provider>
         </Animated.View>
       </GestureDetector>

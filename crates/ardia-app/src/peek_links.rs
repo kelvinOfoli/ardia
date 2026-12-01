@@ -36,6 +36,7 @@ static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp {
 });
 
 pub fn note_mouse_down() {
+    crate::link_clicks::note_input(Instant::now());
     if let Ok(mut mouse) = MOUSE.lock() {
         mouse.pressed_since = true;
     }
@@ -53,6 +54,7 @@ pub fn spend_mouse_up() {
 }
 
 pub fn note_mouse_up(keys: u8, at: Instant) {
+    crate::link_clicks::note_input(at);
     if let Ok(mut mouse) = MOUSE.lock() {
         mouse.at = Some(at);
         mouse.keys = keys;
@@ -225,6 +227,14 @@ pub fn watch_mouse() {
             match shown.r#type() {
                 NSEventType::LeftMouseDown => {
                     note_mouse_down();
+                    if shown.modifierFlags().contains(NSEventModifierFlags::Control) {
+                        let at = shown.locationInWindow();
+                        crate::content_blocker::menu_pick::note_right_press(
+                            shown.windowNumber(),
+                            [at.x, at.y],
+                            Instant::now(),
+                        );
+                    }
                     if ardia_ui::press_telemetry::awaits_page_press()
                         && let Some(tab) = crate::scroll_zoom::page_tab_under(shown)
                     {
@@ -248,11 +258,26 @@ pub fn watch_mouse() {
                     }
                     note_mouse_up(keys, Instant::now());
                 }
-                _ => {}
+                NSEventType::RightMouseDown => {
+                    let now = Instant::now();
+                    crate::link_clicks::note_input(now);
+                    let at = shown.locationInWindow();
+                    crate::content_blocker::menu_pick::note_right_press(
+                        shown.windowNumber(),
+                        [at.x, at.y],
+                        now,
+                    );
+                }
+                _ => crate::link_clicks::note_input(Instant::now()),
             }
             event.as_ptr()
         });
-        let mask: u64 = (1 << NSEventType::LeftMouseDown.0) | (1 << NSEventType::LeftMouseUp.0);
+        let mask: u64 = (1 << NSEventType::LeftMouseDown.0)
+            | (1 << NSEventType::LeftMouseUp.0)
+            | (1 << NSEventType::RightMouseDown.0)
+            | (1 << NSEventType::OtherMouseDown.0)
+            | (1 << NSEventType::OtherMouseUp.0)
+            | (1 << NSEventType::KeyDown.0);
         let monitor: Option<Retained<AnyObject>> = unsafe {
             msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: mask, handler: &*handler]
         };

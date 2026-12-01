@@ -152,7 +152,7 @@ fn settle_wake(
             window
                 .spawn(cx, async move |cx| {
                     cx.background_executor()
-                        .timer(until.saturating_duration_since(Instant::now()))
+                        .timer(until.saturating_duration_since(crate::sidebar::motion_clock::now()))
                         .await;
                     let _ = cx.update(|window, cx| {
                         if row
@@ -185,7 +185,7 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
     let view = handle.bounds();
     let scale = crate::scale::current();
     let active = c.active.map(|t| t.id.clone());
-    let now = Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let listed = active
         .as_ref()
         .map(|tab| listed_row(c.state, &window_key, tab));
@@ -225,11 +225,9 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
             }
             (None, None) => {}
         }
-        if state
-            .leaving
-            .as_ref()
-            .is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_millis(EXIT_MS))
-        {
+        if state.leaving.as_ref().is_some_and(|(_, _, at)| {
+            crate::sidebar::motion_clock::since(*at) >= Duration::from_millis(EXIT_MS)
+        }) {
             state.leaving = None;
         }
         (state.shown.clone(), state.leaving.clone())
@@ -257,7 +255,7 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
     let elapsed = if still {
         f32::INFINITY
     } else {
-        since.elapsed().as_secs_f32() * 1000.0
+        crate::sidebar::motion_clock::since(since).as_secs_f32() * 1000.0
     };
     let (opacity, travel, scale_now, running) = if entering {
         let t = elapsed / ENTER_MS as f32;

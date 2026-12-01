@@ -753,6 +753,14 @@ impl BrowserWindowView {
             }));
             return;
         }
+        if id == crate::sidebar::tab_switcher::KEY_ID {
+            return;
+        }
+        if id == crate::sidebar::tab_switcher::CLOSE_ROW_ID {
+            self.close_switcher_row(window, cx);
+            cx.notify();
+            return;
+        }
         if id == crate::sidebar::tab_switcher::COMMIT_ID {
             if let Some(msg) = crate::sidebar::tab_switcher::commit_message(
                 &self.state,
@@ -768,6 +776,15 @@ impl BrowserWindowView {
             log::debug!("unknown command {id}");
             return;
         };
+        if command == Command::CloseTab
+            && crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+        {
+            if window.last_key_down_held() != Some(true) {
+                self.close_switcher_row(window, cx);
+            }
+            cx.notify();
+            return;
+        }
         let _span = ardia_profile::command(command.id());
         if self.blocked_here(command) || self.setting_command(command, arg, window, cx) {
             return;
@@ -1009,6 +1026,19 @@ impl BrowserWindowView {
                 ) {
                     crate::sidebar::tab_switcher::Step::Activate(tab) => {
                         self.dispatch(Action::ActivateTab { tab }, window, cx)
+                    }
+                    crate::sidebar::tab_switcher::Step::Opened => {
+                        if !self.host.switcher_keys_held() {
+                            self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
+                            return;
+                        }
+                        if self.state.settings.tab_switcher_view
+                            == ardia_state::settings::TabSwitcherView::Thumbnails
+                            && let Some(tab) = &tab
+                        {
+                            self.host.remember_tab_picture(tab);
+                        }
+                        cx.notify()
                     }
                     _ => cx.notify(),
                 }
@@ -1557,6 +1587,28 @@ impl BrowserWindowView {
 }
 
 impl BrowserWindowView {
+    fn close_switcher_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = crate::sidebar::tab_switcher::row_to_close(
+            self.window_id.as_str(),
+            std::time::Instant::now(),
+        ) else {
+            return;
+        };
+        if self.state.split_of(tab.as_str()).is_some() {
+            ardia_telemetry::counts::count("split_pane_closes");
+        }
+        let leaves_empty = self.state.leaves_empty_window(&tab);
+        self.dispatch(
+            Action::CloseTabs {
+                tabs: vec![tab.clone()],
+                last_closes_window: !leaves_empty,
+            },
+            window,
+            cx,
+        );
+        crate::sidebar::tab_switcher::note_row_closed(&self.state, self.window_id.as_str(), &tab);
+    }
+
     fn open_internal(&mut self, kind: PageKind, window: &mut Window, cx: &mut Context<Self>) {
         match plan_open(&self.state, &self.window_id, kind) {
             OpenPlan::Activate(tab) => self.dispatch(Action::ActivateTab { tab }, window, cx),

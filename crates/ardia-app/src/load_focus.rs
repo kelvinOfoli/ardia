@@ -211,6 +211,16 @@ mod tests {
             .clone();
         let engine_window = app.engine_window(&window).expect("an engine window");
         let engine_opener = app.engine_tab(opener).expect("the opener has a page");
+        if disposition == "foreground_tab" {
+            mock.simulate_page_message(
+                engine_opener,
+                "newTabLink",
+                &serde_json::json!({ "url": url }).to_string(),
+                "",
+                true,
+            )
+            .expect("the page notes the clicked link");
+        }
         let link = mock
             .simulate_link_tab(engine_window, engine_opener, disposition)
             .expect("a link tab");

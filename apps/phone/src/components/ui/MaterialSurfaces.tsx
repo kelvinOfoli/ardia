@@ -324,19 +324,21 @@ export function MaterialSheet({ open, onDismiss, onTapAway, onBack, onHidden, ex
       borderTopRightRadius: radius,
     };
   });
+  const dockedBarBottom = insets.bottom + materialBottomBar.inset + (materialBottomBar.height - materialBottomBar.field) / 2;
   const dockedBarStyle = useAnimatedStyle(() => {
     const expanded = expansion.value;
     const { left: panelLeft, width: panelWidth } = materialSheetFrame(expanded, searchProgress.value, across, sheetWidth, width, insets.left);
     const barSide = search?.barSide ?? Math.max(insets.left, insets.right) + materialBottomBar.edge + materialBottomBar.pad + materialSize.touchTarget + materialBottomBar.gap;
-    const bottom = insets.bottom + materialBottomBar.inset + (materialBottomBar.height - materialBottomBar.field) / 2;
-    const dockInset = materialSize.touchTarget + insets.top * expanded;
-    const lift = liveSheetHeight.value - bottom - materialBottomBar.field - dockInset;
     return {
-      bottom,
-      transform: [{ translateY: drag.value - lift * shown.value }],
+      bottom: dockedBarBottom,
       left: barSide * (1 - barSpread.value) + (panelLeft + materialBottomBar.edge + insets.left * expanded) * barSpread.value,
       right: barSide * (1 - barSpread.value) + (width - panelLeft - panelWidth + materialBottomBar.edge + insets.right * expanded) * barSpread.value,
     };
+  });
+  const dockedBarLift = useAnimatedStyle(() => {
+    const dockInset = materialSize.touchTarget + insets.top * expansion.value;
+    const lift = liveSheetHeight.value - dockedBarBottom - materialBottomBar.field - dockInset;
+    return { transform: [{ translateY: drag.value - lift * shown.value }] };
   });
   const grip = (
     <View testID="materialSheetGrip" collapsable={false}>
@@ -375,7 +377,7 @@ export function MaterialSheet({ open, onDismiss, onTapAway, onBack, onHidden, ex
           collapsable={false}
           importantForAccessibility={dockedBarReserved ? "auto" : "no-hide-descendants"}
           accessibilityElementsHidden={!dockedBarReserved}
-          style={[styles.dockedBar, { display: dockedBarReserved ? "flex" : "none", backgroundColor: dockedBarFill ?? "transparent", elevation: dockedBarFill ? 2 : 0 }, dockedBarStyle]}
+          style={[styles.dockedBar, { display: dockedBarReserved ? "flex" : "none", backgroundColor: dockedBarFill ?? "transparent", elevation: dockedBarFill ? 2 : 0 }, dockedBarStyle, dockedBarLift]}
         >
           {dockedBar(barSpread)}
         </Animated.View>

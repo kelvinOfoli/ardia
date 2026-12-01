@@ -232,8 +232,9 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
   const labelColor = scheme.onSurface;
   const iconColor = scheme.onSurfaceVariant;
   const barStyle = useAnimatedStyle(() => ({ paddingLeft: 4 * spread.value }));
-  const navStyle = useAnimatedStyle(() => ({ width: DOCKED_BUTTON * 2 * spread.value, opacity: Math.max(0, 2 * spread.value - 1) }));
-  const pinStyle = useAnimatedStyle(() => ({ width: DOCKED_BUTTON * spread.value, opacity: Math.max(0, 2 * spread.value - 1) }));
+  const navWidth = useAnimatedStyle(() => ({ width: DOCKED_BUTTON * 2 * spread.value }));
+  const pinWidth = useAnimatedStyle(() => ({ width: DOCKED_BUTTON * spread.value }));
+  const spreadShown = useAnimatedStyle(() => ({ opacity: Math.max(0, 2 * spread.value - 1) }));
   const reloadSlotStyle = useAnimatedStyle(() => ({ width: materialSize.touchTarget - (materialSize.touchTarget - DOCKED_BUTTON) * spread.value }));
   const expandedStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, 2 * spread.value - 1) }));
   const collapsedStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - 2 * spread.value) }));
@@ -244,7 +245,7 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
       <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants" style={[styles.siteAddressContent, collapsedStyle]}>
         <MaterialAddressContent address={address} scheme={scheme} testID="siteSettingsAddressHost" />
       </Animated.View>
-      <Animated.View testID="dockedPageMenuHistory" style={[styles.siteNavGroup, navStyle]}>
+      <Animated.View testID="dockedPageMenuHistory" style={[styles.siteNavGroup, navWidth, spreadShown]}>
         <DockedMenuButton id="siteSettingsBack" label="Back" icon="chevronLeft" scheme={scheme} enabled={model.back} onPress={menuBack} />
         <DockedMenuButton id="siteSettingsForward" label="Forward" icon="chevronRight" scheme={scheme} enabled={model.forward} onPress={menuForward} />
       </Animated.View>
@@ -256,7 +257,7 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
         </Animated.View>
       </View>
       {syncOffered() ? (
-        <Animated.View style={[styles.siteNavSlot, styles.siteHiddenNav, pinStyle]}>
+        <Animated.View style={[styles.siteNavSlot, styles.siteHiddenNav, pinWidth, spreadShown]}>
           <DockedMenuButton id="dockedPageMenuPin" label={pinned ? "Pinned to Mac" : "Pin to Mac"} icon={pinned ? "starFill" : "star"} scheme={scheme} enabled={model.isWebPage && !tab.isPrivate} selected={pinned} onPress={pinCurrentToMac} />
         </Animated.View>
       ) : null}

@@ -860,6 +860,7 @@ pub fn install(
     crate::system_contrast::install(cx, &coordinator);
     crate::screen_lock::install(&coordinator);
     crate::updater::start_for(&coordinator);
+    crate::menu_tracking::install(&coordinator);
     {
         let coordinator = coordinator.clone();
         cx.on_action(move |action: &MenuCommand, cx| {

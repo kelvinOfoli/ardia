@@ -43,7 +43,7 @@ export { DEFAULT_PROFILE_COLOR, PROFILE_PRESETS, ProfileLookContext, rolesFor, s
 export { accentGlowCss, actionLayout, barGlyphLayout, controlSize, elevation, emptyStateLayout, faviconLayout, glyphSlot, nativeShadowRadius, overlayInk, press, shadowCss, stroke, type ActionSize, type ElevationLevel, appIconLayout, browseLayout, capsule, concentricRadius, controlRadius, shape, smoothCorners, font, ink, radius, space, dialogLayout, actionSheetLook, menuLayout, menuLook, floatingSheetLayout, pageInk, pageMenuInk, pageMenuLayout, readerInk, readerLayout, settingsBarInk, settingsLayout, settingsTint, themeEditorInk, themeEditorLayout, PROFILE_COLORS, scanInk, scanLayout, shadowRadius, spacesLayout, expoSpacesLayout, syncInk, tabsInk, voiceInk, voiceLayout, failureLayout, archiveCardLayout, onboardingArt, syncSketch, chromeInk, chromeLayout, floatingBarLayout, floatingPanelLayout, deckChromeInk, deckChromeLayout, startInk, startLayout, tabsLayout, toastLayout, trayShadow, type ColorRoles, type ProfileColor } from "./tokens";
 export { focusForScreenReader, useCoverFocus } from "./coverFocus";
 export { useFocusReturn } from "./focusReturn";
-export { FullSheet, SheetBackground, useSheetFrame } from "./FullSheet";
+export { FullSheet, SheetBackground, SheetHiddenContext, useSheetFrame } from "./FullSheet";
 export { SwipeToDelete } from "./SwipeToDelete";
 export { useIncreasedContrast, useReduceMotion, useReduceTransparency } from "./contrast";
 export { FadingBackdrop } from "./FadingBackdrop";

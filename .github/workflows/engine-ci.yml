@@ -90,7 +90,8 @@ jobs:
     needs: gate
     if: >-
       ${{ !cancelled() &&
-      (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true') &&
+      (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true' ||
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.ENGINE_MAIN_PUBLISH == 'true')) &&
       (github.event_name != 'pull_request' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) &&
       (github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404

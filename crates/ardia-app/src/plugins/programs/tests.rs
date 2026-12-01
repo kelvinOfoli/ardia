@@ -40,7 +40,7 @@ pub fn plugin_folder(
     (folder, text)
 }
 
-fn programs_of(names: &[&str]) -> Vec<Program> {
+pub fn programs_of(names: &[&str]) -> Vec<Program> {
     names
         .iter()
         .map(|n| Program {

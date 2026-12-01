@@ -1,3 +1,4 @@
+pub mod menu_pick;
 pub mod pick;
 pub mod scripts;
 
@@ -52,6 +53,7 @@ pub struct BlockerBook {
     keys: Option<Arc<PickerKeys>>,
     fail_next: bool,
     idle_after: Option<Duration>,
+    menu_point: Option<menu_pick::MenuPoint>,
 }
 
 impl BlockerBook {
@@ -78,6 +80,15 @@ impl BlockerBook {
     pub fn session_filters(&self, profile: &ProfileId) -> &[String] {
         self.session.get(profile).map_or(&[], Vec::as_slice)
     }
+}
+
+pub fn is_blocked_page(url: &str) -> bool {
+    url.strip_prefix(scripts::origin_of(scripts::EXTENSION_ID).as_str())
+        .is_some_and(|rest| rest.starts_with("document-blocked.html"))
+}
+
+pub fn opens_behind(disposition: &str, url: &str) -> bool {
+    matches!(disposition, "foreground_tab" | "popup") && is_blocked_page(url)
 }
 
 pub fn bundled_extension_in(resources: &Path) -> Option<PathBuf> {
@@ -1147,6 +1158,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn start_hiding_element(&self, tab: &TabId) {
+        self.start_hiding_element_at(tab, None);
+    }
+
+    pub(crate) fn start_hiding_element_at(&self, tab: &TabId, point: Option<[f64; 2]>) {
         let state = self.store.snapshot();
         let Some(current) = state.tab(tab.as_str()).cloned() else {
             return;
@@ -1162,6 +1177,9 @@ impl AppCoordinator {
             }
             return;
         }
+        if point.is_some() {
+            ardia_telemetry::counts::count("element_picker_context_menu_starts");
+        }
         if self.reader_status(tab).active {
             self.toggle_reader(tab.clone());
         }
@@ -1176,7 +1194,7 @@ impl AppCoordinator {
             let _ = engine.tab_command(engine_tab, TabCommand::Focus);
         }
         let armed = pick::arm();
-        let Some(start) = self.picker(tab, PickerOp::Start, &[]) else {
+        let Some(start) = self.picker(tab, PickerOp::Start, &menu_pick::start_args(point)) else {
             return;
         };
         self.bridge.lock().blocker.picking.insert(tab.clone());
@@ -1416,6 +1434,27 @@ mod tests {
         assert!(parse_state(&json!({}), String::new()).is_none());
         let off = unavailable("v".into(), "not loaded".into());
         assert!(!off.stats.ready && off.stats.error.as_deref() == Some("not loaded"));
+    }
+
+    #[test]
+    fn a_link_onto_the_blocked_page_opens_behind() {
+        let blocked = format!(
+            "chrome-extension://{}/document-blocked.html?details=x",
+            scripts::EXTENSION_ID
+        );
+        assert!(is_blocked_page(&blocked));
+        assert!(opens_behind("foreground_tab", &blocked));
+        assert!(opens_behind("popup", &blocked));
+        assert!(!opens_behind("background_tab", &blocked));
+        assert!(!opens_behind("current_tab", &blocked));
+        assert!(!opens_behind("foreground_tab", "https://example.com/"));
+        assert!(!is_blocked_page(
+            "chrome-extension://otherextensionidxxxxxxxxxxxxxxxx/document-blocked.html"
+        ));
+        assert!(!is_blocked_page(&format!(
+            "chrome-extension://{}/dashboard.html",
+            scripts::EXTENSION_ID
+        )));
     }
 
     #[test]

@@ -255,6 +255,9 @@ pub struct Staged {
 
 #[derive(Default)]
 struct Recorded {
+    tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
+    remembered_pictures: Vec<TabId>,
+    switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
     calls: Vec<HostCall>,
@@ -339,6 +342,23 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
+    pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
+        self.recorded
+            .lock()
+            .tab_pictures
+            .insert(tab.clone(), picture);
+        self.signal.emit(HostTopics::PICTURES);
+    }
+
+    pub fn remembered_pictures(&self) -> Vec<TabId> {
+        self.recorded.lock().remembered_pictures.clone()
+    }
+
+    pub fn close_menu(&self, keys_up: bool) {
+        self.recorded.lock().switcher_keys_up = keys_up;
+        self.signal.emit(HostTopics::MENU_CLOSED);
+    }
+
     pub fn note_launch(&self) {
         let state = self.store.snapshot();
         self.recorded.lock().launch_cards = state
@@ -837,6 +857,21 @@ impl UiHost for MockUiHost {
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.staged().frozen_picture
+    }
+
+    fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        self.recorded.lock().tab_pictures.get(tab_id).cloned()
+    }
+
+    fn remember_tab_picture(&self, tab_id: &TabId) {
+        self.recorded
+            .lock()
+            .remembered_pictures
+            .push(tab_id.clone());
+    }
+
+    fn switcher_keys_held(&self) -> bool {
+        !self.recorded.lock().switcher_keys_up
     }
 
     fn video_tour(&self) -> bool {

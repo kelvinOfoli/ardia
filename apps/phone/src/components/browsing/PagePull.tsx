@@ -51,9 +51,10 @@ export function PagePull({ tabId, barTop, children }: { tabId: string; barTop: n
   });
   const page = useAnimatedStyle(() => {
     const p = pose.value;
-    if (!p) return { opacity: deckPull.primed.value ? PRIMED : 1, borderRadius: 0, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }] };
-    return { opacity: p.seen, borderRadius: p.corner, transform: [{ translateX: p.dx }, { translateY: p.dy }, { scale: p.scale }] };
+    if (!p) return { opacity: deckPull.primed.value ? PRIMED : 1, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }] };
+    return { opacity: p.seen, transform: [{ translateX: p.dx }, { translateY: p.dy }, { scale: p.scale }] };
   });
+  const pageCorner = useAnimatedStyle(() => ({ borderRadius: pose.value?.corner ?? 0 }));
   const shadow = useAnimatedStyle(() => {
     const p = pose.value;
     if (!p) return { opacity: 0, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }] };
@@ -62,7 +63,7 @@ export function PagePull({ tabId, barTop, children }: { tabId: string; barTop: n
   return (
     <>
       <Animated.View testID="pagePullShadow" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.shadow, { backgroundColor: theme.canvas }, shadow]} />
-      <Animated.View testID="pagePull" collapsable={false} style={[StyleSheet.absoluteFill, styles.page, page]}>
+      <Animated.View testID="pagePull" collapsable={false} style={[StyleSheet.absoluteFill, styles.page, pageCorner, page]}>
         {children}
       </Animated.View>
     </>

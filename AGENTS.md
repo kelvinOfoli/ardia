@@ -9,6 +9,10 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   mention ("when I wake up in 4 hours") is when they want a progress report, not when the work stops. Report then and
   keep the loop going: fix, measure, re-rate, repeat. Stop only when the target is met or something needs the owner,
   and say which. A perf hillclimb once stopped after one round at the owner's wake-up time, at 4/10 and 5/10.
+  In a perf or rating loop, every fix is measured on the device against its base before it merges (interleaved, 3+
+  runs of its own scenario plus cold start, table in the PR): it merges only when it beats the run-to-run spread and
+  nothing got slower. Re-rate a platform as soon as its top defect's fix lands, not once per full round. On
+  2026-11-30 fifty-odd unchecked merges left Android slower than its baseline, and a 6.5-hour round found it late.
 - **Be thorough in analysis, bold in suggestions.** Read the real code before you judge it, and propose the
   better design even when it means rewriting what exists, not the smallest patch on top of it. Before building
   something big from scratch, look for an open-source project that already does the heavy lifting. When review keeps
@@ -271,6 +275,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   Never close an interaction bug as "works" or "the reference does the same" from reading code or from synthetic
   input alone. Drive the same gesture with real input in both apps (the `cua-driver` skill on an unlocked Mac) and
   compare what each one does. A pin-drag bug the owner reported was once dismissed that way, and it was real.
+  Use cua-driver from the start, not as a last resort: reproduce every UI, focus, keyboard, mouse or gesture bug with
+  it before fixing, verify the fix with it, and take the before/after from those runs. The ⌃Tab switcher passed its
+  synthetic tests while real keys left it stuck open.
   A check proves only the configurations it ran in. Run visual, motion and input checks across the layouts and
   modes (vertical and horizontal tabs, docked and floating sidebar, minimalism on and off, light and dark, nested
   groups), with a covering subset when the full matrix is too big, and report a default-only result as "checked in

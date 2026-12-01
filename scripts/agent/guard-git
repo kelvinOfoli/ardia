@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import difflib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 PRE_PUSH = sys.argv[1:2] == ["--pre-push"]
 if PRE_PUSH:
@@ -577,6 +577,69 @@ def own_changes(directory, commit, inputs):
     return sorted(changes)
 
 
+ZERO_BLOB = "0" * 40
+
+
+def blob_bytes(directory, spec):
+    found = subprocess.run(["git", "-C", directory, "cat-file", "blob", spec], capture_output=True, timeout=30)
+    return found.stdout if found.returncode == 0 else None
+
+
+def replays_onto_main(directory, path, checked_base, checked_blob, pushed_base, pushed_blob):
+    if checked_base == pushed_base or ZERO_BLOB in (checked_blob, pushed_blob):
+        return False
+    checked = blob_bytes(directory, checked_blob)
+    pushed = blob_bytes(directory, pushed_blob)
+    before = blob_bytes(directory, f"{checked_base}:{path}")
+    after = blob_bytes(directory, f"{pushed_base}:{path}")
+    if None in (checked, pushed, before, after):
+        return False
+    with tempfile.TemporaryDirectory() as scratch:
+        sides = {}
+        for name, data in (("main", after), ("base", before), ("checked", checked)):
+            sides[name] = os.path.join(scratch, name)
+            with open(sides[name], "wb") as side:
+                side.write(data)
+        merged = subprocess.run(
+            ["git", "merge-file", "-p", sides["main"], sides["base"], sides["checked"]], capture_output=True, timeout=30
+        )
+    if merged.returncode != 0 or merged.stdout != pushed:
+        return False
+    return not main_touches_context(before, checked, after)
+
+
+REPLAY_CONTEXT = 3
+
+
+def changed_ranges(before, after):
+    matcher = difflib.SequenceMatcher(None, before.splitlines(True), after.splitlines(True), autojunk=False)
+    return [(start, end) for tag, start, end, _, _ in matcher.get_opcodes() if tag != "equal"]
+
+
+def main_touches_context(before, checked, after):
+    own = changed_ranges(before, checked)
+    main = changed_ranges(before, after)
+    return any(
+        main_start < own_end + REPLAY_CONTEXT and own_start - REPLAY_CONTEXT < max(main_end, main_start + 1)
+        for own_start, own_end in own
+        for main_start, main_end in main
+    )
+
+
+def same_own_changes(directory, recorded, recorded_base, pushed, pushed_base):
+    if recorded == pushed:
+        return True
+    recorded_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in recorded}
+    pushed_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in pushed}
+    if set(recorded_blobs) != set(pushed_blobs) or not recorded_base:
+        return False
+    return all(
+        pushed_blobs[path] == recorded_blobs[path]
+        or replays_onto_main(directory, path, recorded_base, recorded_blobs[path], pushed_base, pushed_blobs[path])
+        for path in pushed_blobs
+    )
+
+
 def changed_paths(changes):
     return [change.split(" ", 2)[2] for change in changes]
 
@@ -592,9 +655,10 @@ def checked_marker(directory):
         return None
     tested = next((line[len("tested") :].split() for line in lines if line.split(" ", 1)[0] == "tested"), [])
     changes = sorted(line for line in lines if line.startswith("change "))
-    if not any(line.startswith("base ") for line in lines):
+    base = next((line.split(" ", 1)[1].strip() for line in lines if line.startswith("base ")), None)
+    if not base:
         return None
-    return set(tested), changes
+    return set(tested), changes, base
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
@@ -611,16 +675,46 @@ def github_slug(top):
     return (found.group(1), found.group(2)) if found else None
 
 
-def gh_json(top, args):
+GITHUB_UNREACHABLE = re.compile(
+    r"timed? ?out|timeout|connection|EOF|TLS|tls:|could not resolve host|no such host|network|HTTP 50[0234]|"
+    r"bad gateway|service unavailable|gateway time",
+    re.I,
+)
+
+
+LOOKUP_PROBLEMS = []
+
+
+def gh_json_once(top, args):
     try:
         response = subprocess.run(["gh", *args], cwd=top, capture_output=True, text=True, timeout=15)
-    except Exception:
-        return None, False
-    limited = bool(RATE_LIMITED.search(response.stdout + response.stderr))
+    except subprocess.TimeoutExpired:
+        return None, "unreachable", "gh took over 15 s"
+    except OSError as error:
+        return None, "unreachable", str(error)
+    said = response.stdout + response.stderr
+    if RATE_LIMITED.search(said):
+        return None, "limited", ""
+    if response.returncode != 0:
+        if GITHUB_UNREACHABLE.search(said):
+            last = [line for line in response.stderr.split("\n") if line.strip()]
+            return None, "unreachable", last[-1].strip() if last else f"gh exited {response.returncode}"
+        return None, None, ""
     try:
-        return json.loads(response.stdout), limited
+        return json.loads(response.stdout), None, ""
     except ValueError:
-        return None, limited
+        return None, None, ""
+
+
+def gh_json(top, args):
+    for attempt in range(2):
+        answer, problem, detail = gh_json_once(top, args)
+        if problem != "unreachable" or attempt == 1:
+            break
+        time.sleep(1)
+    if problem:
+        LOOKUP_PROBLEMS.append((problem, detail))
+    return answer, problem == "limited"
 
 
 def runs_by_graphql(top, run_ids):
@@ -714,7 +808,7 @@ def ci_checked(top, inputs):
         with open(os.path.join(git_dir, "gpui-checks-ci")) as record:
             ids = [line.split()[1] for line in record.read().split("\n") if re.match(r"^run [0-9]{1,15}$", line)]
     except (OSError, TypeError):
-        return [], False
+        return [], False, None
     ids = list(dict.fromkeys(reversed(ids[-5:])))
     cache_path = os.path.join(git_dir, CI_RUNS_CACHE)
     cached = read_run_cache(cache_path)
@@ -723,6 +817,7 @@ def ci_checked(top, inputs):
     runs.update({run_id: shared[run_id] for run_id in ids if run_id not in runs and run_id in shared})
     missing = [run_id for run_id in ids if run_id not in runs]
     limited = False
+    LOOKUP_PROBLEMS.clear()
     if missing:
         fetched, limited = runs_by_graphql(top, missing)
         runs.update(fetched)
@@ -756,8 +851,10 @@ def ci_checked(top, inputs):
             changes = own_changes(top, sha, inputs)
         except RuntimeError:
             continue
-        found.append((tested, changes))
-    return found, limited and len(found) < len(ids)
+        found.append((tested, changes, sha))
+    unanswered = [run_id for run_id in ids if run_id not in runs]
+    unreachable = [detail for problem, detail in LOOKUP_PROBLEMS if problem == "unreachable"] if unanswered else []
+    return found, limited and len(found) < len(ids), unreachable[-1] if unreachable else None
 
 
 def crates_needing_tests(paths):
@@ -808,20 +905,31 @@ def judge_commit(top, commit, inputs):
         log_skip(top)
         return None
     marker = checked_marker(top)
-    if marker is None or marker[1] != pushed or untested(marker[0], touched):
-        ci_runs, rate_limited = ci_checked(top, inputs)
-        if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_runs):
-            return None
+    pushed_base = merge_base(top, commit)
+    local_matches = marker is not None and same_own_changes(top, marker[1], marker[2], pushed, pushed_base)
+    if not local_matches or untested(marker[0], touched):
+        ci_runs, rate_limited, unreachable = ci_checked(top, inputs)
+        for tested, changes, sha in ci_runs:
+            if untested(tested, touched):
+                continue
+            if same_own_changes(top, changes, merge_base(top, sha), pushed, pushed_base):
+                return None
         if rate_limited:
             return touched, (
                 "GitHub's API rate limit is spent, so the guard couldn't confirm the CI runs recorded in gpui-checks-ci "
                 "(it asks GraphQL first, then REST, and remembers every confirmed run, so this only hits a run it hasn't "
                 "seen yet). Push again after the hourly reset (`gh api rate_limit` shows when), or record a local run"
             )
+        if unreachable:
+            return touched, (
+                "the guard couldn't reach GitHub to confirm the CI runs recorded in gpui-checks-ci, even after one retry "
+                f"({unreachable}), and no local record covers this push. Push again once GitHub answers (`gh api "
+                "rate_limit` is a quick check), or record a local run"
+            )
     if marker is None:
         return touched, "no passing gpui-checks run is recorded in this checkout"
-    tested, changes = marker
-    if changes != pushed:
+    tested = marker[0]
+    if not local_matches:
         return touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
     missing_tests = untested(tested, touched)
     if missing_tests:
@@ -1251,8 +1359,103 @@ def ci_polling_hint(text):
     )
 
 
+SHELL_PREFIXES = {"do", "then", "else", "elif", "time", "nohup", "exec", "command", "builtin", "!", "env"}
+HEAVY_CARGO = {"build", "check", "test", "clippy", "run", "nextest", "bench", "doc"}
+SHELLS = {"bash", "sh", "zsh"}
+CARGO_VALUE_OPTIONS = {"--color", "--config", "-C", "-Z"}
+
+
+def shell_script(args):
+    command_string = False
+    for arg in args:
+        if arg == "--":
+            continue
+        if arg.startswith("-") and not arg.startswith("--"):
+            command_string = command_string or "c" in arg[1:]
+            continue
+        if arg.startswith("--"):
+            continue
+        return arg if command_string else None
+    return None
+
+
+def cargo_subcommand(args):
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg.startswith("+"):
+            index += 1
+        elif arg in CARGO_VALUE_OPTIONS:
+            index += 2
+        elif arg.startswith("-"):
+            index += 1
+        else:
+            return arg
+    return None
+
+
+def simple_commands(text, depth=0):
+    words = []
+    for kind, value in tokenize(text):
+        if kind == "word":
+            words.append(value)
+        elif kind == "embedded":
+            if depth < 4:
+                yield from simple_commands(value, depth + 1)
+        elif words:
+            yield words
+            words = []
+    if words:
+        yield words
+
+
+def program_of(words):
+    plain = [value_of(word) for word in words]
+    index = 0
+    while index < len(plain):
+        if plain[index] in SHELL_PREFIXES or ASSIGNMENT.match(words[index]):
+            index += 1
+        elif plain[index] == "timeout":
+            index += 2
+        elif plain[index].endswith("scripts/agent/deadline"):
+            index = plain.index("--", index) + 1 if "--" in plain[index:] else len(plain)
+        else:
+            break
+    return plain[index:]
+
+
+def runs_unslotted_cargo(text, depth=0):
+    for words in simple_commands(text, depth):
+        program = program_of(words)
+        if not program:
+            continue
+        name = os.path.basename(program[0])
+        if name in SHELLS and depth < 4:
+            script = shell_script(program[1:])
+            if script and runs_unslotted_cargo(script, depth + 1):
+                return True
+            continue
+        if name == "cargo" and cargo_subcommand(program[1:]) in HEAVY_CARGO:
+            return True
+    return False
+
+
+def unslotted_cargo_hint(text):
+    try:
+        if not runs_unslotted_cargo(text):
+            return None
+    except Exception:
+        return None
+    return (
+        "This runs cargo outside this Mac's cargo slots, so it takes every core (cargo's default -j) beside the slotted "
+        "builds: on 2026-11-30 five such cargo runs held 34 of mbp1's 37 rustc processes at load 70 on 18 cores, on the "
+        "owner's working Mac. Run it as `scripts/agent/run -- cargo …` (`--check` for clippy and tests before a push): it "
+        "takes a free slot with its share of the cores, or sends the work to CI."
+    )
+
+
 def allow_with_hint():
-    hint = ci_polling_hint(command)
+    hint = " ".join(found for found in (ci_polling_hint(command), unslotted_cargo_hint(command)) if found)
     if hint:
         print(json.dumps({"systemMessage": hint, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}))
     sys.exit(0)

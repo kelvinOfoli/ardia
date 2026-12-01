@@ -19,7 +19,8 @@
 #                                                                   under the tree (the ciopfs toolchain), so neither
 #                                                                   the seal nor the sticky disk's commit sees them
 #
-# Platforms: linux-x64 and win-x64 (Linux runners, sticky disk), mac-arm64 (macOS runner, Actions cache).
+# Platforms: linux-x64 and win-x64 (Linux runners, sticky disk), mac-arm64 and win-arm64 (macOS runners, Actions
+# artifacts; a Mac host builds V8's arm64 snapshot natively, which an x64 host can't).
 # gn gen runs every build (about a minute): unchanged inputs leave every command line, so nothing rebuilds, and changed
 # graph inputs are picked up even when args.gn's bytes stay the same.
 set -euo pipefail
@@ -54,6 +55,8 @@ case "$platform" in
     export AC_TARGET_OS=linux AC_TARGET_CPU=x64 ;;
   win-x64) os=win base=$root/series-base key_platform=win out=out/Release_GN_win_x64
     export WIN_CPU=x64 ;;
+  win-arm64) os=win base=$root/series-base key_platform=win out=out/Release_GN_win_arm64
+    export WIN_CPU=arm64 ;;
   mac-arm64) os=mac base=$root/series-base key_platform=macos out=out/Release_GN_arm64
     export AC_TARGET_OS=mac AC_TARGET_CPU=arm64 ;;
   *) echo "tree.sh: unknown platform $platform" >&2; exit 64 ;;

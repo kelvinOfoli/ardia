@@ -926,7 +926,12 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32) -> AnyElement {
     };
     let glow_room = list_glow_room(scrolled_past_top(span.offset), lift, has_tiles && fixed);
     let side_room = list_side_room(paging_index(c).is_some());
-    let scrolling = list_scrolling(c.window.id.as_str(), &key, span.offset, Instant::now());
+    let scrolling = list_scrolling(
+        c.window.id.as_str(),
+        &key,
+        span.offset,
+        crate::sidebar::motion_clock::now(),
+    );
     if scrolling {
         crate::window::parts::note_building_activity();
     }

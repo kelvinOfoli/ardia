@@ -797,6 +797,67 @@ fn favicons_become_icon_themes() {
 }
 
 #[test]
+fn a_download_the_engine_reports_by_profile_folder_shows_in_the_window() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://files.example");
+    h.live(&tab);
+    for (id, off_the_record) in [("kept", false), ("private", true)] {
+        h.engine.emit(EngineEvent::Download(DownloadEvent::Changed {
+            profile: Some("/Users/me/Library/Application Support/Ardia/Chromium/Default".into()),
+            item: Box::new(DownloadItem {
+                id: id.into(),
+                url: format!("https://files.example/{id}.zip"),
+                filename: format!("{id}.zip"),
+                state: "finished".into(),
+                received: 10.0,
+                total: 10.0,
+                off_the_record,
+                ..DownloadItem::default()
+            }),
+        }));
+    }
+    h.pump();
+    let state = h.state();
+    let kept = state.downloads.get("kept").expect("the download is listed");
+    assert!(ardia_state::downloads::download_visible_in(
+        &state, kept, &window
+    ));
+    let private = state.downloads.get("private");
+    assert!(
+        private.is_none_or(|d| !ardia_state::downloads::download_visible_in(&state, d, &window)),
+        "a private window's download never shows in a regular window"
+    );
+    assert!(
+        state.downloads.has_ended("private"),
+        "a dropped private download is remembered, so its later updates aren't counted again"
+    );
+    let unreached = ardia_app::download_watch::unreached_new_download;
+    let mut running = kept.clone();
+    running.state = ardia_state::downloads::DownloadState::Downloading;
+    assert_eq!(unreached(false, &running, &state), None);
+    assert_eq!(unreached(true, &running, &state), None);
+    let mut elsewhere = running.clone();
+    elsewhere.id = ardia_state::ids::DownloadId::new("kept");
+    elsewhere.profile = Some("/data/Chromium/Profile nobody".into());
+    let mut moved = (*state).clone();
+    let mut list = (*moved.downloads).clone();
+    list.upsert(elsewhere.clone());
+    moved.downloads = std::sync::Arc::new(list);
+    assert_eq!(
+        unreached(false, &elsewhere, &moved),
+        Some("downloads_started_in_no_window")
+    );
+    let mut dropped = running;
+    dropped.id = ardia_state::ids::DownloadId::new("never-listed");
+    dropped.off_the_record = Some(true);
+    assert_eq!(
+        unreached(false, &dropped, &state),
+        Some("private_downloads_dropped_at_start")
+    );
+}
+
+#[test]
 fn engine_events_update_downloads_audio_find_and_fullscreen() {
     let h = Harness::new();
     let window = h.window();

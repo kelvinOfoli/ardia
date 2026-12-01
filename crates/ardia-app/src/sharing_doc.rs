@@ -22,6 +22,10 @@ pub fn upcoming_install_id() -> String {
     if let Some(client) = ardia_telemetry::client() {
         return client.upcoming_install_id();
     }
+    fallback_install_id()
+}
+
+fn fallback_install_id() -> String {
     static UPCOMING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     UPCOMING
         .get_or_init(|| uuid::Uuid::new_v4().to_string())
@@ -34,6 +38,7 @@ mod tests {
 
     #[test]
     fn the_install_id_comes_from_the_saved_choice() {
+        let _scope = ardia_telemetry::scope::isolated();
         let dir = tempfile::tempdir().expect("dir");
         assert_eq!(install_id(dir.path()), None);
         std::fs::write(
@@ -42,6 +47,6 @@ mod tests {
         )
         .expect("write");
         assert_eq!(install_id(dir.path()).as_deref(), Some("abc-123"));
-        assert_eq!(upcoming_install_id(), upcoming_install_id());
+        assert_eq!(fallback_install_id(), fallback_install_id());
     }
 }

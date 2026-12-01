@@ -362,7 +362,7 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
     let icons = switcher_icons(saved, width - 2.0 * side_room);
     let widths: Vec<f32> = icons.iter().map(|i| switcher_cell(i.is_some())).collect();
     let row: f32 = widths.iter().sum();
-    let now = Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let (reorder, hovered, pressed) = with_footer(&key, |s| {
         (s.reorder.clone(), s.hovered.clone(), s.pressed.clone())
     });
@@ -505,7 +505,8 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                 .on_hover(move |hovered, window, _| {
                     with_footer(&hover_key, |s| {
                         if *hovered {
-                            s.hovered = Some((hover_id.clone(), Instant::now()));
+                            s.hovered =
+                                Some((hover_id.clone(), crate::sidebar::motion_clock::now()));
                         } else if s.hovered.as_ref().is_some_and(|(h, _)| *h == hover_id) {
                             s.hovered = None;
                             s.pressed = None;

@@ -190,3 +190,52 @@ fn a_cleared_private_download_stays_out_of_the_next_private_session() {
         "a replayed update doesn't bring a cleared private download back"
     );
 }
+
+#[test]
+fn downloads_the_engine_reports_by_profile_folder_show_in_that_profiles_windows() {
+    let (mut w, work, a, b) = two_profiles();
+    let personal = w.default_profile();
+    let private_personal = open(&mut w, WindowKind::Incognito, &personal);
+    let private_work = open(&mut w, WindowKind::Incognito, &work);
+    let data = "/Users/me/Library/Application Support/com.ardia.browser/Chromium";
+    let default_folder = format!("{data}/Default");
+    let work_folder = format!("{data}/Profile {}", w.state.engine_profile(&work));
+    upsert(
+        &mut w,
+        download("mine", Some(&default_folder), Some(false), "finished"),
+    );
+    upsert(
+        &mut w,
+        download("theirs", Some(&work_folder), Some(false), "finished"),
+    );
+    let out = upsert(
+        &mut w,
+        download("hidden", Some(&default_folder), Some(true), "downloading"),
+    );
+    assert!(
+        out.ended_downloads.is_empty(),
+        "a private download whose private window is open keeps running"
+    );
+    upsert(
+        &mut w,
+        download("hidden-work", Some(&work_folder), Some(true), "finished"),
+    );
+    assert_eq!(ids(&w, &a), ["mine"]);
+    assert_eq!(ids(&w, &b), ["theirs"]);
+    assert_eq!(ids(&w, &private_personal), ["hidden"]);
+    assert_eq!(ids(&w, &private_work), ["hidden-work"]);
+}
+
+#[test]
+fn a_profile_folder_names_the_engine_profile_the_old_app_did() {
+    use ardia_state::downloads::engine_profile_of_folder;
+    assert_eq!(engine_profile_of_folder("/data/Chromium/Default"), "");
+    assert_eq!(engine_profile_of_folder("/data/Chromium/Default/"), "");
+    assert_eq!(
+        engine_profile_of_folder("/data/Chromium/Profile p-7"),
+        "p-7"
+    );
+    assert_eq!(engine_profile_of_folder("/mock/work"), "work");
+    assert_eq!(engine_profile_of_folder(""), "");
+    assert_eq!(engine_profile_of_folder("p-7"), "p-7");
+}

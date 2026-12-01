@@ -26,6 +26,8 @@ actions!(ardia_ui, [Dismiss]);
 
 pub const APP_CONTEXT: &str = "ArdiaWindow";
 pub const BROWSER_CONTEXT: &str = "BrowserWindow";
+pub const SWITCHER_CONTEXT: &str = "TabSwitcher";
+pub const SWITCHER_KEYS: [&str; 6] = ["escape", "enter", "left", "right", "cmd-w", "ctrl-w"];
 pub const LITTLE_CONTEXT: &str = "LittleArdia";
 pub const SETTINGS_CONTEXT: &str = "SettingsWindow";
 pub const PAGE_FULL_SCREEN_CONTEXT: &str = "PageFullScreen";
@@ -309,6 +311,15 @@ pub fn fixed_bindings() -> Vec<KeyBinding> {
     list.push(KeyBinding::new("escape", Dismiss, Some(BROWSER_CONTEXT)));
     list.push(KeyBinding::new("escape", Dismiss, Some(LITTLE_CONTEXT)));
     list.push(KeyBinding::new("escape", Dismiss, Some(APP_CONTEXT)));
+    list.extend(SWITCHER_KEYS.iter().map(|keys| {
+        KeyBinding::new(
+            keys,
+            RunReservedCommand {
+                id: SharedString::new_static(crate::sidebar::tab_switcher::KEY_ID),
+            },
+            Some(SWITCHER_CONTEXT),
+        )
+    }));
     list.push(KeyBinding::new(
         if cfg!(target_os = "macos") {
             "cmd-f"
@@ -531,6 +542,22 @@ mod tests {
             gpui::Keystroke::parse(Box::leak(keys.clone().into_boxed_str())).expect("gpui parses");
         assert_eq!(parsed.key, "\\", "{keys}");
         assert!(parsed.modifiers.platform);
+    }
+
+    #[test]
+    fn an_open_switcher_reserves_its_keys_from_the_page() {
+        let reserved: Vec<String> = fixed_bindings()
+            .iter()
+            .filter(|binding| {
+                binding
+                    .action()
+                    .as_any()
+                    .downcast_ref::<RunReservedCommand>()
+                    .is_some_and(|action| action.id == crate::sidebar::tab_switcher::KEY_ID)
+            })
+            .map(|binding| format!("{:?}", binding.keystrokes()))
+            .collect();
+        assert_eq!(reserved.len(), SWITCHER_KEYS.len(), "{reserved:?}");
     }
 
     #[test]

@@ -280,7 +280,9 @@ impl BrowserWindowView {
                 | HostTopics::FILE_ICONS
                 | HostTopics::PLUGINS
                 | HostTopics::SITE
-                | HostTopics::UPDATES,
+                | HostTopics::UPDATES
+                | HostTopics::PICTURES
+                | HostTopics::MENU_CLOSED,
             window,
             cx,
             Self::on_host_data,
@@ -450,7 +452,39 @@ impl BrowserWindowView {
         self.on_store(Topics::ALL, window, cx);
     }
 
+    fn settle_picture(&mut self, cx: &mut Context<Self>) {
+        let key = self.window_id.as_str().to_owned();
+        let Some((generation, tab)) =
+            crate::sidebar::tab_switcher::settle_target(&self.state, &key)
+        else {
+            return;
+        };
+        let host = Arc::clone(&self.host);
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(crate::sidebar::tab_switcher::PICTURE_SETTLE)
+                .await;
+            if crate::sidebar::tab_switcher::settle_current(&key, generation) {
+                host.remember_tab_picture(&tab);
+            }
+        })
+        .detach();
+    }
+
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        let switcher_open = crate::sidebar::tab_switcher::is_open(self.window_id.as_str());
+        if topics.contains(HostTopics::MENU_CLOSED)
+            && switcher_open
+            && !self.removed
+            && !self.host.switcher_keys_held()
+        {
+            ardia_telemetry::counts::count("tab_switcher_menu_releases");
+            self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
+        }
+        let switcher_only = HostTopics::PICTURES | HostTopics::MENU_CLOSED;
+        if !switcher_open && !topics.intersects(HostTopics::ALL.without(switcher_only)) {
+            return;
+        }
         if !self.removed {
             if topics.contains(HostTopics::PLUGINS)
                 && !self
@@ -590,6 +624,11 @@ impl BrowserWindowView {
             window.remove_window();
             return;
         };
+        self.settle_picture(cx);
+        crate::sidebar::tab_switcher::note_closed_after_asking(
+            &self.state,
+            self.window_id.as_str(),
+        );
         if !changed && !topics.contains(Topics::ALL) {
             return;
         }
@@ -3727,11 +3766,17 @@ impl BrowserWindowView {
         );
         let body = div()
             .id("browser-window")
-            .key_context(if page_full {
-                "ArdiaWindow BrowserWindow PageFullScreen"
-            } else {
-                "ArdiaWindow BrowserWindow"
-            })
+            .key_context(
+                match (
+                    page_full,
+                    crate::sidebar::tab_switcher::is_open(self.window_id.as_str()),
+                ) {
+                    (true, true) => "ArdiaWindow BrowserWindow PageFullScreen TabSwitcher",
+                    (true, false) => "ArdiaWindow BrowserWindow PageFullScreen",
+                    (false, true) => "ArdiaWindow BrowserWindow TabSwitcher",
+                    (false, false) => "ArdiaWindow BrowserWindow",
+                },
+            )
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .size_full()
