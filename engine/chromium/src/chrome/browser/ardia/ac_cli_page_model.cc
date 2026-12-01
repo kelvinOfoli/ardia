@@ -265,7 +265,8 @@ std::optional<PageModel> BuildPageModel(const std::vector<FrameRead>& frames,
     item.role = ValueText(&node, "role");
     const std::map<std::string, std::string> early_props = Properties(node);
     const std::map<std::string, std::string>& props = early_props;
-    const bool unclassified = !doc;
+    const bool unclassified =
+        !doc || item.dom <= 0 || !doc->known.contains(item.dom);
     const bool editable = In(kEditableRoles, item.role) ||
                           early_props.contains("editable");
     const bool sensitive =

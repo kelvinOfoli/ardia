@@ -362,6 +362,11 @@ impl AppCoordinator {
         let Some(tab) = self.state_tab(engine_tab) else {
             return;
         };
+        self.share_from_tab_menu(&tab, share);
+    }
+
+    pub(crate) fn share_from_tab_menu(&self, tab: &ardia_state::TabId, share: &Value) {
+        let tab = tab.clone();
         let state = self.store().snapshot();
         let Some(listed) = state.tab(tab.as_str()) else {
             return;

@@ -38,6 +38,7 @@ type SystemNative = {
   displayCornerRadius?(): number | null;
   setWidgetColorChoice?(choice: string | null): void;
   takePendingCounts?(): Record<string, number>;
+  passkeyEntitled?(): boolean | null;
   peekPendingCounts?(): Record<string, number>;
   takeExits?(): unknown[];
   syncOffered?(): boolean;
@@ -71,6 +72,14 @@ export const system = {
   displayCornerRadius: (): number | null => native?.displayCornerRadius?.() ?? null,
   setWidgetColorChoice: (choice: string | null): void => native?.setWidgetColorChoice?.(choice),
   takePendingCounts: (): Record<string, number> => native?.takePendingCounts?.() ?? {},
+  passkeyEntitled: (): boolean | null => {
+    try {
+      const entitled = native?.passkeyEntitled?.();
+      return typeof entitled === "boolean" ? entitled : null;
+    } catch {
+      return null;
+    }
+  },
   peekPendingCounts: (): Record<string, number> => native?.peekPendingCounts?.() ?? {},
   takeExits: (): unknown[] => {
     try {

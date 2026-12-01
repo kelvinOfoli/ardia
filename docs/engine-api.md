@@ -35,7 +35,7 @@ browser shuts down.
 |---|---|---|
 | `ArdiaAppAbiVersion` | `uint32_t (void)` | Before `ArdiaAppStart`. Returns the highest `ArdiaEngineApi` version the app reads (`ARDIA_APP_ABI_VERSION`, now 2). Missing means 1. An engine refuses an app below the lowest version it serves, with a clear message instead of a crash. |
 | `ArdiaAppStart` | `int32_t (const ArdiaEngineApi *engine)` | Once, on the UI thread, after the browser's main parts started and before the loop runs its first task. Returns `ARDIA_APP_START_OK` (0) or an app-defined nonzero refusal. Returns promptly: it sets GPUI up attached and leaves; it never runs a nested loop. |
-| `ArdiaAppStartFailureText` | `const char *(void)` | After a nonzero start. UTF-8 reason, owned by the app, valid until process exit. |
+| `ArdiaAppStartFailureText` | `const char *(void)` | After a nonzero start. UTF-8 reason, owned by the app, valid until process exit. The one call the engine makes into the app after a refused start (see [Startup](#startup)). |
 | `ArdiaAppStartFailure` | `const wchar_t *(void)` | Windows only, kept for v1 engines (`AppRefusal` in `main.cc`). |
 | `ArdiaAppPreTranslateMessage` | `int32_t (const void *message)` | Windows only. Called with an `MSG *` before Chromium dispatches it; nonzero means the app consumed it. |
 | `ArdiaAppStop` | `void (void)` | Once, on the UI thread, only after a start that returned 0. See [Shutdown](#shutdown). |
@@ -43,6 +43,43 @@ browser shuts down.
 `crates/ardia-engine/src/engine_api.rs` has the matching `extern "C"` types (`ArdiaAppStartFn` and friends). When
 `boot.rs` exports these (after #5074), it pins each one with `const _: ArdiaAppStartFn = ArdiaAppStart;` so the
 signatures can't drift from the header.
+
+### Calling convention
+
+Every function pointer type in the header, the table fields, the callbacks and the app entry typedefs, is declared
+with `ARDIA_CALL`. It is `__cdecl` on 32- and 64-bit x86 Windows (MSVC, clang-cl and MinGW) and empty everywhere
+else, so a build with a different default (MSVC `/Gv` makes unannotated functions `__vectorcall`, `/Gz` makes them
+`__stdcall`) can't change how the two sides call each other: an engine callback compiled under `/Gv` without
+`ARDIA_CALL` no longer converts to `ArdiaEngineReply` and fails to compile. The engine calls the app exports through
+the `Ardia*Function` typedefs, so they carry it too. On the Rust side every one of these types is `extern "C"`, which
+is `__cdecl` on x86 Windows and the platform C ABI elsewhere. The header also asserts the 64-bit layout
+(`offsetof`/`sizeof`, as `static_assert` in C++ and `_Static_assert` in C11), so an engine that compiles it against
+another layout fails to build.
+
+### Startup
+
+1. The engine resolves `ArdiaAppStart`. Missing means it isn't an app library: the engine refuses it and shows why.
+2. It reads `ArdiaAppAbiVersion` (missing means 1) and builds the table the app can read: version 1 and size 40 for
+   an app at 1, its own full table otherwise. An app above the newest version the engine serves still gets the full
+   table; the app checks the fields itself (step 3).
+3. `ArdiaAppStart` reads the table with `ArdiaEngineApi::read` and checks the slots it needs before it does anything
+   else. A missing required slot is a refusal: it returns nonzero and sets its failure text, and it has made no call
+   into the table. Required slots:
+
+   | Platform and display | Required (non-`NULL`) | May be `NULL` |
+   |---|---|---|
+   | every platform, v1 | `setEventSink`, `hostCall`, `engineCall` | `testGateRefusal` |
+   | Windows, v2 | the v1 slots, `postTask`, `attachWindow`, `detachWindow`, `setQuestionHandler` | `watchFd`, `unwatchFd`, `display` (always `NULL`), `setDisplayDispatch` |
+   | Linux X11, v2 | the v1 slots, `postTask`, `watchFd`, `unwatchFd`, `display`, `attachWindow`, `detachWindow`, `setQuestionHandler` | `setDisplayDispatch` |
+   | Linux Wayland, v2 | the Linux X11 slots and `setDisplayDispatch`, and `display()` must return a `kind` of `ARDIA_ENGINE_SURFACE_WAYLAND` with a non-`NULL` `nativeDisplay` | none |
+
+   A v2 table whose `display()` returns `NULL` on Linux, or a `kind` the app doesn't know, is refused the same way.
+4. **Refusals.** The engine refuses an app below `ARDIA_ENGINE_API_MIN_VERSION` it serves, and the app refuses a
+   table below its own minimum or one missing a required slot. Either way nothing else runs: the engine makes no
+   further call except `ArdiaAppStartFailureText` (or the Windows `ArdiaAppStartFailure`), which it calls once,
+   on the UI thread, right after the nonzero return and before showing the reason. That call is the one exception
+   to the rule that a refused start ends every call into the app ([Shutdown](#shutdown) step 6). `NULL` or `""`
+   means no reason was given.
 
 ## The table
 
@@ -72,15 +109,15 @@ typedef struct ArdiaEngineApi {
 | `setEventSink(sink, ctx)` | 1 | UI | Installs the one event sink; `NULL` removes it. After it returns the old sink is never called again. |
 | `hostCall(verb, argsJson, windowHandle, reply, ctx)` | 1 | UI | Runs a [host verb](#host-verbs). `windowHandle` is the window the verb acts in (0 for none). `reply` may be `NULL` (fire and forget). |
 | `engineCall(name, profileDir, argsJson, reply, ctx)` | 1 | UI | Runs an `ac_*` engine service for a profile (`""` is the default). Same reply rules. |
-| `testGateRefusal()` | 1 | UI | Test builds: why this instance refuses to run, or `NULL`/`""`. |
+| `testGateRefusal()` | 1 | UI | Test builds: why this instance refuses to run, or `NULL`/`""`. The string is the engine's and stays valid at least until the app's next call into the table (the Windows engine returns static storage); the app copies it before making another call. |
 | `postTask(delayMicroseconds, task, ctx)` | 2 | **any** | Runs `task(ctx)` once on the UI thread after at least the delay, always from the loop and never inside `postTask` itself, even with a zero delay, so events and questions can use it to get off the engine's stack. Returns `ARDIA_ENGINE_OK` or `ARDIA_ENGINE_ERROR_STOPPING` (then the task never runs and `ctx` stays the caller's). The only function callable off the UI thread, and safe to call until process exit: see [Shutdown](#shutdown) for the admission gate. |
-| `watchFd(fd, interest, ready, ctx)` | 2 | UI | Linux. Watches `fd` for `ARDIA_ENGINE_FD_READABLE`/`WRITABLE`, level-triggered, until unwatched; `ready(ctx, fd, ready)` runs on the UI thread with the conditions that hold. Returns a nonzero watch id, or 0 if refused. `NULL` on Windows. |
+| `watchFd(fd, interest, ready, ctx)` | 2 | UI | Linux. Watches `fd` for `ARDIA_ENGINE_FD_READABLE`/`WRITABLE`, level-triggered, until unwatched; `ready(ctx, fd, ready)` runs on the UI thread with the conditions that hold. A hangup or an error on the fd (`POLLHUP`, `POLLERR`) is reported as `READABLE`, plus `WRITABLE` if that was asked for, so the app's next read or write returns the end or the error and the app unwatches; there is no separate flag. The engine keeps reporting it, level-triggered, until the watch is removed. Closing a watched fd before `unwatchFd` is a contract break. Returns a nonzero watch id, or 0 if refused (an fd below 0, an `interest` of 0 or with unknown bits, a `NULL` `ready`, or stopping). `NULL` on Windows. |
 | `unwatchFd(watch)` | 2 | UI | After it returns, that watch's `ready` never runs again, even when called from inside it. Unknown ids are ignored. |
 | `display()` | 2 | UI | The engine's display connection, valid until `ArdiaAppStop` returns. `NULL` on Windows. |
 | `attachWindow(surface)` | 2 | UI | Registers an app toplevel the engine may host tab content in. Idempotent for the same `windowHandle`. Returns `ARDIA_ENGINE_OK` or an error code. |
 | `detachWindow(windowHandle)` | 2 | UI | The engine hides that window's tab content and stops using the native window before it returns; tabs stay open. The app detaches before it destroys the window. |
 | `setQuestionHandler(ask, ctx)` | 2 | UI | Installs the one [question](#questions) handler; `NULL` removes it. |
-| `setDisplayDispatch(dispatch, ctx)` | 2 | UI | Wayland. The engine calls `dispatch(ctx)` after every read from the shared `wl_display`, so the app dispatches its own queue; `NULL` removes it. Never called once stopping begins. A no-op elsewhere. |
+| `setDisplayDispatch(dispatch, ctx)` | 2 | UI | Wayland. The engine calls `dispatch(ctx)` after every read from the shared `wl_display`, so the app dispatches its own queue; `NULL` removes it. The dispatch runs inside the engine's read, so it follows the event rules: from it the app calls nothing in the table except `postTask`, and it never reads from or blocks on the connection. Never called once stopping begins. A no-op elsewhere. |
 
 ### Display and window surfaces
 
@@ -116,7 +153,8 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
 `windowHandle` is also the value every `hostCall` passes for that window, so one number names a window across the
 whole API.
 
-Every struct starts with `uint32_t size`; a reader reads only the fields its `size` covers.
+Both surface structs, `ArdiaEngineDisplay` and `ArdiaEngineWindowSurface`, start with `uint32_t size`; a reader reads
+only the fields its `size` covers. The table itself starts with `version` and then `size` ([Versioning](#versioning)).
 
 ## Versioning
 
@@ -146,7 +184,11 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
   calls every app callback (replies, events, questions, tasks, fd readiness, `ArdiaAppPreTranslateMessage`) on that
   thread. A call from another thread is a contract break. An engine that notices one touches no browser state and
   posts `{"error":"wrong thread"}` to the UI thread as the reply, so even that reply never runs on the wrong thread.
-  The Rust side refuses with `EngineError::WrongThread` before calling.
+  A call with a `NULL` `reply`, or one of the table functions without a reply (`setEventSink`, `unwatchFd`,
+  `detachWindow`, `setQuestionHandler`, `setDisplayDispatch`), does nothing at all from the wrong thread: no reply,
+  no task, and the state it would change stays as it was; one that returns a status returns
+  `ARDIA_ENGINE_ERROR_WRONG_THREAD`, and `watchFd` returns 0. The Rust side refuses with `EngineError::WrongThread`
+  before calling.
 - **Exactly one reply.** Every `hostCall` and `engineCall` with a non-`NULL` `reply` gets exactly one reply, on the UI
   thread, unless the app's life ends first: the stopping flag is set, or `ArdiaAppStart` returns nonzero. Then it gets
   none. The one exception is a reply given inline, inside a call the app makes from `ArdiaAppStop` (see
@@ -176,9 +218,15 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 - **Replies, tasks and fd callbacks may re-enter.** From them the app may call anything in the table, including a
   new `hostCall` (opening a tab replies, then the app shows it). The engine invokes a reply only where re-entering is
   safe: at the end of its own work, holding no lock and in the middle of no iteration.
-- **Events and questions may not.** The event sink and the question handler run in the middle of engine work (an
-  observer, a key handler). From them the app makes no call into the table except `postTask`; it queues the work.
-  An engine may emit events from inside a `hostCall`, before that call's reply.
+- **Events, questions and display dispatches may not.** The event sink, the question handler and the Wayland display
+  dispatch run in the middle of engine work (an observer, a key handler, a read from the display). From them the app
+  makes no call into the table except `postTask`; it queues the work. An engine may emit events from inside a
+  `hostCall`, before that call's reply.
+- **Teardown on the app side.** When the app drops its transport (`ApiTransport`, or `ServiceTransport` on an engine
+  that exposes only services), every reply it still waits for, host calls and `engineCall` services alike, settles
+  as `EngineError::Cancelled` at once; nothing waits for the engine. Each call has a request id that is never reused,
+  so a completion the engine delivers later for one of those ids finds no waiter and is ignored. An open the host
+  answers after teardown is closed again natively (`close_late_open`).
 - **Every string is UTF-8 and NUL-terminated, owned by the caller** and valid only for the call; the receiver
   copies what it keeps. Arguments, replies, events and questions are JSON; verbs, service names, topics and profile
   names are plain text. Nothing allocated on one side is freed on the other.
@@ -188,9 +236,72 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 1. **A quit is asked.** The OS ends the session, or the user quits while the app has asked to be consulted
    (`engine.op askBeforeTerminating`). The engine emits the `bridge` event `menuCommand` with
    `command: "terminateRequested"`; the app starts its quit flow, as it does on the Mac. Nothing else changes: the
-   loop runs and every call works. The app ends the wait with `engine.op answerTerminate {quit}`; `quit: false` emits
-   `quitCancelled` and the quit is over. Every check interval (30 s on the Mac, `ardia_bridge_set_terminate_check_seconds`)
-   the engine asks `holdsTerminate`:
+   loop runs and every call works. Each quit the engine asks about has an attempt id, a decimal string unique for the
+   process, sent as the event's `arg`; `terminateUnanswered` carries the same `arg`. A legacy engine (and the Mac)
+   sends neither, and its quits are unnumbered: the event bus stamps such a request with an identity of its own as
+   it is published (`arg` becomes `~<n>`, `events::UNNUMBERED_QUIT_PREFIX` plus the ledger's request number), so
+   the app can tell two unnumbered quits apart; `DesktopEngine` drops the token before answering, and the Mac
+   ignores it. On desktop an `arg` from the engine must be a canonical decimal string (no leading
+   zeros, so it round-trips) or absent, and every `menuCommand` `arg` must be a string or `null`; anything else
+   drops the event. The app ends the wait with `engine.op answerTerminate {quit, attempt}`; `quit: false` emits
+   `quitCancelled` and the quit is over. The engine ignores an answer whose `attempt` isn't the quit it is waiting
+   on. It sends `terminateUnanswered` only for an attempt it never took an answer for: once it accepts a yes
+   (`current: true`), it leaves that quit only by shutting down or with `quitCancelled`.
+
+   **The app side is one state machine** (`crates/ardia-app/src/system_quit.rs`, `SystemQuit`) driven only by
+   events applied in the order they arrive, never by the queue tap:
+
+   A `terminateRequested` for the attempt the machine already holds is a replay in every state and changes nothing
+   (no second question, no second yes); the table's request column is for a different attempt.
+
+   | State | Means | `terminateRequested(a)` | `quitCancelled` | `terminateUnanswered(a)` |
+   |---|---|---|---|---|
+   | `Idle` | no system quit | ask: start the app's quit flow for `a` | stay | stay |
+   | `Asking(a, app)` | the app's flow for `a` is open; `holdsTerminate` answers yes | same `a`: nothing (a resync replay); another: the old flow is dropped and `a` is asked | `Idle`, flow dropped | for `a`, or one naming no attempt: `Idle`, flow dropped |
+   | `Answered(a, quit)` | the app answered `a` | a yes stands: answer yes; a no: ask | `Idle`, and a yes leaves shutdown | for `a`, or one naming no attempt: same as a cancel |
+   | `ShuttingDown(a?)` | `willShutDown` arrived, or the app committed its own quit | answer yes at once | `Idle`, leaves shutdown | stays |
+
+   - The app's answer carries the attempt its flow was asked for (`app_decided`), never the ledger's newest, and a
+     flow whose attempt was replaced or ended answers nothing. A numbered answer never resolves an unnumbered
+     quit, or the reverse: `DesktopEngine` sends an answer only when its `attempt` equals the open one, and
+     otherwise sends nothing, counts it and returns an error, so the app runs its refusal path. An answer that names no attempt (`answer_terminate`) is refused with
+     an error and counted, since every quit on Linux and Windows has one.
+   - An automatic yes the engine refuses (from `ShuttingDown`) ends the app's quit when the engine's ledger doesn't
+     say it is shutting down: the machine goes `Idle`, the app leaves shutdown and lets go of its quit, so the next
+     quit asks again. While the engine is shutting down, the machine stays in `ShuttingDown` without that attempt, so
+     the request's next replay answers it again. A resync that finds the engine shutting down does what
+     `willShutDown` does, history flush included.
+   - The decisions read the state, not `shutting_down`. So `willShutDown`, `quitCancelled` and
+     `terminateRequested(2)` arriving before one pump end with quit 2 asked, not approved. The ledger also records
+     whether the engine is shutting down now (`willShutDown` sets it, `quitCancelled` clears it,
+     `EventBus::engine_shutting_down`): a cancel applied while a newer `willShutDown` is already published keeps the
+     app in shutdown and leaves program control's deferred stop alone.
+   - A request the app reaches after its quit already ended in the ledger is ignored. A `willShutDown` the app
+     reaches after the engine has since cancelled that shutdown changes nothing. After applying a cancel, the app
+     asks about any quit the ledger holds open whose request isn't still on its way, and a resync replays no quit
+     request while a cancel is still in flight, so a replacement quit is always asked after the cancel, never
+     approved before it.
+   - Every way out of `Asking` (an answer, a cancel, a notice, a replacement, a shutdown, the app's own quit) ends
+     the app's question for it, and a new system request never joins a question left from an older one. A yes given after the engine
+     ended its quit enters no shutdown. A question bound to a system quit lives and dies with that quit, even
+     when the user also asked to quit while it was up, and a new system request never joins it.
+   - **Resync rebuilds from the engine.** The ledger counts every `quitCancelled` it observed
+     (`EventBus::quit_cancellations`). When that count is ahead of the cancels the app applied plus the ones still in
+     flight (queued in its subscription, or later in the batch being applied: every batch keeps the events it has yet
+     to apply that matter to the ledger, `events_ahead`), a cancel was lost to an overflow, and
+     the app applies it. A flow the ledger no longer holds open (its `terminateUnanswered` was lost) ends too, so a
+     lost notice can't block a later local or system quit. A resync replays no open prompt whose own event is still
+     in flight, so a request queued behind a cancel arrives once, in order.
+   - `DesktopEngine` sends the answer as an inline call and settles the ledger only when the host answers
+     `{"ok": true, ...}` with `current` not `false`, and only if the request it answered is still the open one (the
+     ledger numbers every `terminateRequested`, so this holds for unnumbered quits too): the host may emit a newer
+     `terminateRequested` before it replies, and that newer quit stays open. A refusal (an
+     error, no `ok`, `current: false`, counted) returns the error and keeps the quit open; after a refused yes the
+     app leaves shutdown. `current` and `pending` must be JSON booleans when present; any other value is a bad reply
+     and settles nothing.
+
+   Every check interval (30 s on the Mac,
+   `ardia_bridge_set_terminate_check_seconds`) the engine asks `holdsTerminate`:
    - While the app answers yes (its flow is open: a downloads confirmation, an unsaved prompt), the engine keeps
      waiting, however long the user takes.
    - When it answers no or there is no handler, nothing is going to decide. The engine **cancels** the quit, as
@@ -221,8 +332,19 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 
 - A reply is any JSON value. Failure is exactly `{"error": "<message>"}`: an object whose only field is a string
   `error` (`services::reply_error`). Anything else is success, including an object with `error` beside other fields,
-  so a failure never carries extra fields. An `op` may answer a bare `true`, string, array or `null`, as its Mac twin
-  does.
+  so a failure never carries extra fields. An `op` may answer a bare `true`, string, array or `null` where its row in
+  [the op table](#new-verbs-v2-the-macs-scoped-op-calls) says so.
+- A success reply that changes app state must have its documented shape, or the app treats it as a failure and
+  changes nothing: `tab.create` must answer `{"tab": <int32>}` (`{}`, `{"tab": null}` or a string id are failures:
+  an open is released, and a move leaves the tab where the app has it and asks the host to put it back there with
+  another `tab.create {key}` to that window; a move reply that doesn't decode is treated the same way, and when that
+  rollback fails too the move fails with an error and a counted rejection, and the tab's next `tab.show` places it
+  in the window the app has it in; after a rollback the host took, a tab that was shown there is shown again at its
+  last acknowledged frame, and if that show is refused the tab is no longer noted as shown), and
+  `tab.show` must answer `{"ok": true}` before the app notes the tab as shown or remembers its frame for the next
+  activation. The app keeps only a frame the host accepted, in the order the host accepted them: a show deferred
+  until an open lands holds its frame apart, and an acknowledged show replaces the kept frame only when it was asked
+  for after the one that set it, so a newer show the host refused leaves the older accepted frame in place.
 - An unknown verb, `tab.call` method or `op` replies `{"error":"unsupported"}`. v1 Windows engines say
   `"unknown verb"` and `"unknown method"`; Rust maps all three to `EngineError::Unsupported`
   (`engine_api::host_reply_error`), so the app falls back the same way it does when a Mac feature is missing.
@@ -244,13 +366,31 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 | Tab offered by the engine | `adopt`: the engine's offer id | `tab` of an engine-created tab |
 | Chromium tab id | `tab`: int32 in replies (`tab.create`, `tabs.list`) | `tabId` in `TabInfo` |
 
-64-bit values never travel as JSON numbers: Chromium's `base::JSONReader` holds integers only up to 32 bits, so
-handles and other 64-bit ids are decimal strings. The Rust side rewrites `EngineTabId`, `EngineWindowId` and
-`EngineProfileId` fields in an `op` payload to these forms before sending, at any depth. Examples are
-`holdTabsForCli`'s `holds[].tab`, the tabs listed in its `marked` reply, and `sleepIdleProfile`'s `tabs`. It rewrites
-them back when decoding replies and events. On the `bridge` topic, the Mac's numeric 64-bit fields that aren't ids
-(`DECIMAL_ID_FIELDS`, now `request`) arrive as decimal strings and become numbers before decoding. The same values go
-back out as decimal strings, as `engine.op resolveCloseWithDownloads`'s `request` does.
+64-bit values never travel as JSON numbers from the engine: Chromium's `base::JSONReader` holds integers only up to
+32 bits, so handles and other 64-bit values are decimal strings (`"4294967297"`, digits only, at most 20, a leading
+`-` for a signed field). The Rust side rewrites `EngineTabId`, `EngineWindowId` and `EngineProfileId` fields in an
+`op` payload to these forms before sending, at any depth. Examples are `holdTabsForCli`'s `holds[].tab`, the tabs
+listed in its `marked` reply, and `sleepIdleProfile`'s `tabs`. It rewrites them back when decoding replies and events.
+
+Every other 64-bit field is read per field, as a JSON number or a decimal string (`types::wire_u64`, `wire_i64`,
+`wire_i64_field`), at whatever depth it sits, and anything else (a fraction, an empty or non-digit string, a value
+out of range) is malformed:
+
+| Field | Where | Sent by the app as |
+|---|---|---|
+| `request` | `bridge` `confirmCloseWithDownloads` (`DECIMAL_ID_FIELDS`) | a decimal string in `engine.op resolveCloseWithDownloads` |
+| `prompt.id` | `bridge` `autofillPrompt` (`AutofillPrompt::id`) | a decimal string as `promptId` in `tab.op resolveAutofillPrompt` |
+| `cover` | `tab.op coverPage`'s reply | a decimal string in `tab.op uncoverPage` |
+| `kept` | `engine.op holdTabsForCli`'s reply (`CliHoldsKept::kept`) | not sent |
+| `windowNumber` | `WindowInfo` | not sent |
+| `attempt` | `bridge` `menuCommand` `arg` for the terminate commands (a string already) | a decimal string in `engine.op answerTerminate` |
+
+A malformed value drops the whole event; it never decodes as 0. The same holds for every typed payload on the
+`bridge` topic (`permissionRequest.request`, `extensionInstallPrompt.prompt`, `deviceChooser.chooser`,
+`castDialog.dialog`, `passwordPrompt.prompt`, `autofillPrompt.prompt`, `popupBlocked.popup`, `pip.state`,
+`mediaAccess.access`): a payload that is present but doesn't decode drops the event instead of arriving as an empty
+default. A missing or `null` payload still decodes as the empty default. A present `autofillPrompt.prompt` must
+name its `id`; one without it (or with `null`) is dropped and counted rather than read as prompt 0.
 
 ## Host verbs
 
@@ -261,8 +401,8 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 
 | Verb | Args | Reply | Serves | Mac equivalent | Status |
 |---|---|---|---|---|---|
-| `tab.create` | `{key, url?, profile?, background?}` or `{key, adopt}`; window = parent | `{tab}` | `open_tab`, `adopt_tab`, `adopt_offer` | `window_call {op:"openTab"}` / `{op:"adoptTab"}` | Win |
-| `tab.show` | `{key, visible, x?, y?, width?, height?, unit?}`; frame in the window's DIPs unless `unit:"px"` | `{ok}` | `show_tab`, `NoteShown`, `ActivateTab`, `PlaceTab` | the tab's view is placed by the app on the Mac | Win |
+| `tab.create` | `{key, url?, profile?, background?}` or `{key, adopt}`; window = parent | `{tab}`, the Chromium tab id as an int32 | `open_tab`, `adopt_tab`, `adopt_offer` | `window_call {op:"openTab"}` / `{op:"adoptTab"}` | Win |
+| `tab.show` | `{key, visible, x?, y?, width?, height?, unit?, radius?, holes?}`; frame in the window's DIPs unless `unit:"px"`; `radius` rounds the page's corners; `holes` is a list of `[x, y, width, height, radius?]` in the same units, cut out of the page so app content over it shows through | `{ok: true}` | `show_tab`, `NoteShown`, `ActivateTab`, `PlaceTab` | the tab's view is placed by the app on the Mac | Win |
 | `tab.close` | `{key}` | `{ok}` | `Close`, `CloseNow`, `WindowCommand::Close` | `tab_call {op:"close"}` | Win |
 | `tab.discard` | `{adopt}` | `{ok}` | `refuse_offer`, a failed adopt | refusing a `windowCreatedByEngine` tab | Win |
 | `tab.offerHeard` | `{adopt}` | `{ok}` | marks an offer as seen so the engine doesn't fall back | none | Win |
@@ -275,7 +415,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `host.info` | `{}` | `{chromium, userDataDir, privateSessions, pageWindows, popupBrowsers, offers, testInstance, keyboardPage, keyboardMayMove, keyboardWanted}`; v2 adds `chromiumVersion` and `keepAlive` | `query(ChromiumVersion \| KeepAliveState)` | `engine_call` `EngineQuery` | Win (v2 fields new) |
 | `renderer.efficiency` | `{key}` | `{ok, renderer}` | renderer telemetry | `tab_call` | Win |
 | `renderer.efficiencyCounts` | `{}` | `{ok, counts}` | renderer telemetry | `engine_call` | Win |
-| `autoplay.everywhere` | `{enabled}` | `{ok}` | autoplay setting | `profile_call` | Win |
+| `autoplay.everywhere` | `{enabled}` | `{ok, everywhere}`: the setting now in force | autoplay setting | `profile_call` | Win |
 | `peek.config` | `{peek?, split?, otherSitePages?}` | the config | link peek | `engine_call` | Win |
 | `profile.release` | `{profile}` | `{ok}` | `ProfileCommand::Release` | `profile_call {op:"release"}` | Win |
 | `app.quit` | `{}` | `{ok}` then quits | `quit` | `engine_call {op:"quit"}` | Win |
@@ -292,7 +432,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `find` / `stopFinding` | `text, forward` | `{ok}` | `Find`, `StopFinding` | Win |
 | `zoomStep` | `direction` | `{ok}` | `ZoomStep` | Win |
 | `executeJavaScript` | `code` | `{ok}` | `ExecuteJavaScript` (main frame) | Win |
-| `evaluate` | `code` | `{result}` (the value, or `null`) | `evaluate_js` | Win |
+| `evaluate` | `code` | `{result}`: the value as JSON text (a JSON-encoded string: `"42"`, `"\"hi\""`), or `null` for no value, an exception or a result over the engine's size limit | `evaluate_js` | Win |
 | `navigationEntries` | | `{entries}` | `navigation_entries` | Win |
 | `getSecurityInfo` | | `SecurityInfo` | `security_info` | Win |
 | `showDevTools` | `panel?` | `{ok}` | `ShowDevTools`, `ShowDevToolsPanel` | Win |
@@ -319,47 +459,60 @@ same payloads, so one set of op names serves all three platforms and a new comma
 | `window.op` | `{op, ...}`; window = `windowHandle` | `ardia_bridge_window_call` |
 | `tab.op` | `{key, op, ...}` | `ardia_bridge_tab_call` / `_tab_async` |
 
-The reply is whatever JSON value the Mac's reply payload is: an object (`{"tab": ...}`, `{"started": true}`), a bare
-value (`true`, a string, an array), `null`, or `{"error": ...}`. Ids inside
-follow [Names on the wire](#names-on-the-wire). A v2 engine serves `tab.call` as well; the app keeps `tab.call` for
-the methods v1 engines have and uses `tab.op` for everything else once `version >= 2`.
+Each op's desktop reply is the JSON in the "Desktop reply" column below, or `{"error": ...}`. Most are the Mac
+payload with ids in desktop form ([Names on the wire](#names-on-the-wire)); where the Mac answers differently the
+"Mac reply" column says how, and the desktop form is the contract a desktop engine implements. A v2 engine serves
+`tab.call` as well; the app keeps `tab.call` for the methods v1 engines have and uses `tab.op` for everything else
+once `version >= 2`. Every command op (a `GlobalCommand`, `ProfileCommand`, `WindowCommand` or `TabCommand`)
+answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 
-| Op | Verb | Payload (beyond `op`) | Reply | Serves |
-|---|---|---|---|---|
-| every `EngineQuery` (`chromiumVersion`, `keepAliveState`, `pictureInPictureCloses`, `videoUpscalingState`, `desktopCaptureAudio`, `pagesPickDisplayMedia`, `isTracing`, `testExternalLaunches`, `testChooserEvents`) | `engine.op` | none | the value | `query` |
-| every `GlobalCommand` (`resolvePermission`, `resolveExtensionInstall`, `resolveExternalApp`, `selectDevice`, `deviceChooserAction`, `startCasting`, `stopCasting`, `closeCastDialog`, `terminateCastRoute`, `allowDesktopCapture`, `setPagesPickDisplayMedia`, `setAutoPictureInPicture`, `setVideoUpscaling`, `setVideoUpscalingTestConditions`, `reservedShortcutsChanged`, `resolveCloseWithDownloads`, `askBeforeTerminating`, `answerTerminate`) | `engine.op` | the command's fields (`tab` as a key) | `{ok}` | `global` and its 13 `resolve_*`/cast/capture/terminate wrappers |
-| `setPageScript` | `engine.op` | `script` (string or null) | `{ok}` | `set_page_script` |
-| `beginTracing` / `endTracing` | `engine.op` | `keep` | `{started}` / `{path}` | `begin_tracing`, `end_tracing` |
-| `holdTabsForCli` | `engine.op` | `holds` | `CliHoldsKept` | `hold_tabs_for_cli` |
-| every `ProfileCommand` (`release`, `setFlag`, `unloadComponentExtension`, `warmSpareRenderer`, `holdNavigationsUntilRulesetsOf`, `releaseNavigationHold`, `releaseNavigationHoldReady`, `watchCastRoutes`) | `profile.op` | the command's fields | `{ok}` | `profile_command` |
-| `offTheRecord` | `profile.op` | none | `{profile}` (the private profile's name) | `off_the_record_profile` |
-| `delete` | `profile.op` | none | `{deleted}` | `delete_profile` |
-| `info` | `profile.op` | none | `ProfileInfo` | `profile_info` |
-| `loadComponentExtension` | `profile.op` | `path` | `{id}` or null | `load_component_extension` |
-| `sleepIdleProfile` | `profile.op` | `tabs` (keys) | reason or null | `sleep_idle_profile` |
-| `unloadIdleProfile` | `profile.op` | none | outcome string | `unload_idle_profile` |
-| `fetchIcon` | `profile.op` | `url, maxBytes` | `{bytes}` with base64 `data` | `fetch_icon` |
-| `clearBrowsingData` | `profile.op` | `types, sinceMs` | `{ok}` | `clear_browsing_data` |
-| every `WindowCommand` (`activateTab`, `placeTab`, `setActiveProfile`, `prepareProfile`, `showInactive`, `setActedFullScreen`, `setInternal`, `setAutomation`, `close`) | `window.op` | the command's fields (`tab` as a key, `profile` as a name) | `{ok}` | `window_command` (the parts `tab.show`/`tab.close` don't cover) |
-| `openExtensionView` | `window.op` | `url, profile, kind, key` | `{tab}` | `open_extension_view` |
-| `restoreTab` | `window.op` | `state, profile, foreground, key` | `{tab}` | `restore_tab` |
-| `duplicateTab` | `window.op` | `source` (key), `profile, foreground, key` | `{tab}` | `duplicate_tab` |
-| `chromeWindowId` | `window.op` | `profile` | `{id}` | `chrome_window_id` |
-| `executeChromeCommand` | `window.op` | `command, profile` | `{ok}` | `execute_chrome_command` |
-| every `TabCommand` not in `tab.call` (`setZoom`, `loadIfNeeded`, `closeDevTools`, `callPage`, `callFrame`, `grantUserActivation`, `deliverHeldPageMessages`, `exitPictureInPicture`, `exitFullscreen`, `exitExclusiveAccess`, `resolvePasswordPrompt`, `resolveAutofillPrompt`, `setPageBackgroundColor`, `setPageColor`, `setContentsBackgroundColor`, `noteInShownSlot`, `setTemporary`, `setTemporarySource`, `executeJavaScript` with `frame`) | `tab.op` | the command's fields | `{ok}` | `tab_command` |
-| every `TabAction` (`discard`, `unloadKeepingHistory`, `showCastDialog`, `showAutofillSuggestions`, `stopCapture`, `hasLiveFrame`, `executeChromeCommand`, `shareThisTabInsteadFor`, `openPopupWindow`) | `tab.op` | the action's fields (`capturer`/`opener` as keys, `home` as a `windowHandle` string) | `true`/`false` | `tab_action` |
-| `info` | `tab.op` | none | `TabInfo` | `tab_info` (the app keeps its own copy from events; this re-syncs) |
-| `passwordPrompt` / `autofillPrompt` | `tab.op` | none | the prompt or null | `password_prompt`, `autofill_prompt` |
-| `sleepIfUnused` / `wakeIfSleeping` | `tab.op` | `seconds` / none | `{keptBy}` / bool | `sleep_if_unused`, `wake_if_sleeping` |
-| `executeExtensionAction` | `tab.op` | `extensionId` | outcome string | `execute_extension_action` |
-| `actionStates` | `tab.op` | `ids` | `ExtensionActionState[]` | `extension_action_states` |
-| `sidePanelUrl` | `tab.op` | `extensionId` | URL or null | `side_panel_url` |
-| `askBeforeLeaving` | `tab.op` | none | `{leave}` | `ask_before_leaving` |
-| `enterPip` | `tab.op` | `clickTime` | `PipEntry` | `enter_pip` |
-| `coverPage` / `uncoverPage` | `tab.op` | `keepShape` / `cover, fade` | `{covered, cover}` / `{ok}` | `cover_page`, `uncover_page` |
-| `devToolsCall` | `tab.op` | `method, params, timeoutSeconds` | `{result}` | `devtools_call` |
-| `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout` | `devtools_layout` |
-| `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or null | `native_view_handle`, `devtools_view_handle` |
+`tab.op evaluate` answers `{"json": <JSON text> | null}`, the Mac's form; `tab.call evaluate` answers the v1
+`{"result": <JSON text> | null}`. A reply with neither field is a bad reply. `DesktopEngine::evaluate_js` reads either, parses the JSON text exactly once and
+never parses a string result again, so a page that returns the string `"{\"n\":2}"` gets that string back, not an
+object. A `result` or `json` that is neither a string nor `null` is a bad reply.
+
+| Op | Verb | Payload (beyond `op`) | Desktop reply | Mac reply, where it differs | Serves |
+|---|---|---|---|---|---|
+| every `EngineQuery` (`chromiumVersion`, `keepAliveState`, `pictureInPictureCloses`, `videoUpscalingState`, `desktopCaptureAudio`, `pagesPickDisplayMedia`, `isTracing`, `testExternalLaunches`, `testChooserEvents`) | `engine.op` | none | the value | | `query` |
+| every `GlobalCommand` except the two below (`resolvePermission`, `resolveExtensionInstall`, `resolveExternalApp`, `selectDevice`, `deviceChooserAction`, `startCasting`, `stopCasting`, `closeCastDialog`, `terminateCastRoute`, `allowDesktopCapture`, `setPagesPickDisplayMedia`, `setAutoPictureInPicture`, `setVideoUpscaling`, `setVideoUpscalingTestConditions`, `reservedShortcutsChanged`, `askBeforeTerminating`) | `engine.op` | the command's fields (`tab` as a key) | `{ok: true}` | `null` | `global` and its `resolve_*`/cast/capture wrappers |
+| `resolveCloseWithDownloads` | `engine.op` | `request` (decimal string), `closeAnyway` | `{ok: true, pending}`: `pending` is whether that confirmation was still waiting | a bare bool, the same `pending` | `resolve_close_with_downloads` |
+| `answerTerminate` | `engine.op` | `quit`, `attempt` (decimal string; see [Shutdown](#shutdown)) | `{ok: true, current}`: `current` is whether `attempt` was the open quit | `null`; the Mac has no attempt | `answer_terminate_attempt` (desktop refuses `answer_terminate`, which names no attempt) |
+| `setPageScript` | `engine.op` | `script` (string or null) | `{ok: true}` | `null` | `set_page_script` |
+| `beginTracing` | `engine.op` | none | `{started}` | | `begin_tracing` |
+| `endTracing` | `engine.op` | `keep` | `{path}`: the trace file, or `null` | | `end_tracing` |
+| `holdTabsForCli` | `engine.op` | `holds: [{tab, until, live}]` | `CliHoldsKept`: `{kept, marked}` | | `hold_tabs_for_cli` |
+| every `ProfileCommand` (`release`, `setFlag`, `unloadComponentExtension`, `warmSpareRenderer`, `holdNavigationsUntilRulesetsOf`, `releaseNavigationHold`, `releaseNavigationHoldReady`, `watchCastRoutes`) | `profile.op` | the command's fields | `{ok: true}` | `null` | `profile_command` |
+| `offTheRecord` | `profile.op` | none | `{profile}`: the private profile's directory name | `{profile}` as an `EngineProfileId` number | `off_the_record_profile` |
+| `delete` | `profile.op` | none | `{deleted}` | | `delete_profile` |
+| `info` | `profile.op` | none | `ProfileInfo` | | `profile_info` |
+| `loadComponentExtension` | `profile.op` | `path` | `{id}`: the extension id, or `null` | a bare string or `null` | `load_component_extension` |
+| `sleepIdleProfile` | `profile.op` | `tabs` (keys) | `{reason}`: why it stayed awake, or `null` when it slept | a bare string or `null` | `sleep_idle_profile` |
+| `unloadIdleProfile` | `profile.op` | none | `{outcome}`: the outcome string | a bare string | `unload_idle_profile` |
+| `fetchIcon` | `profile.op` | `url, maxBytes` | `{data}`: the icon's bytes as base64, or `null` for none | raw bytes through the binary completion | `fetch_icon` |
+| `clearBrowsingData` | `profile.op` | `types, sinceMs` | `{ok: true}` | `{}` | `clear_browsing_data` |
+| every `WindowCommand` (`activateTab`, `placeTab`, `setActiveProfile`, `prepareProfile`, `showInactive`, `setActedFullScreen`, `setInternal`, `setAutomation`, `close`) | `window.op` | the command's fields (`tab` as a key, `profile` as a name) | `{ok: true}` | `null` | `window_command` (the parts `tab.show`/`tab.close` don't cover) |
+| `openExtensionView` | `window.op` | `url, profile, kind, key` | `{tab}`: the Chromium tab id as an int32, or `null` when nothing opened | a bare `EngineTabId` or `null` | `open_extension_view` |
+| `restoreTab` | `window.op` | `state, profile, foreground, key` | `{tab}` as above, or `null` | a bare `EngineTabId` or `null` | `restore_tab` |
+| `duplicateTab` | `window.op` | `source` (key), `profile, foreground, key` | `{tab}` as above, or `null` | a bare `EngineTabId` or `null` | `duplicate_tab` |
+| `chromeWindowId` | `window.op` | `profile` | `{id}`: the int32 Chrome window id | a bare number | `chrome_window_id` |
+| `executeChromeCommand` | `window.op` | `command, profile` | `{ran}`: whether the command ran | a bare bool | `execute_chrome_command` |
+| every `TabCommand` not in `tab.call` (`setZoom`, `loadIfNeeded`, `closeDevTools`, `callPage`, `callFrame`, `grantUserActivation`, `deliverHeldPageMessages`, `exitPictureInPicture`, `exitFullscreen`, `exitExclusiveAccess`, `resolvePasswordPrompt`, `resolveAutofillPrompt` (`promptId` as a decimal string), `setPageBackgroundColor`, `setPageColor`, `setContentsBackgroundColor`, `noteInShownSlot`, `setTemporary`, `setTemporarySource`, `executeJavaScript` with `frame`) | `tab.op` | the command's fields | `{ok: true}` | `null` | `tab_command` |
+| every `TabAction` (`discard`, `unloadKeepingHistory`, `showCastDialog`, `showAutofillSuggestions`, `stopCapture`, `hasLiveFrame`, `executeChromeCommand`, `shareThisTabInsteadFor`, `openPopupWindow`) | `tab.op` | the action's fields (`capturer`/`opener` as keys, `home` as a `windowHandle` string) | a bare `true`/`false` | | `tab_action` |
+| `info` | `tab.op` | none | `TabInfo` | | `tab_info` (the app keeps its own copy from events; this re-syncs) |
+| `passwordPrompt` / `autofillPrompt` | `tab.op` | none | the prompt or `null` | | `password_prompt`, `autofill_prompt` |
+| `sleepIfUnused` | `tab.op` | `seconds` | `{keptBy}`: the int32 reasons it stayed awake, `[]` when it slept, `[-1]` for a closed or discarded tab | a bare array | `sleep_if_unused` |
+| `wakeIfSleeping` | `tab.op` | none | a bare bool | | `wake_if_sleeping` |
+| `executeExtensionAction` | `tab.op` | `extensionId` | a bare outcome string (`"none"` when nothing ran) | | `execute_extension_action` |
+| `actionStates` | `tab.op` | `ids` | an object from extension id to `ExtensionActionState` (`ExtensionActionStates`); ids with no action are left out | | `extension_action_states` |
+| `sidePanelUrl` | `tab.op` | `extensionId` | a bare URL string or `null` | | `side_panel_url` |
+| `evaluate` | `tab.op` | `code` | `{json}`: JSON text or `null` | | `evaluate_js` |
+| `askBeforeLeaving` | `tab.op` | none | `{leave}` | | `ask_before_leaving` |
+| `enterPip` | `tab.op` | `clickTime` | `PipEntry`: `{route, opened}` | | `enter_pip` |
+| `coverPage` | `tab.op` | `keepShape` | `{covered, cover}`: `cover` as a decimal string, `"0"` when not covered | `cover` as a number | `cover_page` |
+| `uncoverPage` | `tab.op` | `cover` (decimal string), `fade` | `{ok: true}` | `null` | `uncover_page` |
+| `devToolsCall` | `tab.op` | `method, params, timeoutSeconds` | `{result}` | | `devtools_call` |
+| `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout`: `{devTools, page}` rects | | `devtools_layout` |
+| `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or `null` | not on the Mac | `native_view_handle`, `devtools_view_handle` |
 
 Saving a password the user edited (`resolve_password_prompt` with a password, the Mac's `ardia_bridge_tab_password`)
 never goes through a host verb. It uses `engineCall("ac_tab_resolve_password", profile, {"key", "action",
@@ -408,17 +561,82 @@ only the ids change form: `DesktopShared::deliver_bridge` rewrites `key` → `ta
 changes:
 
 - An event naming a tab key, window handle or profile name the app doesn't know is dropped. A profile name is only
-  looked up, never minted: profiles come from the app's `load_profile`.
+  looked up, never minted: profiles come from the app's `load_profile`. The same holds for `tab.opened`: an offer in
+  a profile the app never loaded, or whose `profile` isn't a string, is dropped (absent or `null` means the default
+  profile, `""`), and adopting an offer never mints a profile.
+- Ids in one event must belong together. When an event names a tab key and a window handle, the tab must be in that
+  window, or in the window it is being moved to while that `tab.create {key}` is in flight; when it names a tab key and a profile, the tab must be in that profile; a `tab.opened` offer's `opener`
+  must be in the offer's profile. Otherwise the event is dropped (`devToolsChanged`, `passwordPrompt` and
+  `autofillPrompt` carry a tab and a window; `extensionInstallPrompt` a tab and a profile).
 - A numeric `tab` or `window` the engine sends itself is ignored, so an engine-side id never names an app tab.
-- A `DECIMAL_ID_FIELDS` string that isn't a decimal `u64` drops the event.
+- A 64-bit field that isn't a number or a decimal string, or a typed payload that doesn't decode, drops the event
+  ([Names on the wire](#names-on-the-wire)).
+- **Size.** No event payload, on any topic, is over `MAX_HOST_EVENT_BYTES` (4 MiB). The sink trampoline scans at most
+  that many bytes for the terminating NUL; a longer payload is dropped there, before it is copied or parsed.
+- **Prompts.** A prompt-carrying event (`permissionRequest`, `extensionInstallPrompt`, `deviceChooser`,
+  `castDialog`, `passwordPrompt`, `autofillPrompt`, `externalApp`, `confirmCloseWithDownloads`) over
+  `MAX_PROMPT_EVENT_BYTES` (64 KiB) is dropped, and so is a `tab.opened` offer over `MAX_OFFER_EVENT_BYTES`
+  (2 MiB, Chromium's URL limit, plus 64 KiB). Both limits apply before the payload is copied: the sink trampoline
+  measures the C string without copying it, and for a large `bridge` event it reads the top-level `event` name
+  with a byte scan that skips nested objects and string contents (`admits`). A `bridge` event over 64 KiB gets the
+  4 MiB limit only when that scan finds a plain name that isn't a prompt (the last top-level `event`, as the decoder
+  reads it) and no top-level key is escaped, so an oversized prompt is never copied or parsed, however its name is
+  written. The prompts the ledger can replay (permissions, extension installs,
+  device choosers, cast dialogs, offers) count toward each subscriber's byte budget; they are never dropped one at a
+  time, but a queue whose bytes pass four times its budget drops everything and resyncs, and the resync replays
+  them from the ledger. Password and autofill prompts have no ledger entry; they count toward the budget like
+  any prompt and are dropped with the rest. A resync instead asks the engine for each bound tab's open password and
+  autofill prompt (`password_prompt`, `autofill_prompt`) and shows or clears it from the answer, so a lost open or
+  close can't leave the prompt out of step. The app answers a password prompt with the prompt it shows
+  (`resolve_shown_password_prompt`), and `DesktopEngine` refuses the answer, sending nothing, when the prompt it
+  recorded for the tab is another one: the page replaced it before the app heard. Each decoded `passwordPrompt` gets
+  a per-tab `generation` field (`PASSWORD_PROMPT_GENERATION`, overwriting any the host sent), so a replacement that
+  looks the same still differs from the prompt the app shows. The generation travels with the click: the UI's
+  `PasswordAsk` and `Msg::Password` carry the generation of the prompt they drew, and the app answers nothing when
+  its prompt for the tab has another generation (a replacement it heard of after the frame that took the click). `DesktopEngine` answers from the last `passwordPrompt` and
+  `autofillPrompt` it decoded for each tab, which it records as the event passes through, ahead of the queue, and
+  forgets once the host accepts the app's answer, unless a newer prompt replaced it meanwhile, even one identical to it, since each decoded `passwordPrompt` counts as new (`tab.op resolvePasswordPrompt` / `resolveAutofillPrompt`, an inline
+  call answering `{"ok": true}`, `promptId` as a decimal string); a refused answer keeps it for the next resync, and
+  the app keeps it on screen to answer again. An engine that can't answer leaves the prompt as it was. Password and autofill prompts are never dropped one at a time
+  by the soft byte budget, only by the hard limit, whose resync re-reads them. The ledger itself holds at most `OPEN_PROMPT_BYTES` (16 MiB) of prompts, evicting the
+  oldest evictable ones past it.
+- **Unanswered confirmations.** At most `PENDING_CONFIRMATION_LIMIT` (16) `confirmCloseWithDownloads` requests wait
+  for an answer at once. A new request past that waits, in arrival order, and is published as soon as a slot frees (an answer the host
+  accepts, or a closed window; a hard drop keeps the ledger, so a replayed confirmation holds its slot until it is
+  answered); an update to a request already open still arrives, and one to a
+  request still waiting replaces it. A waiting request whose window closes is never published and frees its waiting place at once. At most
+  `WAITING_CONFIRMATION_LIMIT` (256) requests for open windows wait; past that a new one is dropped and counted. That
+  limit is the input bound against a host that floods requests: a request dropped there gets no answer from the app.
+  Answering one (`resolve_close_with_downloads`, sent as `engine.op resolveCloseWithDownloads` with `request` as a
+  decimal string, inline) frees its slot once the host answers `{"ok": true, ...}`; a refusal keeps the request
+  open in the ledger. The app then shows the question again, through the shell rather than on the same stack, when
+  a person chose the answer (not a dialog that closed unanswered or a fallback with no window) and the ledger still
+  holds the request; an automatic answer (a hidden instance, or a
+  quit whose downloads were already confirmed) waits for the next resync. A repeat of a request whose question is
+  on screen (an update or a resync's replay) never opens a second dialog, so a replaced dialog can't answer for it,
+  and a request the engine already took an answer for (an update queued behind it) is never asked again: the app
+  keeps the last 64 answered request ids, since the ledger can't say (it may not hold a request at its bound). An answer to a
+  request that isn't open is not sent. Under that, the event bus's
+  prompt ledger holds at most `OPEN_PROMPT_LIMIT` (256) open prompts plus the open quit on every platform: it evicts the oldest prompt
+  that may be asked again, and when only confirmations are left it doesn't hold a new confirmation for a resync
+  instead of growing. The open quit is always held.
 
-Each event goes on exactly one topic. These names are dropped on `bridge`:
+Every message dropped by these checks, and every answer to a quit or confirmation that already ended, is counted:
+per engine (`DesktopEngine::rejected_host_input`) and in the `usage_counts.engine_host_input_rejected` telemetry
+count, which the app counts at the moment of the drop (`desktop::count_rejected_host_input_with`) under the consent
+scope in force there: a drop during an engine event counts under that event's scope, and a drop inside a host call
+the app made counts under the scope of the app work that made the call. Only the count is sent, never the message. An event naming a tab key, window or profile the app doesn't know
+is dropped without counting: a tab that just closed makes that ordinary.
+
+Each event goes on exactly one topic, and each has one source. These names are dropped on `bridge`:
 
 - `TAB_TOPIC_EVENTS`, the tab state the app derives from the `tab` topic, so it has one source: `title`, `url`,
   `loading`, `progress`, `navigationState`, `committed`, `themeColor`, `zoom`, `audio`, `favicon`, `statusText`,
   `findMatches`, `failLoad`, `rendererGone`, `security`, `focus`, `discarded`, `becameDownload`, `popupBlocked`,
   `unresponsive`, `responsive`, `fullscreen`, and the app-driven `tabInserted`, `tabRemoved`, `tabActivated`,
   `willClose`. `shownTitle` has no `tab` counterpart, so it stays on `bridge`.
+- `APP_OWNED_EVENTS`: `started`. `DesktopEngine::run_with_args` publishes `Started` itself, so the engine's copy
+  would be a second one.
 - `MAC_ONLY_EVENTS`: `windowCreatedByEngine` and `windowClosed`, because on desktop the app creates and closes every
   window, and the scroll pair `scrollAck` and `overscroll` (see Open questions). A page that opens a new window
   arrives as a `tab.opened` offer with `window: true` (plus `popup` for a sized popup). The app makes a GPUI window,
@@ -455,7 +673,7 @@ Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and `MAC_ONLY
 
 | Group | Names | `EngineEvent` |
 |---|---|---|
-| Lifecycle | `started`, `willShutDown`, `quitCancelled` | `Started`, `WillShutDown`, `QuitCancelled` |
+| Lifecycle | `willShutDown`, `quitCancelled` (`started` is the app's own on desktop) | `WillShutDown`, `QuitCancelled` |
 | Permissions | `permissionRequest`, `permissionDismissed`, `mediaAccess` | `PermissionRequested`, `PermissionDismissed`, `MediaAccessChanged` |
 | Extensions | `extensionSidePanel`, `extensionActionPopup`, `extensionActionShortcut`, `extensionInstallPrompt`, `extensionInstallFailed` | the same names in `EngineEvent` |
 | Devices and cast | `deviceChooser`, `castDialog`, `castRoutes` | `DeviceChooser`, `CastDialog`, `CastRoutes` |
@@ -478,8 +696,9 @@ typedef void (*ArdiaEngineAsk)(void *context, const char *questionJson, ArdiaEng
 
 The engine calls `ask` on the UI thread with `{"question": <name>, ...}` (ids in desktop form). The app calls
 `answer(answerContext, json)` at most once **before `ask` returns**; the `answer` pointer is dead after that. No
-answer, or no handler, means the engine's default (the Mac's `-1`/`null`). The answer is the JSON value the Mac's
-`HostPolicy` returns: `true`/`false` for the yes/no questions, an object for the rest.
+answer, or no handler, means the engine's default (the Mac's `-1`/`null`). An answer that isn't the JSON type its
+row names is treated as no answer. The answer is the JSON value the Mac's `HostPolicy` returns: `true`/`false` for
+the yes/no questions, and the schemas below for the rest.
 
 | Question | Answer | `HostPolicy` method |
 |---|---|---|
@@ -490,8 +709,9 @@ answer, or no handler, means the engine's default (the Mac's `-1`/`null`). The a
 | `extensionActionPopup`, `extensionActionShortcut` | bool | `takes_extension_popup`, `takes_extension_shortcut` |
 | `holdsTerminate` | bool | `holds_terminate` |
 | `validateMenuItem` | bool | `menu_item_enabled` |
-| `armedFilePanel` | the panel answer | `armed_file_panel` |
-| `contextMenuItems`, `runContextMenu` | the items / the choice | `context_menu_items`, `run_context_menu` |
+| `armedFilePanel` (asked with `window`, `save`, `multiple`, `files`, `message`, `accessory`, `name`) | `null` when no panel is armed, and the engine shows its own; `{"handled": true, "paths": [string]}` to answer the panel with those paths, `"paths": []` to cancel it. Any other value counts as `null`. | `armed_file_panel` (`ArmedPanel::to_answer`) |
+| `contextMenuItems` (asked with `tab`, `on`: `"selection"` or `"page"`, and `value`: the selected text or the page URL) | an array of `{"id": string, "title": string}` items the engine adds to its menu; an item missing either string is skipped, and `[]` or anything that isn't an array adds nothing | `context_menu_items` |
+| `runContextMenu` (asked with `tab` and the engine's `menu`, `{items, ...}`) | an object to run in place of the engine's menu, or `null` to let the engine run its own (what the app answers today) | `run_context_menu` |
 
 ## What changed in Rust with this doc
 
@@ -504,8 +724,15 @@ answer, or no handler, means the engine's default (the Mac's `-1`/`null`). The a
   engine sends).
 - `bridge_event.rs`: the Mac decoder moved out of `macos/` unchanged, with `decode_bridge_value`,
   `TAB_TOPIC_EVENTS`, `MAC_ONLY_EVENTS` and `DECIMAL_ID_FIELDS` added.
+- The post-merge review (#5362): transports cancel their own service waiters at teardown (`abi::call_service_for`,
+  `PendingRequests::cancel_owned`); bridge events and offers whose ids don't belong together are dropped; the
+  per-event wire limit, the unanswered-confirmation limit and the bounded prompt ledger; quit attempts in the ledger
+  and in `answerTerminate`; 64-bit fields read as numbers or decimal strings per field, and typed payloads that
+  don't decode drop their event; `evaluate` reads both reply forms; `tab.create` and `tab.show` successes are
+  checked; `started` has one source; `ARDIA_CALL` and the header's layout asserts; and the drop counter
+  (`desktop::count_rejected_host_input_with`, which the app points at `usage_counts.engine_host_input_rejected`).
 
-Not yet: the `op` verbs in `DesktopEngine` (they follow the engine work), the app exports in `boot.rs` (after #5074),
+Not yet: the `op` verbs in `DesktopEngine` beyond `answerTerminate` and `resolveCloseWithDownloads` (they follow the engine work), the app exports in `boot.rs` (after #5074),
 and removing `loader.rs`'s `ardia_engine_api` lookup, which looks for an engine table no engine exports. With the app
 loaded by the engine, the app never looks for the engine; `boot.rs` drops `standalone_engine` for the app-entry path.
 

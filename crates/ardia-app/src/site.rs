@@ -137,6 +137,7 @@ pub fn autofill_ask(prompt: &ardia_engine::AutofillPrompt) -> AutofillAsk {
 
 pub fn password_ask(prompt: &ardia_engine::PasswordPrompt) -> PasswordAsk {
     PasswordAsk {
+        generation: prompt.generation(),
         origin: prompt.origin.clone(),
         username: prompt.username.clone(),
         usernames: prompt.usernames.clone(),

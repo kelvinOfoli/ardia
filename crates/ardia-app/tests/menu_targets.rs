@@ -198,3 +198,56 @@ fn a_close_aimed_at_a_tab_closes_it_even_while_the_command_bar_is_open() {
             .open
     );
 }
+
+#[test]
+fn close_tab_with_a_peek_open_closes_the_peek_unless_a_tab_is_named() {
+    let h = Harness::new();
+    let window = h.window();
+    let other = h.open(&window, "https://other.example/");
+    let under = h.open(&window, "https://under.example/");
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: under.clone() })
+        .unwrap();
+    let open_peek = || {
+        h.app
+            .dispatch_action(Action::OpenPeek {
+                window: window.clone(),
+                url: "https://peeked.example/".into(),
+                source: None,
+            })
+            .unwrap();
+        h.pump();
+        assert!(
+            h.app
+                .store()
+                .snapshot()
+                .shown_peek(window.as_str())
+                .is_some()
+        );
+    };
+
+    open_peek();
+    h.app.run_command("closeTab", None).unwrap();
+    h.pump();
+    let state = h.app.store().snapshot();
+    assert!(
+        state.shown_peek(window.as_str()).is_none(),
+        "the menu's Close Tab closes the Peek"
+    );
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "the tab under it stays"
+    );
+
+    open_peek();
+    h.app
+        .answer_control(
+            "run",
+            &json!({ "command": "closeTab", "tab": other.as_str() }),
+        )
+        .unwrap();
+    h.pump();
+    let state = h.app.store().snapshot();
+    assert!(state.tab(other.as_str()).is_none(), "the named tab closes");
+    assert!(state.tab(under.as_str()).is_some());
+}

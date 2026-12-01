@@ -196,11 +196,11 @@ fn unhex(text: &str) -> Option<String> {
     String::from_utf8(bytes?).ok()
 }
 
-pub fn mac_id(origin: &str, tag: &str, wire: &str) -> String {
+pub fn mac_id(profile: &str, origin: &str, tag: &str, wire: &str) -> String {
     if tag.is_empty() {
         format!("web:{wire}")
     } else {
-        format!("web:{origin}#{tag}")
+        format!("web:{}|{origin}#{tag}", hex(profile))
     }
 }
 
@@ -425,11 +425,12 @@ pub fn write_icon_file(id: &str, png: &[u8]) -> Option<PathBuf> {
     if png.is_empty() {
         return None;
     }
-    let safe: String = id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+    use sha2::Digest as _;
+    let named: String = sha2::Sha256::digest(id.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
         .collect();
-    let file = std::env::temp_dir().join(format!("ac-notification-{safe}.png"));
+    let file = std::env::temp_dir().join(format!("ac-notification-{named}.png"));
     std::fs::write(&file, png).ok()?;
     Some(file)
 }
@@ -926,7 +927,12 @@ impl AppCoordinator {
             &note.title,
             &note.body,
         );
-        let mac = mac_id(&note.origin, &note.tag, &note.wire);
+        let mac = mac_id(
+            listed.profile_id.as_str(),
+            &note.origin,
+            &note.tag,
+            &note.wire,
+        );
         note_posted(&mac, &note.wire);
         let rich = RichNotification {
             id: mac,
@@ -1327,8 +1333,22 @@ mod tests {
 
     #[test]
     fn ids_follow_the_old_scheme() {
-        assert_eq!(mac_id("https://a.com", "t", "w"), "web:https://a.com#t");
-        assert_eq!(mac_id("https://a.com", "", "w"), "web:w");
+        assert_eq!(mac_id("work", "https://a.com", "", "w"), "web:w");
+        assert_eq!(
+            mac_id("work", "https://a.com", "t", "w1"),
+            mac_id("work", "https://a.com", "t", "w2"),
+            "a tag replaces the site's earlier notification in the same profile"
+        );
+        assert_ne!(
+            mac_id("work", "https://a.com", "t", "w"),
+            mac_id("home", "https://a.com", "t", "w"),
+            "one profile's tag never replaces another profile's notification"
+        );
+        assert_ne!(
+            mac_id("work", "https://a.com", "t", "w"),
+            mac_id("work", "https://b.com", "t", "w")
+        );
+        assert!(mac_id("work", "https://a.com", "t", "w").starts_with("web:"));
         let tab = TabId::from("tab-mw-1");
         let wire = page_wire_id(&tab, "3");
         assert!(wire.starts_with("wk-n"));
@@ -1452,8 +1472,22 @@ mod tests {
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(&wide)
         );
-        let file = icon_file(&format!("web:x{}", std::process::id()), &uri).unwrap();
-        assert!(file.to_string_lossy().ends_with(".png"));
+        let id = format!("web:work|https://a.com#t{}", std::process::id());
+        let file = icon_file(&id, &uri).unwrap();
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.ends_with(".png"));
+        assert!(
+            !name.contains("a-com") && !name.contains("work"),
+            "the icon's file name doesn't spell out the site or profile: {name}"
+        );
+        let slashed = icon_file("web:a/b", &uri).unwrap();
+        let dashed = icon_file("web:a-b", &uri).unwrap();
+        let _ = std::fs::remove_file(&slashed);
+        let _ = std::fs::remove_file(&dashed);
+        assert_ne!(
+            slashed, dashed,
+            "two notifications never share an icon file"
+        );
         let made = image::load_from_memory(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!((made.width(), made.height()), (ICON_SIDE, ICON_SIDE));
         let _ = std::fs::remove_file(file);

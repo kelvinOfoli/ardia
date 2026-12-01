@@ -59,7 +59,7 @@ export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geo
         <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={roles} paintedAs={`deck:${tab.id}`} />
       </Animated.View>
       <Animated.View testID="deckCardBarBand" pointerEvents="none" style={[deckCardStyles.band, { height: bar.height, backgroundColor: tone.bottom ?? theme.canvas }, bandStyle]} />
-      {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+      {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={materialShape.large} /> : null}
     </>
   );
   const shadowStyle = useAnimatedStyle(() => ({ elevation: placed.value.growing ? 0 : MATERIAL_DECK.cardElevation }));

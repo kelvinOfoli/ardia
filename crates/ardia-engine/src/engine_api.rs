@@ -280,10 +280,12 @@ mod tests {
         &HEADER[start..end]
     }
 
+    const CALL: &str = "(ARDIA_CALL *";
+
     fn c_field(declaration: &str) -> (String, usize) {
         let declaration = declaration.trim();
-        if let Some(open) = declaration.find("(*") {
-            let rest = &declaration[open + 2..];
+        if let Some(open) = declaration.find(CALL) {
+            let rest = &declaration[open + CALL.len()..];
             let name = &rest[..rest.find(')').expect("a function pointer closes its name")];
             return (name.trim().to_owned(), size_of::<usize>());
         }
@@ -385,10 +387,45 @@ mod tests {
         );
     }
 
+    fn c_pointee(base: &str) -> String {
+        match base {
+            "char" => "char".into(),
+            "void" => "void".into(),
+            "wchar_t" => "wchar".into(),
+            named if named.starts_with("Ardia") => named.into(),
+            other => panic!("teach the signature test the C pointee {other}"),
+        }
+    }
+
+    fn c_callback(name: &str) -> String {
+        let marker = format!("{CALL}{name})");
+        let line = HEADER
+            .lines()
+            .find(|line| line.starts_with("typedef ") && line.contains(&marker))
+            .unwrap_or_else(|| panic!("the header declares the callback {name}"));
+        let declaration = line
+            .trim()
+            .strip_prefix("typedef ")
+            .unwrap()
+            .trim_end_matches(';');
+        let (ret, params) = c_signature(declaration);
+        format!("fn({})->{ret}", params.join(","))
+    }
+
     fn c_class(token: &str) -> String {
         let token = token.trim();
-        if token.contains('*') {
-            return "ptr".into();
+        if let Some(star) = token.find('*') {
+            let before = token[..star].trim();
+            let depth = token.matches('*').count();
+            let (constant, base) = match before.strip_prefix("const ") {
+                Some(base) => (true, base.trim()),
+                None => (false, before),
+            };
+            return format!(
+                "{} ptr{depth} {}",
+                if constant { "const" } else { "mut" },
+                c_pointee(base)
+            );
         }
         let words: Vec<&str> = token.split_whitespace().collect();
         let ty = match words.as_slice() {
@@ -401,18 +438,48 @@ mod tests {
             "uint32_t" => "u32".into(),
             "int32_t" | "int" => "i32".into(),
             "uint64_t" => "u64".into(),
-            callback if callback.starts_with("ArdiaEngine") => "fn".into(),
+            callback if callback.starts_with("ArdiaEngine") => c_callback(callback),
             other => panic!("teach the signature test the C type {other}"),
         }
     }
 
+    fn rust_pointee(path: &str) -> String {
+        let last = path.trim().rsplit("::").next().unwrap_or(path);
+        match last {
+            "i8" | "u8" | "c_char" => "char".into(),
+            "c_void" => "void".into(),
+            named if named.starts_with("Ardia") => named.into(),
+            other => panic!("teach the signature test the Rust pointee {other}"),
+        }
+    }
+
+    fn rust_pointer(token: &str) -> Option<(bool, usize, String)> {
+        let (constant, rest) = if let Some(rest) = token.strip_prefix("*const ") {
+            (true, rest)
+        } else {
+            (false, token.strip_prefix("*mut ")?)
+        };
+        Some(match rust_pointer(rest.trim()) {
+            Some((inner, depth, base)) => (inner, depth + 1, base),
+            None => (constant, 1, rust_pointee(rest)),
+        })
+    }
+
     fn rust_class(token: &str) -> String {
         let token = token.trim();
+        if let Some((constant, depth, base)) = rust_pointer(token) {
+            return format!(
+                "{} ptr{depth} {base}",
+                if constant { "const" } else { "mut" }
+            );
+        }
         match token {
             "" | "()" => "()".into(),
             "u32" | "i32" | "u64" => token.into(),
-            pointer if pointer.starts_with('*') => "ptr".into(),
-            callback if callback.contains("fn(") => "fn".into(),
+            callback if callback.contains("fn(") => {
+                let (ret, params) = rust_signature(callback);
+                format!("fn({})->{ret}", params.join(","))
+            }
             other => panic!("teach the signature test the Rust type {other}"),
         }
     }
@@ -438,7 +505,9 @@ mod tests {
     }
 
     fn c_signature(declaration: &str) -> (String, Vec<String>) {
-        let open = declaration.find("(*").expect("a function pointer");
+        let open = declaration
+            .find(CALL)
+            .unwrap_or_else(|| panic!("{declaration} pins its calling convention with ARDIA_CALL"));
         let ret = c_class(&declaration[..open]);
         let after_name = open + declaration[open..].find(")(").expect("a parameter list") + 2;
         let params = &declaration[after_name..declaration.rfind(')').unwrap()];
@@ -455,6 +524,10 @@ mod tests {
             .strip_prefix("core::option::Option<")
             .and_then(|rest| rest.strip_suffix('>'))
             .unwrap_or(type_name);
+        assert!(
+            inner.contains("extern \"C\" fn("),
+            "{type_name} uses the C calling convention"
+        );
         let open = inner.find("fn(").expect("a Rust fn type") + 3;
         let mut depth = 1;
         let mut close = open;
@@ -506,7 +579,7 @@ mod tests {
         let declarations: Vec<&str> = struct_body("ArdiaEngineApi")
             .split(';')
             .map(str::trim)
-            .filter(|declaration| declaration.contains("(*"))
+            .filter(|declaration| declaration.contains('(') && declaration.contains('*'))
             .collect();
         assert_eq!(
             declarations.len(),
@@ -515,8 +588,8 @@ mod tests {
         );
         for (declaration, (name, rust)) in declarations.iter().zip(fields) {
             assert!(
-                declaration.contains(&format!("(*{name})")),
-                "{name} is in order"
+                declaration.contains(&format!("{CALL}{name})")),
+                "{name} is in order and pins ARDIA_CALL"
             );
             assert_eq!(
                 c_signature(declaration),
@@ -549,7 +622,7 @@ mod tests {
             ),
         ];
         for (name, rust) in typedefs {
-            let marker = format!("(*{name})");
+            let marker = format!("{CALL}{name})");
             let line = HEADER
                 .lines()
                 .find(|line| line.starts_with("typedef ") && line.contains(&marker))
@@ -571,9 +644,58 @@ mod tests {
     fn the_signature_check_catches_a_narrowed_parameter() {
         assert_ne!(
             c_signature(
-                "int32_t (*postTask)(uint32_t delayMicroseconds, ArdiaEngineTask task, void *context)"
+                "int32_t (ARDIA_CALL *postTask)(uint32_t delayMicroseconds, ArdiaEngineTask task, void *context)"
             ),
             rust_signature(std::any::type_name::<PostTaskFn>())
+        );
+    }
+
+    #[test]
+    fn the_signature_check_tells_callbacks_and_pointers_apart() {
+        let post_task = rust_signature(std::any::type_name::<PostTaskFn>());
+        for drifted in [
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineReply task, void *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineFdReady task, void *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, void *task, void *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineTask task, const char *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineTask task, const void *context)",
+            "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineTask task, void **context)",
+        ] {
+            assert_ne!(c_signature(drifted), post_task, "{drifted}");
+        }
+        assert_eq!(
+            c_signature(
+                "int32_t (ARDIA_CALL *postTask)(uint64_t delayMicroseconds, ArdiaEngineTask task, void *context)"
+            ),
+            post_task
+        );
+        assert_ne!(
+            c_class("const ArdiaEngineDisplay *"),
+            rust_class("*const ardia_engine::engine_api::ArdiaEngineWindowSurface")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "pins its calling convention")]
+    fn a_function_pointer_without_ardia_call_is_refused() {
+        c_signature("void (*unwatchFd)(uint64_t watch)");
+    }
+
+    #[test]
+    fn every_function_pointer_in_the_header_pins_the_calling_convention() {
+        for line in HEADER.lines() {
+            if line.contains("(*") {
+                panic!("{line} declares a function pointer without ARDIA_CALL");
+            }
+        }
+        assert_eq!(
+            HEADER.matches(CALL).count(),
+            ENGINE_API_FIELDS
+                .iter()
+                .filter(|field| field.c_name != "version" && field.c_name != "size")
+                .count()
+                + 12,
+            "every table field and every typedef pins ARDIA_CALL"
         );
     }
 
@@ -663,11 +785,11 @@ mod tests {
     #[test]
     fn the_header_declares_every_app_entry_point() {
         for typedef in [
-            "typedef uint32_t (*ArdiaAppAbiVersionFunction)(void);",
-            "typedef int32_t (*ArdiaAppStartFunction)(const ArdiaEngineApi *engine);",
-            "typedef int32_t (*ArdiaAppPreTranslateFunction)(const void *message);",
-            "typedef void (*ArdiaAppStopFunction)(void);",
-            "typedef const char *(*ArdiaAppStartFailureTextFunction)(void);",
+            "typedef uint32_t (ARDIA_CALL *ArdiaAppAbiVersionFunction)(void);",
+            "typedef int32_t (ARDIA_CALL *ArdiaAppStartFunction)(const ArdiaEngineApi *engine);",
+            "typedef int32_t (ARDIA_CALL *ArdiaAppPreTranslateFunction)(const void *message);",
+            "typedef void (ARDIA_CALL *ArdiaAppStopFunction)(void);",
+            "typedef const char *(ARDIA_CALL *ArdiaAppStartFailureTextFunction)(void);",
         ] {
             assert!(HEADER.contains(typedef), "the header declares {typedef}");
         }

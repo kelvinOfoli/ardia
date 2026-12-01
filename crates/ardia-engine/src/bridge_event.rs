@@ -81,8 +81,11 @@ fn view(event: &Value) -> Option<ViewToken> {
     ViewToken::from_raw(event.get("view").and_then(Value::as_u64)?)
 }
 
-fn typed<T: for<'de> serde::Deserialize<'de> + Default>(event: &Value, field: &str) -> T {
-    decode(event.get(field))
+fn typed<T: for<'de> serde::Deserialize<'de> + Default>(event: &Value, field: &str) -> Option<T> {
+    match event.get(field) {
+        None | Some(Value::Null) => Some(T::default()),
+        Some(value) => T::deserialize(value).ok(),
+    }
 }
 
 pub const TAB_TOPIC_EVENTS: &[&str] = &[
@@ -121,6 +124,8 @@ pub const MAC_ONLY_EVENTS: &[&str] = &[
     "overscroll",
 ];
 
+pub const APP_OWNED_EVENTS: &[&str] = &["started"];
+
 pub const DECIMAL_ID_FIELDS: &[&str] = &["request"];
 
 pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
@@ -139,7 +144,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "quitCancelled" => EngineEvent::QuitCancelled,
         "permissionRequest" => EngineEvent::PermissionRequested {
             tab,
-            request: typed(event, "request"),
+            request: typed(event, "request")?,
         },
         "permissionDismissed" => EngineEvent::PermissionDismissed {
             request_id: text(event, "requestId"),
@@ -159,7 +164,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "extensionInstallPrompt" => EngineEvent::ExtensionInstallPrompt {
             profile,
             tab,
-            prompt: typed(event, "prompt"),
+            prompt: typed(event, "prompt")?,
         },
         "extensionInstallFailed" => EngineEvent::ExtensionInstallFailed {
             tab,
@@ -167,11 +172,11 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         },
         "deviceChooser" => EngineEvent::DeviceChooser {
             tab,
-            chooser: typed(event, "chooser"),
+            chooser: typed(event, "chooser")?,
         },
         "castDialog" => EngineEvent::CastDialog {
             tab,
-            dialog: typed(event, "dialog"),
+            dialog: typed(event, "dialog")?,
         },
         "castRoutes" => EngineEvent::CastRoutes {
             profile,
@@ -223,7 +228,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             EngineEvent::PasswordPrompt {
                 window,
                 tab,
-                prompt: typed(event, "prompt"),
+                prompt: typed(event, "prompt")?,
             }
         }
         "autofillPrompt" => {
@@ -231,7 +236,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             EngineEvent::AutofillPrompt {
                 window,
                 tab,
-                prompt: typed(event, "prompt"),
+                prompt: typed(event, "prompt")?,
             }
         }
         "showRequested" => EngineEvent::ShowRequested {
@@ -243,7 +248,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "confirmCloseWithDownloads" => EngineEvent::ConfirmCloseWithDownloads {
             window: window?,
             count: integer(event, "count"),
-            request: event.get("request").and_then(Value::as_u64)?,
+            request: wire_u64(event.get("request")?)?,
         },
         "windowClosed" => EngineEvent::WindowClosed { window: window? },
         "openUrls" => EngineEvent::OpenUrls {
@@ -404,7 +409,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         },
         "popupBlocked" => EngineEvent::PopupBlocked {
             tab,
-            popup: typed(event, "popup"),
+            popup: typed(event, "popup")?,
         },
         "preferredSize" => EngineEvent::PreferredSizeChanged {
             tab,
@@ -429,7 +434,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         },
         "pip" => EngineEvent::PipChanged {
             tab,
-            state: typed(event, "state"),
+            state: typed(event, "state")?,
         },
         "autofillSuggestions" => EngineEvent::AutofillSuggestionsShown {
             tab,
@@ -467,7 +472,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         "responsive" => EngineEvent::Responsive { tab },
         "mediaAccess" => EngineEvent::MediaAccessChanged {
             tab,
-            access: typed(event, "access"),
+            access: typed(event, "access")?,
         },
         _ => return None,
     })

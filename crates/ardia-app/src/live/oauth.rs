@@ -1,8 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ardia_state::live::{LiveError, LiveErrorKind, LiveSourceId};
-use ardia_state::{Action, NewTab, WindowId};
+use ardia_state::{Action, NewTab, TabId, WindowId};
 use base64::Engine as _;
 use serde_json::Value;
 use sha2::Digest;
@@ -15,6 +16,31 @@ pub const GOOGLE_REDIRECT: &str = "http://127.0.0.1:53682/ardia-oauth";
 const GOOGLE_SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
 const GOOGLE_WAIT: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_millis(250);
+
+pub fn is_google_redirect(url: &str) -> bool {
+    url.strip_prefix(GOOGLE_REDIRECT)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#', '/']))
+}
+
+struct AwaitedRedirect<'a> {
+    hub: &'a LiveHub,
+    tab: TabId,
+    arrived: mpsc::Receiver<String>,
+}
+
+impl<'a> AwaitedRedirect<'a> {
+    fn new(hub: &'a LiveHub, tab: TabId) -> Self {
+        let (sender, arrived) = mpsc::channel();
+        hub.google_redirects.lock().insert(tab.clone(), sender);
+        Self { hub, tab, arrived }
+    }
+}
+
+impl Drop for AwaitedRedirect<'_> {
+    fn drop(&mut self) {
+        self.hub.google_redirects.lock().remove(&self.tab);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceStart {
@@ -201,6 +227,15 @@ impl LiveHub {
         format!("{}?{query}", self.endpoints.google_auth())
     }
 
+    pub fn takes_google_redirect(&self, tab: &TabId, url: &str) -> bool {
+        is_google_redirect(url)
+            && self
+                .google_redirects
+                .lock()
+                .get(tab)
+                .is_some_and(|sender| sender.send(url.to_owned()).is_ok())
+    }
+
     pub fn connect_google(
         &self,
         window: &WindowId,
@@ -226,34 +261,40 @@ impl LiveHub {
             .ok()
             .and_then(|outcome| outcome.tab)
             .ok_or_else(|| LiveError::new(LiveErrorKind::Other, "Open a browser window first"))?;
-        let close = |store: &ardia_state::BrowserStore| {
+        let awaited = AwaitedRedirect::new(self, tab.clone());
+        let forget = || {
             if store.snapshot().tab(tab.as_str()).is_some() {
-                let _ = store.dispatch(Action::CloseTabs {
+                let _ = store.dispatch(Action::ForgetTabs {
                     tabs: vec![tab.clone()],
-                    last_closes_window: false,
                 });
             }
         };
         let started = Instant::now();
-        let address = loop {
+        let outcome = loop {
             if cancel.load(Ordering::Relaxed) {
-                close(&store);
-                return Err(signed_out("Cancelled"));
+                break Err(signed_out("Cancelled"));
             }
             if started.elapsed() > GOOGLE_WAIT {
-                close(&store);
-                return Err(signed_out("Sign-in was cancelled"));
+                break Err(signed_out("Sign-in was cancelled"));
+            }
+            match awaited.arrived.recv_timeout(POLL) {
+                Ok(address) => break Ok(address),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(signed_out("Sign-in was cancelled"));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             let snapshot = store.snapshot();
             let Some(current) = snapshot.tab(tab.as_str()) else {
-                return Err(signed_out("Sign-in was cancelled"));
+                break Err(signed_out("Sign-in was cancelled"));
             };
-            if current.url.starts_with(GOOGLE_REDIRECT) {
-                break current.url.clone();
+            if is_google_redirect(&current.url) {
+                break Ok(current.url.clone());
             }
-            std::thread::sleep(POLL);
         };
-        close(&store);
+        forget();
+        drop(awaited);
+        let address = outcome?;
         let params = query_of(&address);
         if param(&params, "state") != Some(state.as_str()) {
             return Err(signed_out("Sign-in didn't match this request"));

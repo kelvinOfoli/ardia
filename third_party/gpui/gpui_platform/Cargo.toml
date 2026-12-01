@@ -53,6 +53,15 @@ required-features = ["bench-support"]
 name = "attached_macos"
 harness = false
 
+[[test]]
+name = "attached_windows"
+harness = false
+
+[[test]]
+name = "attached_linux"
+harness = false
+required-features = ["x11"]
+
 [dependencies]
 anyhow = "1.0.86"
 gpui = { path = "../gpui", default-features = false }
@@ -68,7 +77,17 @@ objc2 = "0.6"
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGColor", "CGPath", "objc2"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSRange"] }
 raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+raw-window-handle = "0.6"
+x11rb = { version = "0.13.1", features = ["allow-unsafe-code", "xtest"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { path = "../gpui_macos", default-features = false }

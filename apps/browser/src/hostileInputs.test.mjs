@@ -56,7 +56,7 @@ const nativeRule = (source, name) => {
 const blockerSource = readFileSync(new URL("../../../packages/ardiacore/ios/ArdiaContentBlocker.mm", import.meta.url), "utf8");
 const MAC_WRITE_RULE = nativeRule(blockerSource, "savedHidingRule");
 const linuxBridge = readFileSync(new URL("../../../engine/ardiacore-linux/content-blocker/ardia-linux-bridge.js", import.meta.url), "utf8");
-const LINUX_WRITE_RULE = new RegExp(/const hidingRule = \/(.+?)\/;/.exec(linuxBridge)[1]);
+const LINUX_WRITE_RULE = new RegExp(/const savedHidingRule = \/(.+?)\/;/.exec(linuxBridge)?.[1] ?? "(?!)");
 const LINUX_NATIVE_REFUSES = /[\n\r\0]/;
 
 const HOST = "ardia-fixture.test";
@@ -93,6 +93,13 @@ test("the shared rule, the Mac write guard and the listing agree on every hostil
       const raw = `${HOST}##${selector}`;
       assert.equal(parseHidingFilter(raw) !== null, MAC_WRITE_RULE.test(raw), show(raw));
     }
+});
+
+test("the Linux bridge's write guard is the Mac's, and both agree on every hostile filter", () => {
+  assert.equal(LINUX_WRITE_RULE.source, MAC_WRITE_RULE.source);
+  for (const s of strings)
+    for (const raw of [`${HOST}##${s}`, `${HOST}##div${s}`, ...selectorShapes(s).map((selector) => `${HOST}##${selector}`)])
+      assert.equal(LINUX_WRITE_RULE.test(raw), MAC_WRITE_RULE.test(raw), show(raw));
 });
 
 test("a hiding host is only a plain lowercase hostname, whatever the page's URL holds", () => {

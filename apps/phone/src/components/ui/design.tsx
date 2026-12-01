@@ -14,6 +14,8 @@ export const designWith = (materialYou: boolean): Design => designFor(Platform.O
 
 export const currentDesign = (): Design => designWith(currentPreferences().materialYou);
 
+export const materialYouOffered = () => Platform.OS === "android";
+
 const DesignContext = createContext<Design | null>(null);
 
 export function useDesign(): Design {

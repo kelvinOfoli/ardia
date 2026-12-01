@@ -11,7 +11,7 @@ import { display } from "../../state/search/omnibox";
 import type { BrowserTab } from "../../state/tabs/tabModels";
 import { shownTone } from "../../lib/pageTone";
 import { snapshotPageTop } from "../../lib/shownSnapshots";
-import { accentGlowCss, barHeight, elevation, FadeView, Favicon, font, iPhoneOr, iconRoles, motionReportsNearEnd, MotionView, shadowCss, smoothCorners, space, Symbol, IncognitoSpecs, TabFace, tabsInk, tabsLayout, useDesign, usePageUnderBars, useTheme, isDarkColor, type MenuItem, type MotionCurve, type SymbolName } from "../ui";
+import { accentGlowCss, barHeight, concentricRadius, elevation, FadeView, Favicon, font, iPhoneOr, iconRoles, motionReportsNearEnd, MotionView, shadowCss, smoothCorners, space, Symbol, IncognitoSpecs, TabFace, tabsInk, tabsLayout, useDesign, usePageUnderBars, useTheme, isDarkColor, type MenuItem, type MotionCurve, type SymbolName } from "../ui";
 import { MenuTrigger, nativeMenus, spaceSystemImage, type MenuHandlers } from "../ui/MenuTrigger";
 import { hideArchiveCard } from "../../state/browse/archiveCard";
 import { OPENING_COVER_ID, useBrowse } from "../../state/browse/store";
@@ -327,7 +327,7 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
         {design === "original" ? <View testID="deckCardBarShade" style={[StyleSheet.absoluteFill, { backgroundColor: isDarkColor(tone.bottom ?? theme.canvas) ? tabsInk.barShadeOnDark : tabsInk.barShadeOnLight }]} /> : null}
       </Animated.View>
       {underBars && tab.snapshotFileName ? <View testID="deckCardStatusBand" pointerEvents="none" style={[styles.statusBand, { height: (g.safeTop * g.cardWidth) / g.width, backgroundColor: tone.top ?? theme.pageSurface }]} /> : null}
-      {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+      {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={g.cardCorner} /> : null}
     </>
   );
   return (
@@ -571,10 +571,10 @@ const COVER_NEAR_END_PX = 2;
 const HEADER_ROW_ROOM = 2000;
 const HEADER_TITLE_FONT: { fontSize: number; lineHeight: number } = font.footnote;
 
-export function ReceivedBadge() {
+export function ReceivedBadge({ cardCorner }: { cardCorner: number }) {
   const theme = useTheme();
   return (
-    <View style={[styles.badge, { backgroundColor: theme.spaceAccent, boxShadow: accentGlowCss(theme.spaceAccent) }]}>
+    <View style={[styles.badge, { borderRadius: concentricRadius(cardCorner, tabsLayout.receivedBadgeInset), backgroundColor: theme.spaceAccent, boxShadow: accentGlowCss(theme.spaceAccent) }]}>
       <Symbol name="laptop" size={tabsLayout.receivedBadgeGlyph} color={theme.onSpaceAccent} />
       <Text style={[styles.badgeText, { color: theme.onSpaceAccent }]}>From Your Mac</Text>
     </View>
@@ -607,7 +607,6 @@ const styles = StyleSheet.create({
     gap: space.xs,
     paddingHorizontal: space.s,
     paddingVertical: space.xs,
-    borderRadius: tabsLayout.receivedBadgeRadius,
     ...smoothCorners,
   },
   badgeText: { ...font.caption2, fontWeight: "600" },

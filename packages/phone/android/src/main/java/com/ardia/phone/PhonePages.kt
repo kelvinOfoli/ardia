@@ -134,11 +134,15 @@ object PhonePages {
         return made
     }
 
+    private val hostVisibility = HostVisibility(shown = { shared?.hostStarted() }, hidden = { shared?.hostStopped() })
+
     fun attach(activity: Activity) {
         host = WeakReference(activity)
+        hostVisibility.watch(activity as? androidx.lifecycle.LifecycleOwner)
         watchDraws(activity.window.decorView)
         if (shared == null && UpgradeGate.pending(activity)) return
         val attached = engine(activity)
+        if (hostVisibility.hostIsOffScreen) attached.hostStopped()
         actAsOldWebView(attached, activity)
         attached.attach(activity)
         attached.enterFront()
@@ -156,6 +160,7 @@ object PhonePages {
     fun detach(activity: Activity) {
         if (host?.get() === activity) {
             host = null
+            hostVisibility.watch(null)
             shared?.leaveFront()
         }
         if (drawWatched?.get() === activity.window.decorView) watchDraws(null)
@@ -218,7 +223,7 @@ object PhonePages {
         if (pageId != null && hostIsResumed()) engine.enterFront()
     }
 
-    private fun hostIsResumed(): Boolean {
+    internal fun hostIsResumed(): Boolean {
         val activity = host?.get() as? androidx.lifecycle.LifecycleOwner ?: return false
         return activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
     }

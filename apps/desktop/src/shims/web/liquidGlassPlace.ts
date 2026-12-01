@@ -26,10 +26,20 @@ export function ownOpacity(host: HTMLElement, own: Element) {
   return clamp(shown, FADED_RIM_FLOOR, 1);
 }
 
-export function fixedBehind(el: Element, own: Element) {
-  if (el.contains(own)) return false;
-  const style = getComputedStyle(el);
-  if (style.position !== "fixed") return false;
-  const z = parseInt(style.zIndex, 10);
-  return !(z > 0) && (el.compareDocumentPosition(own) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+export function inFrontOf(own: Element) {
+  const box = own.getBoundingClientRect();
+  const { position } = getComputedStyle(own);
+  const pinned = position === "fixed" || position === "sticky";
+  let passed = false;
+  return (el: Element) => {
+    if (el === own) {
+      passed = !pinned;
+      return true;
+    }
+    if (el.contains(own)) return false;
+    if (getComputedStyle(el).position === "fixed") return true;
+    return passed && overlaps(el.getBoundingClientRect(), box);
+  };
 }

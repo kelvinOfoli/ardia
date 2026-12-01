@@ -1636,11 +1636,12 @@
   {
    "id": "content-blocker-write:hideElements",
    "source": "page",
-   "guard": "hidingFilter (one line, picker grammar, 1,024 characters) in the app; savedHidingRule and querySelector in the Mac extension page; HidingRule and querySelector on Linux (the bridge's own pattern is older, #3570)",
+   "guard": "hidingFilter (one line, picker grammar, 1,024 characters) in the app; savedHidingRule and querySelector in the Mac extension page; HidingRule in the Linux layer and the Mac's savedHidingRule and querySelector in the Linux bridge",
    "checks": [
     "apps/browser/src/state/site/hiddenElements.ts#hidingFilter",
     "packages/ardiacore/ios/ArdiaContentBlocker.mm#savedHidingRule",
-    "engine/ardiacore-linux/content-blocker/ardia-linux-bridge.js#hideElements"
+    "engine/ardiacore-linux/content-blocker/ardia-linux-bridge.js#hideElements",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_site_controls.cc#HidingRule"
    ],
    "findings": [
     "A1",
@@ -2188,7 +2189,7 @@
   {
    "id": "engine-cli-page-data:snapshot",
    "source": "page",
-   "guard": "The snapshot reads each frame's accessibility tree and layout from Chromium through the tab's own untrusted DevTools session (Accessibility.getFullAXTree, DOMSnapshot.captureSnapshot), never page script, frame by frame in frame-tree order, at most 24 frames, each refused frame (DevTools policy, private profile, WebUI: CliFrameRefused) left out with everything under it, at most kMaxItems nodes: names and values are cut to 200 bytes at a UTF-8 boundary (ClippedUtf8), at most maxRefs rows and maxTextBytes of text, at most 24 frames; the DevTools answers it uses for hit tests (DOM.getNodeForLocation, DOM.describeNode, Page.getLayoutMetrics) are read field by field with types checked and only map to nodes already in the tree (PageModel::Find), coordinates past a million pixels are dropped; dismiss buttons are chosen by fixed word lists (DismissChoices), nothing the page says is run or stored beyond the tab's ref table (RefStore, at most 4000 refs, cleared of node ids on navigation). A password field and an input whose autocomplete names a card, a one-time code or a password (split on every HTML whitespace) never has its value or the text under it listed (SensitiveAutocomplete; redacted: true). A ref rebinds only inside its own frame and only to the one element there with its role and name; a main-frame navigation forgets every ref",
+   "guard": "The snapshot reads each frame's accessibility tree and layout from Chromium through the tab's own untrusted DevTools session (Accessibility.getFullAXTree, DOMSnapshot.captureSnapshot), never page script, frame by frame in frame-tree order, at most 24 frames, each refused frame (DevTools policy, private profile, WebUI: CliFrameRefused) left out with everything under it, at most kMaxItems nodes: names and values are cut to 200 bytes at a UTF-8 boundary (ClippedUtf8), at most maxRefs rows and maxTextBytes of text, at most 24 frames; the DevTools answers it uses for hit tests (DOM.getNodeForLocation, DOM.describeNode, Page.getLayoutMetrics) are read field by field with types checked and only map to nodes already in the tree (PageModel::Find), coordinates past a million pixels are dropped; dismiss buttons are chosen by fixed word lists (DismissChoices), nothing the page says is run or stored beyond the tab's ref table (RefStore, at most 4000 refs, cleared of node ids on navigation). A password field and an input whose autocomplete names a card, a one-time code or a password (split on every HTML whitespace) never has its value or the text under it listed (SensitiveAutocomplete; redacted: true), nor does a node the DOM snapshot never saw, such as one added before the accessibility read (DocRead::known). A ref rebinds only inside its own frame and only to the one element there with its role and name; a main-frame navigation forgets every ref",
    "checks": [
     "engine/chromium/src/chrome/browser/ardia/ac_cli_page_model.cc#ClippedUtf8",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_ref_store.cc#kMaxRefEntries",
