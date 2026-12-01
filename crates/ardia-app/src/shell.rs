@@ -278,21 +278,9 @@ impl Shell {
                 );
             }
             ShellEffect::ConfirmQuitWithDownloads { count, attempt } => {
-                let coordinator = self.coordinator.clone();
-                self.ask_about_downloads(
-                    None,
-                    DownloadsQuestion::new(count, true),
-                    true,
-                    cx,
-                    move |choice: DownloadsChoice| {
-                        if choice.leave {
-                            coordinator.quit_with_downloads_confirmed(attempt);
-                        } else {
-                            coordinator.quit_with_downloads_declined(attempt);
-                        }
-                    },
-                );
+                self.ask_about_quitting_with_downloads(count, attempt, cx);
             }
+            ShellEffect::DismissQuitQuestion { attempt } => dismiss_quit_question(attempt),
             ShellEffect::InstallMenu => self.menu_signature = None,
             ShellEffect::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             ShellEffect::SyntheticInput { window, steps } => {
@@ -491,6 +479,58 @@ impl Shell {
                 ShellMode::Standalone => cx.quit(),
             },
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ask_about_quitting_with_downloads(&mut self, count: u32, attempt: u64, cx: &mut App) {
+        use ardia_engine::macos::dialogs::Alert;
+        let question = DownloadsQuestion::new(count, true);
+        let parent = cx.active_window().and_then(|handle| {
+            handle
+                .update(cx, |_, window, _| {
+                    crate::library_actions::sheet_parent(window)
+                })
+                .ok()
+                .flatten()
+        });
+        let reply = Alert::confirm(
+            &question.title,
+            &question.detail,
+            &question.leave,
+            &question.keep,
+        )
+        .dismissable_as(&crate::coordinator::quit_question_tag(attempt))
+        .show(parent.as_ref());
+        let coordinator = self.coordinator.clone();
+        self.coordinator.spawn(async move {
+            match reply.await {
+                Ok(response) if response.dismissed => {
+                    log::info!("the downloads question closed because its quit ended");
+                }
+                Ok(response) if response.chose(0) => {
+                    coordinator.quit_with_downloads_confirmed(attempt)
+                }
+                _ => coordinator.quit_with_downloads_declined(attempt),
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn ask_about_quitting_with_downloads(&mut self, count: u32, attempt: u64, cx: &mut App) {
+        let coordinator = self.coordinator.clone();
+        self.ask_about_downloads(
+            None,
+            DownloadsQuestion::new(count, true),
+            true,
+            cx,
+            move |choice: DownloadsChoice| {
+                if choice.leave {
+                    coordinator.quit_with_downloads_confirmed(attempt);
+                } else {
+                    coordinator.quit_with_downloads_declined(attempt);
+                }
+            },
+        );
     }
 
     fn ask_about_downloads(
@@ -1045,6 +1085,17 @@ impl DownloadsChoice {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+fn dismiss_quit_question(attempt: u64) {
+    let tag = crate::coordinator::quit_question_tag(attempt);
+    if let Err(problem) = ardia_engine::macos::dialogs::dismiss_alert(&tag) {
+        log::warn!("the question for quit {attempt} couldn't close: {problem}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dismiss_quit_question(_: u64) {}
 
 #[cfg(target_os = "macos")]
 fn ask_without_a_window(

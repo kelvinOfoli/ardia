@@ -3435,12 +3435,27 @@ id EscapeButton(NSAlert *alert) {
 
 NSDictionary *AlertAnswer(NSAlert *alert, NSModalResponse response, NSTextField *field) {
   const NSInteger index = response - NSAlertFirstButtonReturn;
+  const bool chosen = index >= 0 && index < (NSInteger)alert.buttons.count;
   return @{
-    @"button" : index >= 0 && index < (NSInteger)alert.buttons.count ? @(index) : NSNull.null,
-    @"suppressed" : @(alert.showsSuppressionButton && alert.suppressionButton.state == NSControlStateValueOn),
+    @"button" : chosen ? @(index) : NSNull.null,
+    @"suppressed" : @(chosen && alert.showsSuppressionButton && alert.suppressionButton.state == NSControlStateValueOn),
     @"text" : field ? field.stringValue : NSNull.null,
     @"shown" : @YES,
+    @"dismissed" : @(response == NSModalResponseAbort),
   };
+}
+
+NSMutableDictionary<NSString *, NSAlert *> *DismissableAlerts() {
+  static NSMutableDictionary<NSString *, NSAlert *> *alerts = [NSMutableDictionary new];
+  return alerts;
+}
+
+bool AlertStillWanted(NSString *tag, NSAlert *alert) {
+  return !tag || DismissableAlerts()[tag] == alert;
+}
+
+void ForgetAlert(NSString *tag, NSAlert *alert) {
+  if (tag && DismissableAlerts()[tag] == alert) [DismissableAlerts() removeObjectForKey:tag];
 }
 
 NSWindow *SheetParent(void *window) {
@@ -3462,13 +3477,48 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, 
       return ARDIA_BRIDGE_OK;
     }
     if (field) alert.window.initialFirstResponder = field;
+    NSString *tag = OptStr(spec, @"tag");
+    if (tag) DismissableAlerts()[tag] = alert;
     if (NSWindow *parent = SheetParent(window)) {
-      [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) { [done finish:AlertAnswer(alert, response, field)]; }];
+      [alert beginSheetModalForWindow:parent
+                    completionHandler:^(NSModalResponse response) {
+                      ForgetAlert(tag, alert);
+                      [done finish:AlertAnswer(alert, response, field)];
+                    }];
       return ARDIA_BRIDGE_OK;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-      [done finish:AlertAnswer(alert, [alert runModal], field)];
+      const NSModalResponse response = AlertStillWanted(tag, alert) ? [alert runModal] : NSModalResponseAbort;
+      ForgetAlert(tag, alert);
+      [done finish:AlertAnswer(alert, response, field)];
     });
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_alert_dismiss(const char *tag) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!tag) Bad(@"dismissing an alert needs its tag");
+    NSString *key = @(tag);
+    NSAlert *alert = DismissableAlerts()[key];
+    if (!alert) return ARDIA_BRIDGE_OK;
+    [DismissableAlerts() removeObjectForKey:key];
+    NSWindow *shown = alert.window;
+    if (NSWindow *parent = shown.sheetParent) {
+      [parent endSheet:shown returnCode:NSModalResponseAbort];
+    } else if (NSApp.modalWindow == shown) {
+      [NSApp stopModalWithCode:NSModalResponseAbort];
+      [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                          location:NSZeroPoint
+                                     modifierFlags:0
+                                         timestamp:0
+                                      windowNumber:0
+                                           context:nil
+                                           subtype:0
+                                             data1:0
+                                             data2:0]
+               atStart:YES];
+    }
     return ARDIA_BRIDGE_OK;
   });
 }

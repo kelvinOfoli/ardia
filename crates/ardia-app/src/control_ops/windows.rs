@@ -343,7 +343,7 @@ fn close_in(
             format!("Window {w} stayed open: {UNSEEN}."),
         )));
     }
-    let reply = c.ask_warning(&warning);
+    let reply = c.ask_warning(&warning, None);
     c.spawn(async move {
         let answer = reply.await.unwrap_or_default();
         let Ok(coordinator) = serving.still() else {

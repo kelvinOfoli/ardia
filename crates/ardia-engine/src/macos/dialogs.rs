@@ -45,6 +45,7 @@ pub struct Alert {
     pub cancel: Option<usize>,
     pub suppression: Option<String>,
     pub field: Option<PromptField>,
+    pub tag: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -54,6 +55,7 @@ pub struct AlertResponse {
     pub suppressed: bool,
     pub text: Option<String>,
     pub shown: bool,
+    pub dismissed: bool,
 }
 
 impl AlertResponse {
@@ -67,6 +69,17 @@ impl AlertResponse {
             .map(str::trim)
             .filter(|text| !text.is_empty())
     }
+}
+
+pub fn dismiss_alert(tag: &str) -> EngineResult<()> {
+    let tag = crate::abi::c_string(tag, "the alert's tag")?;
+    let status = unsafe { ffi::ardia_bridge_alert_dismiss(tag.as_ptr()) };
+    if status != ffi::OK {
+        return Err(super::status_error(status, || {
+            EngineError::bad_argument("that alert is gone")
+        }));
+    }
+    Ok(())
 }
 
 impl Alert {
@@ -118,6 +131,11 @@ impl Alert {
 
     pub fn suppression(mut self, title: &str) -> Self {
         self.suppression = Some(title.to_owned());
+        self
+    }
+
+    pub fn dismissable_as(mut self, tag: &str) -> Self {
+        self.tag = Some(tag.to_owned());
         self
     }
 
